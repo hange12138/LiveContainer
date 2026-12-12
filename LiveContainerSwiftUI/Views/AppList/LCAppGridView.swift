@@ -2,10 +2,17 @@
 //  LCAppGridView.swift
 //  LiveContainerSwiftUI
 //
-//  Native grid layout for the app list. It renders the very same app models,
-//  in the very same order, as the banner list in LCAppListView — only the
-//  arrangement differs. All actions are delegated back to LCAppListView via
-//  LCAppGridActions so both layouts share one implementation.
+//  The home screen itself (2026-12-12, after
+//  zContainer / iOS): icons in a 4-column grid on
+//  pages you swipe sideways between, in the order and
+//  folders LCHomeLayoutStore keeps. Long-pressing an
+//  icon opens its menu — "编辑主屏幕" in there starts
+//  the jiggling edit mode, where icons drag to swap
+//  places or, held over another icon, fold into a
+//  folder. Hidden apps live on their own page(s) after
+//  the last desktop page. All app actions are
+//  delegated back to LCAppListView via
+//  LCAppGridActions.
 //
 
 import Combine
@@ -14,13 +21,14 @@ import UIKit
 
 struct LCAppGridActions {
     // The rect is the tapped cell icon's frame in window coordinates:
-    // a running app's window grows out of it (iOS-style entrance).
+    // the launch zoom grows out of it.
     let onLaunch: (LCAppModel, CGRect?) -> Void
-    let onLaunchMultitaskToggle: (LCAppModel) -> Void
+    let onLaunchMultitaskToggle: (LCAppModel, CGRect?) -> Void
     /// Long-press menu: launch multitask, but as a small
     /// window regardless of the global "launch multitask
-    /// windows maximized" default (Ann 2026-11-27).
-    let onLaunchSmallWindow: (LCAppModel) -> Void
+    /// windows maximized" default (Ann 2026-11-27). It
+    /// gets the same icon zoom as a normal launch.
+    let onLaunchSmallWindow: (LCAppModel, CGRect?) -> Void
     let onOpenSettings: (LCAppModel) -> Void
     let onOpenDataFolder: (LCAppModel) -> Void
     let onCopyLaunchUrl: (LCAppModel) -> Void
@@ -28,79 +36,789 @@ struct LCAppGridActions {
     let onCreateAppClip: (LCAppModel) async -> Void
     let onUninstall: (LCAppModel, Bool) async -> Void
     let onError: (String) -> Void
+    /// Kept for the caller's bookkeeping; running apps
+    /// no longer wear a red close badge on the desktop.
     let isRunning: (LCAppModel) -> Bool
     let onCloseRunning: (LCAppModel) -> Void
+    /// "编辑主屏幕" in an icon's long-press menu: the
+    /// only way into jiggle mode from an icon.
+    let onEnterEditMode: () -> Void
+    /// Long-press menu page moves, for icons that
+    /// should cross pages without a drag (a drag stays
+    /// on its own page; see the drag code below).
+    let onMoveToNextPage: (LCAppModel) -> Void
+    let onMoveToPreviousPage: (LCAppModel) -> Void
 }
 
 struct LCAppGridView: View {
+    /// Visible apps, in sort order. The desktop order
+    /// comes from the layout store; this list only says
+    /// which apps exist (and seeds a first layout).
     let apps: [LCAppModel]
-    let columns: Int
-    let iconSize: Int
+    let hiddenApps: [LCAppModel]
+    let isHiddenUnlocked: Bool
+    let strictHiding: Bool
     let darkModeIcon: Bool
     let actions: LCAppGridActions
-    // zContainer-style home (2026-12-12): long-press edit
-    // (jiggle) mode. Settings used to be the first grid
-    // cell; it now lives in the Dock at the bottom of
-    // LCAppListView, as in zContainer's old open-source
-    // HomeLayout (dock defaults to [.settings]), so the
-    // grid itself holds apps only.
+    @ObservedObject var layoutStore: LCHomeLayoutStore
+    let screenSize: CGSize
+    @Binding var currentPage: Int
     var isEditMode: Bool = false
-    var onEnterEditMode: (() -> Void)? = nil
+    /// False in the secondary LiveContainer, whose
+    /// partial app list must not prune the layout.
+    var pruneLayout: Bool = true
+    let onUnlockHidden: () -> Void
+    let onEnterEditMode: () -> Void
 
+    // Dragging in edit mode.
+    @State private var draggingItemID: String?
+    @State private var dragIndex = 0
+    @State private var dragPage = 0
+    @State private var dragTranslation: CGSize = .zero
+    @State private var hoverIndex: Int?
+    @State private var folderCandidateID: String?
+    @State private var folderTargetID: String?
+    @State private var folderWorkItem: DispatchWorkItem?
 
+    // The open folder, if any.
+    @State private var openFolderID: String?
+    @State private var folderEditing = false
+    @State private var folderNameDraft = ""
+    @State private var panelFrame: CGRect = .zero
+    @State private var folderDragAppID: String?
+    @State private var folderDragTranslation: CGSize = .zero
 
-    private var gridColumns: [GridItem] {
-        // iOS home screen: icons centered in equal
-        // columns with no extra inter-column spacing;
-        // the 16pt page padding puts the first column's
-        // center where HomePhoneLayout puts it.
-        Array(repeating: GridItem(.flexible(), spacing: 0), count: columns)
+    private let columns = 4
+
+    private var layout: LCHomePhoneLayout {
+        LCHomeDesign.layout(screenSize: screenSize)
     }
 
-    private var iconScale: CGFloat {
-        switch iconSize {
-        case 1: return 0.85
-        case 2: return 0.7
-        default: return 1.0
-        }
+    private var rows: Int {
+        LCHomeDesign.rows(screenSize: screenSize)
     }
 
-    /// The app list is full-width with .padding() (16pt) around the collection
-    /// and 16pt inter-column spacing, so the cell width can be derived from
-    /// the screen width without a GeometryReader (which misbehaves in grids).
-    private var cellIconSize: CGFloat {
-        // Fixed iOS icon size for the screen
-        // (HomePhoneLayout: 64pt on iPhone 17), not
-        // stretched to fill the cell.
-        LCHomeDesign.iconSize(screenWidth: UIScreen.main.bounds.width)
+    private var perPage: Int { columns * rows }
+
+    private var cellWidth: CGFloat {
+        layout.columnPitch(screenWidth: screenSize.width)
     }
 
-    var body: some View {
-        LazyVGrid(columns: gridColumns, spacing: LCHomeDesign.rowPitch(screenWidth: UIScreen.main.bounds.width) - (cellIconSize + LCHomeDesign.labelSpacing + LCHomeDesign.labelLineHeight)) {
-            ForEach(apps, id: \.self) { app in
-                LCAppGridCell(
-                    app: app,
-                    iconSize: cellIconSize,
-                    darkModeIcon: darkModeIcon,
-                    actions: actions,
-                    isEditMode: isEditMode,
-                    onEnterEditMode: onEnterEditMode,
-                    onUninstall: { runUninstallFlow(app) }
-                )
+    private var cellHeight: CGFloat {
+        layout.iconSize + LCHomeDesign.labelSpacing + LCHomeDesign.labelLineHeight
+    }
+
+    private var pagePadding: CGFloat {
+        (screenSize.width - CGFloat(columns) * cellWidth) / 2
+    }
+
+    private func appID(_ app: LCAppModel) -> String {
+        app.appInfo.relativeBundlePath ?? ""
+    }
+
+    private var appByID: [String: LCAppModel] {
+        Dictionary(apps.map { (appID($0), $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var visibleAppIDs: [String] {
+        apps.map { appID($0) }.filter { !$0.isEmpty }
+    }
+
+    /// Layout items that still resolve to real apps.
+    /// Reconcile keeps the store clean; this filter only
+    /// covers the beat between an uninstall and the
+    /// next reconcile.
+    private var items: [LCHomeLayoutItem] {
+        let byID = appByID
+        return layoutStore.items.compactMap { item in
+            switch item {
+            case .app(let id):
+                return byID[id] == nil ? nil : item
+            case .folder(var folder):
+                folder.appIDs = folder.appIDs.filter { byID[$0] != nil }
+                return folder.appIDs.isEmpty ? nil : .folder(folder)
             }
         }
     }
 
-    /// Uninstall asks exactly like the list does (Ann
-    /// 2026-11-27: the grid's SwiftUI confirmation sheets
-    /// became the banner's UIKit alerts — same titles,
-    /// same messages, same buttons): a destructive
-    /// confirm / cancel alert, then — only when the app
-    /// has data containers — the delete-data alert whose
-    /// two answers are Delete and No (No keeps the data
-    /// and still uninstalls; there is no third, aborting
-    /// button, again like the list).
-    private func runUninstallFlow(_ app: LCAppModel) {
+    /// Hidden apps get pages of their own after the
+    /// desktop's, unless strict hiding keeps them
+    /// invisible until unlocked.
+    private var hiddenPagesVisible: Bool {
+        !hiddenApps.isEmpty && (!strictHiding || isHiddenUnlocked)
+    }
+
+    private var normalPageCount: Int {
+        max(1, (items.count + perPage - 1) / perPage)
+    }
+
+    private var hiddenPageCount: Int {
+        hiddenPagesVisible ? (hiddenApps.count + perPage - 1) / perPage : 0
+    }
+
+    private var pageCount: Int { normalPageCount + hiddenPageCount }
+
+    /// The same count for the search pill's dots,
+    /// computed by the caller that owns the pill.
+    static func pageCount(itemCount: Int, hiddenCount: Int, hiddenVisible: Bool, screenSize: CGSize) -> Int {
+        let perPage = 4 * LCHomeDesign.rows(screenSize: screenSize)
+        let normal = max(1, (itemCount + perPage - 1) / perPage)
+        let hidden = hiddenVisible && hiddenCount > 0 ? (hiddenCount + perPage - 1) / perPage : 0
+        return normal + hidden
+    }
+
+    var body: some View {
+        ZStack {
+            TabView(selection: $currentPage) {
+                ForEach(0..<pageCount, id: \.self) { page in
+                    pageView(page)
+                        .tag(page)
+                }
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            // Pages run edge to edge: firstRowTop and
+            // the drag's slot math are screen
+            // coordinates, not safe-area ones.
+            .ignoresSafeArea(.container)
+
+            if let openFolderID, let folder = layoutStore.folder(withID: openFolderID) {
+                folderPanel(folder)
+                    .transition(.opacity.combined(with: .scale(scale: 0.88)))
+                    .zIndex(20)
+            }
+        }
+        .onAppear {
+            layoutStore.reconcile(visibleAppIDs: visibleAppIDs, prune: pruneLayout)
+            clampPage()
+        }
+        .onChange(of: visibleAppIDs.joined(separator: "\n")) { _ in
+            layoutStore.reconcile(visibleAppIDs: visibleAppIDs, prune: pruneLayout)
+        }
+        .onChange(of: pageCount) { _ in clampPage() }
+        .onChange(of: isEditMode) { editing in
+            if !editing {
+                folderEditing = false
+                cancelDrag()
+            }
+        }
+        .onChange(of: layoutStore.items) { _ in
+            // The open folder dissolved under us (its
+            // last apps uninstalled or dragged out).
+            if let openFolderID, layoutStore.folder(withID: openFolderID) == nil {
+                self.openFolderID = nil
+                folderEditing = false
+            }
+        }
+    }
+
+    private func clampPage() {
+        if currentPage >= pageCount {
+            currentPage = max(pageCount - 1, 0)
+        }
+    }
+
+    // MARK: Pages
+
+    @ViewBuilder
+    private func pageView(_ page: Int) -> some View {
+        if page < normalPageCount {
+            desktopPage(page)
+        } else {
+            hiddenPage(page - normalPageCount)
+        }
+    }
+
+    private func desktopPage(_ page: Int) -> some View {
+        ZStack {
+            VStack(spacing: layout.rowPitch - cellHeight) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<columns, id: \.self) { column in
+                            let index = page * perPage + row * columns + column
+                            if index < items.count {
+                                itemCell(items[index], index: index, page: page)
+                            } else {
+                                Color.clear
+                                    .frame(width: cellWidth, height: cellHeight)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, layout.firstRowTop)
+            .padding(.horizontal, pagePadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if items.isEmpty && page == 0 {
+                // Nothing installed yet: the way in is
+                // edit mode's install menu, so offer it
+                // plainly instead of an empty desktop.
+                VStack(spacing: 12) {
+                    Text("还没有 App")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                        .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                    Button(action: onEnterEditMode) {
+                        Text("编辑主屏幕")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .frame(height: 34)
+                            .lcHomeGlass(cornerRadius: 17, isCapsule: true)
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    /// A hidden-apps page: the apps themselves once
+    /// unlocked, skeleton tiles behind a lock before
+    /// that (tapping anywhere asks to unlock). No title
+    /// takes desktop space; the lock capsule sits in
+    /// the middle of its own page only.
+    private func hiddenPage(_ hiddenPage: Int) -> some View {
+        let start = hiddenPage * perPage
+        let pageApps = Array(hiddenApps.dropFirst(start).prefix(perPage))
+        return ZStack {
+            VStack(spacing: layout.rowPitch - cellHeight) {
+                ForEach(0..<rows, id: \.self) { row in
+                    HStack(spacing: 0) {
+                        ForEach(0..<columns, id: \.self) { column in
+                            let index = row * columns + column
+                            if index < pageApps.count {
+                                if isHiddenUnlocked {
+                                    LCAppGridCell(
+                                        app: pageApps[index],
+                                        iconSize: layout.iconSize,
+                                        darkModeIcon: darkModeIcon,
+                                        actions: actions,
+                                        isEditMode: isEditMode,
+                                        minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
+                                        onUninstall: { runUninstallFlow(pageApps[index]) }
+                                    )
+                                    .frame(width: cellWidth, height: cellHeight)
+                                } else {
+                                    LCAppGridSkeletonCell(iconSize: layout.iconSize)
+                                        .frame(width: cellWidth, height: cellHeight)
+                                }
+                            } else {
+                                Color.clear
+                                    .frame(width: cellWidth, height: cellHeight)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.top, layout.firstRowTop)
+            .padding(.horizontal, pagePadding)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+            if !isHiddenUnlocked {
+                Button(action: onUnlockHidden) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "lock.fill")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("隐藏应用")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .lcHomeGlass(cornerRadius: 16, isCapsule: true)
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !isHiddenUnlocked {
+                onUnlockHidden()
+            }
+        }
+    }
+
+    // MARK: Cells
+
+    @ViewBuilder
+    private func itemCell(_ item: LCHomeLayoutItem, index: Int, page: Int) -> some View {
+        let isDragging = draggingItemID == item.id
+        let isFolderTarget = folderTargetID == item.id
+        Group {
+            switch item {
+            case .app(let id):
+                if let app = appByID[id] {
+                    LCAppGridCell(
+                        app: app,
+                        iconSize: layout.iconSize,
+                        darkModeIcon: darkModeIcon,
+                        actions: actions,
+                        isEditMode: isEditMode,
+                        isJiggling: isEditMode && !isDragging,
+                        minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
+                        onUninstall: { runUninstallFlow(app) }
+                    )
+                }
+            case .folder(let folder):
+                folderCell(folder, isDragging: isDragging)
+            }
+        }
+        .frame(width: cellWidth, height: cellHeight)
+        // Neighbors slide aside to preview the drop
+        // while one icon is dragged over them.
+        .offset(previewOffset(index: index, page: page))
+        .animation(.spring(response: 0.35, dampingFraction: 0.82), value: hoverIndex)
+        .animation(.spring(response: 0.3, dampingFraction: 0.75), value: folderTargetID)
+        .scaleEffect(isFolderTarget ? 1.18 : (isDragging ? 1.12 : 1))
+        .shadow(color: .black.opacity(isDragging ? 0.35 : 0), radius: isDragging ? 12 : 0, y: isDragging ? 6 : 0)
+        .offset(isDragging ? dragTranslation : .zero)
+        .zIndex(isDragging ? 10 : 0)
+        // Edit mode only: the drag outranks the page
+        // swipe once it has hold of an icon. A drag
+        // stays on its page — crossing pages is the
+        // long-press menu's page moves, or dropping the
+        // icon at a page edge and swiping after it.
+        .highPriorityGesture(dragGesture(item: item, index: index, page: page),
+                             including: isEditMode ? .all : .none)
+    }
+
+    private func folderCell(_ folder: LCHomeFolder, isDragging: Bool) -> some View {
+        let folderApps = folder.appIDs.compactMap { appByID[$0] }
+        let content = VStack(spacing: LCHomeDesign.labelSpacing) {
+            LCHomeFolderTile(apps: folderApps, iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
+            Text(folder.name)
+                .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
+        }
+        .overlay(alignment: .topLeading) {
+            if isEditMode {
+                // A folder's minus dissolves it where it
+                // stands; its apps stay on the desktop.
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                        layoutStore.dissolveFolder(folderID: folder.id)
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
+                        .background(Color(white: 0.85), in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .offset(x: (cellWidth - layout.iconSize) / 2 - 8, y: -8)
+                .transition(.scale.combined(with: .opacity))
+                .accessibilityLabel(Text("解散文件夹"))
+            }
+        }
+        .lcHomeJiggle(isActive: isEditMode && !isDragging, seed: folder.id.hashValue)
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if draggingItemID == nil {
+                openFolder(folder)
+            }
+        }
+        .accessibilityLabel(Text(folder.name))
+        .accessibilityAddTraits(.isButton)
+
+        // The long-press menu, outside edit mode only:
+        // rename, edit the home screen, page moves,
+        // dissolve. In edit mode a hold is a drag.
+        return Group {
+            if isEditMode {
+                content
+            } else {
+                content.contextMenu {
+                    Button {
+                        openFolder(folder, editing: true)
+                    } label: {
+                        Label("重命名", systemImage: "pencil")
+                    }
+                    Button(action: onEnterEditMode) {
+                        Label("编辑主屏幕", systemImage: "pencil")
+                    }
+                    Button {
+                        moveFolder(folder, byPages: 1)
+                    } label: {
+                        Label("移到下一页", systemImage: "arrow.right.square")
+                    }
+                    Button {
+                        moveFolder(folder, byPages: -1)
+                    } label: {
+                        Label("移到上一页", systemImage: "arrow.left.square")
+                    }
+                    Button(role: .destructive) {
+                        withAnimation { layoutStore.dissolveFolder(folderID: folder.id) }
+                    } label: {
+                        Label("解散文件夹", systemImage: "folder.badge.minus")
+                    }
+                }
+            }
+        }
+    }
+
+    private func moveFolder(_ folder: LCHomeFolder, byPages pages: Int) {
+        guard let index = items.firstIndex(where: { $0.id == "folder:\(folder.id)" }) else { return }
+        let page = index / perPage
+        let targetPage = min(max(page + pages, 0), normalPageCount)
+        let target = pages > 0
+            ? min(targetPage * perPage, items.count)
+            : targetPage * perPage
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+            layoutStore.move(itemID: "folder:\(folder.id)", toIndex: target)
+        }
+    }
+
+    // MARK: Dragging (edit mode)
+
+    private func slotCenter(index: Int, page: Int) -> CGPoint {
+        let local = index - page * perPage
+        let column = local % columns
+        let row = local / columns
+        return CGPoint(
+            x: pagePadding + (CGFloat(column) + 0.5) * cellWidth,
+            y: layout.firstRowTop + CGFloat(row) * layout.rowPitch + layout.iconSize / 2
+        )
+    }
+
+    private func slotIndex(at location: CGPoint, page: Int) -> Int {
+        let column = min(max(Int((location.x - pagePadding) / cellWidth), 0), columns - 1)
+        let row = min(max(Int((location.y - layout.firstRowTop) / layout.rowPitch), 0), rows - 1)
+        return page * perPage + row * columns + column
+    }
+
+    /// Where a neighbor slides while a drag previews
+    /// landing at hoverIndex: everything between the
+    /// dragged icon's place and the hovered place
+    /// shifts one slot toward the gap.
+    private func previewOffset(index: Int, page: Int) -> CGSize {
+        guard draggingItemID != nil, folderTargetID == nil,
+              let hoverIndex, index != dragIndex, page == dragPage,
+              !items.isEmpty else { return .zero }
+        let hover = min(hoverIndex, items.count - 1)
+        var preview = index
+        if dragIndex < hover, index > dragIndex, index <= hover {
+            preview = index - 1
+        } else if hover < dragIndex, index >= hover, index < dragIndex {
+            preview = index + 1
+        }
+        guard preview != index else { return .zero }
+        let local = preview - page * perPage
+        guard local >= 0, local < perPage else { return .zero }
+        let from = slotCenter(index: index, page: page)
+        let to = slotCenter(index: preview, page: page)
+        return CGSize(width: to.x - from.x, height: to.y - from.y)
+    }
+
+    private func dragGesture(item: LCHomeLayoutItem, index: Int, page: Int) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                if draggingItemID != item.id {
+                    draggingItemID = item.id
+                    dragIndex = index
+                    dragPage = page
+                    folderCandidateID = nil
+                    folderTargetID = nil
+                }
+                dragTranslation = value.translation
+                let slot = slotIndex(at: value.location, page: page)
+                hoverIndex = min(slot, items.count)
+                // Held over the middle of another icon,
+                // the drop becomes a folder; merely
+                // passing over it stays a reorder. The
+                // dwell is what tells them apart, as on
+                // iOS.
+                var candidate: String?
+                if item.appID != nil, slot < items.count, items[slot].id != item.id {
+                    let center = slotCenter(index: slot, page: page)
+                    let distance = hypot(value.location.x - center.x, value.location.y - center.y)
+                    if distance < layout.iconSize * 0.45 {
+                        candidate = items[slot].id
+                    }
+                }
+                if candidate != folderCandidateID {
+                    folderCandidateID = candidate
+                    folderTargetID = nil
+                    scheduleFolderTarget(candidate)
+                }
+            }
+            .onEnded { _ in
+                folderWorkItem?.cancel()
+                folderWorkItem = nil
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                    if let folderTargetID, let appID = item.appID {
+                        layoutStore.dropApp(appID, ontoItemID: folderTargetID)
+                    } else if let hoverIndex {
+                        layoutStore.move(itemID: item.id, toIndex: hoverIndex)
+                    }
+                    draggingItemID = nil
+                    dragTranslation = .zero
+                    hoverIndex = nil
+                    folderCandidateID = nil
+                    folderTargetID = nil
+                }
+            }
+    }
+
+    private func scheduleFolderTarget(_ candidate: String?) {
+        folderWorkItem?.cancel()
+        folderWorkItem = nil
+        guard let candidate else { return }
+        let work = DispatchWorkItem {
+            if folderCandidateID == candidate, draggingItemID != nil {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.7)) {
+                    folderTargetID = candidate
+                }
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            }
+        }
+        folderWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.38, execute: work)
+    }
+
+    private func cancelDrag() {
+        folderWorkItem?.cancel()
+        folderWorkItem = nil
+        draggingItemID = nil
+        dragTranslation = .zero
+        hoverIndex = nil
+        folderCandidateID = nil
+        folderTargetID = nil
+    }
+
+    // MARK: Folder panel
+
+    private func openFolder(_ folder: LCHomeFolder, editing: Bool = false) {
+        folderNameDraft = folder.name
+        folderEditing = editing || isEditMode
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
+            openFolderID = folder.id
+        }
+    }
+
+    private func closeFolder() {
+        if let openFolderID {
+            layoutStore.renameFolder(folderID: openFolderID, name: folderNameDraft)
+        }
+        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+            openFolderID = nil
+        }
+        folderEditing = false
+        folderDragAppID = nil
+        folderDragTranslation = .zero
+    }
+
+    /// The opened folder: a big frosted rounded panel
+    /// over a blurred desktop, the folder's name in a
+    /// capsule at the top (tap it, or 编辑， to rename),
+    /// 编辑/完成 beside it, and the apps in a grid
+    /// inside. In its edit mode the icons jiggle with
+    /// minus badges, drag to reorder, and drag out of
+    /// the panel to land back on the desktop.
+    private func folderPanel(_ folder: LCHomeFolder) -> some View {
+        let folderApps = folder.appIDs.compactMap { appByID[$0] }
+        let panelWidth = min(screenSize.width - 28, 372)
+        let folderCellWidth = (panelWidth - 36) / 3
+        return ZStack {
+            Rectangle()
+                .fill(.ultraThinMaterial)
+                .overlay(Color.black.opacity(0.18))
+                .ignoresSafeArea()
+                .onTapGesture { closeFolder() }
+
+            VStack(spacing: 14) {
+                ZStack {
+                    folderNameCapsule(folder)
+                    HStack {
+                        Spacer()
+                        Button {
+                            if folderEditing {
+                                layoutStore.renameFolder(folderID: folder.id, name: folderNameDraft)
+                            } else {
+                                folderNameDraft = folder.name
+                            }
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                folderEditing.toggle()
+                            }
+                        } label: {
+                            Text(folderEditing ? "完成" : "编辑")
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 14)
+                                .frame(height: 32)
+                                .background(Color.white.opacity(0.22), in: Capsule())
+                                .contentShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                ScrollView {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.fixed(folderCellWidth), spacing: 0), count: 3),
+                        spacing: 18
+                    ) {
+                        ForEach(folderApps, id: \.self) { app in
+                            folderAppCell(app, folder: folder, cellWidth: folderCellWidth)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(maxHeight: cellHeight * 3 + 36)
+            }
+            .padding(18)
+            .frame(width: panelWidth)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 36))
+            .overlay {
+                RoundedRectangle(cornerRadius: 36)
+                    .strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+            .background {
+                GeometryReader { geo in
+                    Color.clear
+                        .onAppear { panelFrame = geo.frame(in: .global) }
+                        .onChange(of: geo.frame(in: .global)) { frame in
+                            panelFrame = frame
+                        }
+                }
+            }
+        }
+    }
+
+    private func folderNameCapsule(_ folder: LCHomeFolder) -> some View {
+        Group {
+            if folderEditing {
+                TextField("文件夹", text: $folderNameDraft)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .frame(minWidth: 90, maxWidth: 180)
+                    .submitLabel(.done)
+                    .onSubmit {
+                        layoutStore.renameFolder(folderID: folder.id, name: folderNameDraft)
+                    }
+            } else {
+                Text(folder.name)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .lineLimit(1)
+                    .onTapGesture {
+                        folderNameDraft = folder.name
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            folderEditing = true
+                        }
+                    }
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(height: 36)
+        .background(Color.white.opacity(0.22), in: Capsule())
+    }
+
+    private func folderAppCell(_ app: LCAppModel, folder: LCHomeFolder, cellWidth folderCellWidth: CGFloat) -> some View {
+        let isDragging = folderDragAppID == appID(app)
+        // Launching from inside a folder closes it
+        // first; entering edit mode from its menu edits
+        // the folder as well as the desktop behind it.
+        let cellActions = LCAppGridActions(
+            onLaunch: { launched, rect in
+                closeFolder()
+                actions.onLaunch(launched, rect)
+            },
+            onLaunchMultitaskToggle: { launched, rect in
+                closeFolder()
+                actions.onLaunchMultitaskToggle(launched, rect)
+            },
+            onLaunchSmallWindow: { launched, rect in
+                closeFolder()
+                actions.onLaunchSmallWindow(launched, rect)
+            },
+            onOpenSettings: actions.onOpenSettings,
+            onOpenDataFolder: actions.onOpenDataFolder,
+            onCopyLaunchUrl: actions.onCopyLaunchUrl,
+            onSaveIcon: actions.onSaveIcon,
+            onCreateAppClip: actions.onCreateAppClip,
+            onUninstall: actions.onUninstall,
+            onError: actions.onError,
+            isRunning: actions.isRunning,
+            onCloseRunning: actions.onCloseRunning,
+            onEnterEditMode: {
+                folderEditing = true
+                actions.onEnterEditMode()
+            },
+            onMoveToNextPage: actions.onMoveToNextPage,
+            onMoveToPreviousPage: actions.onMoveToPreviousPage
+        )
+        return LCAppGridCell(
+            app: app,
+            iconSize: layout.iconSize,
+            darkModeIcon: darkModeIcon,
+            actions: cellActions,
+            isEditMode: folderEditing,
+            isJiggling: folderEditing && !isDragging,
+            minusLeading: (folderCellWidth - layout.iconSize) / 2 - 8,
+            showsPageMove: false,
+            onUninstall: { runUninstallFlow(app) }
+        )
+        .frame(width: folderCellWidth, height: cellHeight)
+        .scaleEffect(isDragging ? 1.12 : 1)
+        .shadow(color: .black.opacity(isDragging ? 0.35 : 0), radius: isDragging ? 12 : 0, y: isDragging ? 6 : 0)
+        .offset(isDragging ? folderDragTranslation : .zero)
+        .zIndex(isDragging ? 10 : 0)
+        .highPriorityGesture(folderDragGesture(app: app, folder: folder, cellWidth: folderCellWidth),
+                             including: folderEditing ? .all : .none)
+    }
+
+    /// Dragging inside the open folder: drop outside
+    /// the panel to put the app back on the desktop
+    /// (dissolving the folder if it is left with one
+    /// app or none), drop inside to reorder.
+    private func folderDragGesture(app: LCAppModel, folder: LCHomeFolder, cellWidth folderCellWidth: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+            .onChanged { value in
+                folderDragAppID = appID(app)
+                folderDragTranslation = value.translation
+            }
+            .onEnded { value in
+                let id = appID(app)
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                    if !panelFrame.insetBy(dx: -12, dy: -12).contains(value.location) {
+                        let survives = layoutStore.removeFromFolder(appID: id, folderID: folder.id)
+                        if !survives {
+                            openFolderID = nil
+                            folderEditing = false
+                        }
+                    } else {
+                        // Header (36) + spacing (14) +
+                        // padding (18) above the grid.
+                        let gridX = value.location.x - panelFrame.minX - 18
+                        let gridY = value.location.y - panelFrame.minY - 68
+                        let column = min(max(Int(gridX / folderCellWidth), 0), 2)
+                        let row = max(Int(gridY / (cellHeight + 18)), 0)
+                        layoutStore.moveInFolder(appID: id, folderID: folder.id,
+                                                 toIndex: row * 3 + column)
+                    }
+                    folderDragAppID = nil
+                    folderDragTranslation = .zero
+                }
+            }
+    }
+
+    /// Uninstall asks exactly like the list used to
+    /// (Ann 2026-11-27): a destructive confirm / cancel
+    /// alert, then — only when the app has data
+    /// containers — the delete-data alert whose two
+    /// answers are Delete and No (No keeps the data and
+    /// still uninstalls).
+    func runUninstallFlow(_ app: LCAppModel) {
         Task {
             guard let presenter = LCIconExportHelper.topViewController() else { return }
             let displayName = app.appInfo.displayName() ?? app.displayName
@@ -125,27 +843,66 @@ struct LCAppGridView: View {
     }
 }
 
+/// A folder's tile on the desktop, as iOS draws it:
+/// light frosted glass the size of an app icon,
+/// holding its first apps small — 2x2 while it holds
+/// four or fewer, 3x3 beyond that.
+struct LCHomeFolderTile: View {
+    let apps: [LCAppModel]
+    let iconSize: CGFloat
+    let darkModeIcon: Bool
+
+    var body: some View {
+        let columns = apps.count <= 4 ? 2 : 3
+        let padding = iconSize * 0.13
+        let gap = iconSize * 0.07
+        let mini = (iconSize - padding * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns)
+        let shown = Array(apps.prefix(columns * columns))
+        return VStack(spacing: gap) {
+            ForEach(0..<columns, id: \.self) { row in
+                HStack(spacing: gap) {
+                    ForEach(0..<columns, id: \.self) { column in
+                        let index = row * columns + column
+                        if index < shown.count, let icon = shown[index].appInfo.iconIsDarkIcon(darkModeIcon) {
+                            Image(uiImage: icon)
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: mini, height: mini)
+                                .clipShape(RoundedRectangle(cornerRadius: mini * LCHomeDesign.iconCornerFraction))
+                        } else {
+                            Color.clear
+                                .frame(width: mini, height: mini)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: iconSize, height: iconSize)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
+        .overlay {
+            RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
+                .fill(Color.white.opacity(0.16))
+        }
+        .overlay {
+            RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
+                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
+        .accessibilityHidden(true)
+    }
+}
+
 /// The grid cell's icon as ONE UIKit view (Ann 2026-11-25,
-/// approved after three SwiftUI arrangements failed): the icon,
-/// the status ribbon and the running close badge all live inside
-/// this single view, and a UIContextMenuInteraction on it provides
-/// the long-press menu. That is what finally lets the badge and
-/// the menu coexist — the badge is a real UIButton (its taps
-/// always land), the menu's targeted preview snapshots this whole
-/// view (badge included, nothing clipped by the platter, nothing
-/// left floating at the cell's old spot), and tap / double-tap /
-/// long-press arbitration is UIKit's own, exactly like the home
-/// screen. The SwiftUI attempts each broke one leg of that tripod:
-/// a badge inside the menu's source view rendered but never fired
-/// its tap, a badge outside it stayed behind during the lift, and
-/// hiding it via the preview's lifecycle was unreliable.
-///
-/// The view is a quarter-badge wider and taller than the icon so
-/// the badge (whose center sits a quarter of its diameter inside
-/// the icon's top-right corner) fits fully inside its bounds; the
-/// cell compensates the layout so the icon itself lands exactly
-/// where it always did.
-private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIGestureRecognizerDelegate {
+/// approved after three SwiftUI arrangements failed): the icon
+/// and the status ribbon live inside this single view, and a
+/// UIContextMenuInteraction on it provides the long-press menu.
+/// The menu's targeted preview snapshots this whole view, and
+/// tap / long-press arbitration is UIKit's own, exactly like
+/// the home screen. A long press only ever opens that menu —
+/// jiggle mode starts from its "编辑主屏幕" item, never from
+/// the press itself. (Running apps used to wear a red close
+/// badge here; the desktop no longer shows one.)
+private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate {
     struct RibbonSpec: Equatable {
         var shared = false
         var jit = false
@@ -160,13 +917,10 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     private let ribbonView = UIView()
     private var ribbonBackground: UIView?
     private let ribbonStack = UIStackView()
-    private let badgeButton = UIButton(type: .custom)
 
     private var iconSize: CGFloat = 0
-    private var lastBadgeSize: CGFloat = 0
     private var lastRibbonMeasureSize: CGFloat = -1
     private var lastRibbonMeasureSpec = RibbonSpec()
-    private var showBadge = false
     private var ribbonSpec = RibbonSpec()
     private var lastIcon: UIImage?
     private var isPressed = false
@@ -195,19 +949,20 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     private var launchSink: AnyCancellable?
 
     private var onLaunch: ((CGRect?) -> Void)?
-    private var onClose: (() -> Void)?
     private var menuProvider: (() -> UIMenu)?
     // In home edit (jiggle) mode taps must not launch and
     // the long-press context menu must not appear; the
-    // SwiftUI long-press that entered edit mode may still
-    // race the first context menu, which is a known,
-    // documented trade-off (see REPORT.md).
+    // SwiftUI drag owns the icon there.
     var isEditMode = false
 
-    private var badgeSize: CGFloat { min(max(iconSize * 0.4, 18), 34) }
-    private var overhang: CGFloat { badgeSize * 0.25 }
     private var ribbonHeight: CGFloat { iconSize * 0.28 }
     private var ribbonGlyphSize: CGFloat { iconSize * 0.16 }
+
+    /// The icon's frame in window coordinates, for the
+    /// launch zoom when a menu item launches the app.
+    var currentIconRect: CGRect {
+        iconContainer.convert(iconContainer.bounds, to: nil)
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -235,15 +990,6 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         iconContainer.addSubview(dimOverlay)
         addSubview(iconContainer)
 
-        badgeButton.backgroundColor = .red
-        badgeButton.tintColor = .white
-        badgeButton.layer.shadowColor = UIColor.black.withAlphaComponent(0.25).cgColor
-        badgeButton.layer.shadowRadius = 2
-        badgeButton.layer.shadowOffset = CGSize(width: 0, height: 1)
-        badgeButton.layer.shadowOpacity = 1
-        badgeButton.addTarget(self, action: #selector(handleBadgeTap), for: .touchUpInside)
-        addSubview(badgeButton)
-
         // No double tap (Ann 2026-11-27: it went, in both
         // the grid and the list — the settings it opened
         // upstream and the windowed launch briefly tried
@@ -252,7 +998,6 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         // to fail, so launches answer at once.
         let singleTap = UITapGestureRecognizer(target: self, action: #selector(handleSingleTap))
         singleTap.numberOfTapsRequired = 1
-        singleTap.delegate = self
         addGestureRecognizer(singleTap)
 
         addInteraction(UIContextMenuInteraction(delegate: self))
@@ -261,13 +1006,11 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(icon: UIImage, iconSize: CGFloat, showBadge: Bool, ribbon: RibbonSpec,
+    func configure(icon: UIImage, iconSize: CGFloat, ribbon: RibbonSpec,
                    isLaunching: Bool, app: LCAppModel,
                    onLaunch: @escaping (CGRect?) -> Void,
-                   onClose: @escaping () -> Void,
                    menuProvider: @escaping () -> UIMenu) {
         self.onLaunch = onLaunch
-        self.onClose = onClose
         self.menuProvider = menuProvider
         updateModelLaunching(isLaunching)
         if observedApp !== app {
@@ -304,9 +1047,6 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
             lastIcon = icon
             iconImageView.image = icon
         }
-        if self.showBadge != showBadge {
-            self.showBadge = showBadge
-        }
         if ribbonSpec != ribbon {
             ribbonSpec = ribbon
             rebuildRibbon()
@@ -317,7 +1057,7 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        iconContainer.frame = CGRect(x: 0, y: overhang, width: iconSize, height: iconSize)
+        iconContainer.frame = CGRect(x: 0, y: 0, width: iconSize, height: iconSize)
         iconContainer.layer.cornerRadius = iconSize * LCHomeDesign.iconCornerFraction
         iconImageView.frame = iconContainer.bounds
         dimOverlay.frame = iconContainer.bounds
@@ -341,21 +1081,6 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
                                        y: (ribbonHeight - stackSize.height) / 2,
                                        width: stackSize.width, height: stackSize.height)
         }
-        let badgeCenter = CGPoint(x: iconSize - overhang, y: overhang * 2)
-        badgeButton.frame = CGRect(x: badgeCenter.x - badgeSize / 2, y: badgeCenter.y - badgeSize / 2,
-                                   width: badgeSize, height: badgeSize)
-        badgeButton.layer.cornerRadius = badgeSize / 2
-        // Same for the badge's image: it only depends on the
-        // badge size, so it is only rebuilt when that changes
-        // instead of being thrown away and re-created on every
-        // layout pass (Ann 2026-11-25).
-        if badgeSize != lastBadgeSize {
-            lastBadgeSize = badgeSize
-            badgeButton.setImage(UIImage(systemName: "xmark",
-                                         withConfiguration: UIImage.SymbolConfiguration(pointSize: badgeSize * 0.5, weight: .bold)),
-                                 for: .normal)
-        }
-        badgeButton.isHidden = !showBadge
     }
 
     private func rebuildRibbon() {
@@ -399,8 +1124,8 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         setNeedsLayout()
     }
 
-    // MARK: Press feedback (mirrors the banner's and the home
-    // screen's: the icon just dims to 0.7, no shrink, and stays
+    // MARK: Press feedback (mirrors the home screen's:
+    // the icon just dims to 0.7, no shrink, and stays
     // dimmed for the whole launch).
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -456,19 +1181,9 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     private func applyDim() {
         let dimmed = (isPressed || isLaunching || optimisticLaunch) && !inMenu
         dimOverlay.alpha = dimmed ? 0.3 : 0
-        badgeButton.alpha = dimmed ? 0.7 : 1
     }
 
     // MARK: Taps
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        // Taps that land on the close badge belong to the badge
-        // alone: no launch, no settings, whatever the tap count.
-        if showBadge, badgeButton.frame.contains(touch.location(in: self)) {
-            return false
-        }
-        return true
-    }
 
     /// Latch the launch dim NOW, before the launch flow
     /// starts: the model's flag only engages halfway
@@ -496,14 +1211,9 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     @objc private func handleSingleTap() {
         guard !isEditMode else { return }
         latchLaunchDim()
-        // The tapped icon's frame in window coordinates: a running
-        // app's window grows out of it (iOS-style entrance).
-        let rect = iconContainer.convert(iconContainer.bounds, to: nil)
-        onLaunch?(rect)
-    }
-
-    @objc private func handleBadgeTap() {
-        onClose?()
+        // The tapped icon's frame in window coordinates: the
+        // launch zoom grows out of it.
+        onLaunch?(currentIconRect)
     }
 
     // MARK: Context menu
@@ -538,30 +1248,30 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     }
 
     private func targetedPreview() -> UITargetedPreview {
-        // The visible shape is the icon's rounded rect plus the
-        // badge's circle — exactly what is on screen, so the
-        // platter has nothing extra to show or clip.
+        // The visible shape is exactly the icon's rounded
+        // rect, so the platter has nothing extra to show
+        // or clip.
         let params = UIPreviewParameters()
-        let path = UIBezierPath(roundedRect: iconContainer.frame, cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
-        if showBadge {
-            path.append(UIBezierPath(ovalIn: badgeButton.frame))
-        }
-        params.visiblePath = path
+        params.visiblePath = UIBezierPath(
+            roundedRect: iconContainer.frame,
+            cornerRadius: iconSize * LCHomeDesign.iconCornerFraction
+        )
         params.backgroundColor = .clear
         return UITargetedPreview(view: self, parameters: params)
     }
 }
 
 /// SwiftUI wrapper for LCGridIconHostView; also builds the
-/// long-press menu as a UIMenu with the same items, in the same
-/// order, as the banner's context menu.
+/// long-press menu as a UIMenu. The menu is where edit
+/// mode starts ("编辑主屏幕"), as on iOS — holding an
+/// icon never starts the jiggle by itself.
 private struct LCGridIconHost: UIViewRepresentable {
     let app: LCAppModel
     let iconSize: CGFloat
     let darkModeIcon: Bool
-    let isRunning: Bool
     let actions: LCAppGridActions
     var isEditMode: Bool = false
+    var showsPageMove: Bool = true
     let onUninstall: () -> Void
 
     func makeUIView(context: Context) -> LCGridIconHostView {
@@ -579,7 +1289,6 @@ private struct LCGridIconHost: UIViewRepresentable {
         view.configure(
             icon: app.appInfo.iconIsDarkIcon(darkModeIcon),
             iconSize: iconSize,
-            showBadge: isRunning,
             ribbon: .init(shared: app.uiIsShared,
                           jit: app.uiIsJITNeeded && !app.uiIs32bit,
                           is32: app.uiIs32bit,
@@ -587,12 +1296,15 @@ private struct LCGridIconHost: UIViewRepresentable {
             isLaunching: app.isAppRunning,
             app: app,
             onLaunch: { rect in actions.onLaunch(app, rect) },
-            onClose: { actions.onCloseRunning(app) },
-            menuProvider: { Self.buildMenu(app: app, actions: actions, onUninstall: onUninstall) }
+            menuProvider: { [weak view] in
+                Self.buildMenu(app: app, actions: actions, showsPageMove: showsPageMove,
+                               iconRect: view?.currentIconRect, onUninstall: onUninstall)
+            }
         )
     }
 
-    private static func buildMenu(app: LCAppModel, actions: LCAppGridActions, onUninstall: @escaping () -> Void) -> UIMenu {
+    private static func buildMenu(app: LCAppModel, actions: LCAppGridActions, showsPageMove: Bool,
+                                  iconRect: CGRect?, onUninstall: @escaping () -> Void) -> UIMenu {
         var rest: [UIMenuElement] = []
         if !app.uiIsShared, app.uiSelectedContainer != nil {
             rest.append(UIAction(title: "lc.appBanner.openDataFolder".loc,
@@ -609,13 +1321,13 @@ private struct LCGridIconHost: UIViewRepresentable {
                 title: app.shouldLaunchInMultitaskMode ? "lc.appBanner.runSingleTask".loc : "lc.appBanner.runMultitask".loc,
                 image: UIImage(systemName: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
             ) { _ in
-                actions.onLaunchMultitaskToggle(app)
+                actions.onLaunchMultitaskToggle(app, iconRect)
             })
             rest.append(UIAction(
                 title: "lc.appBanner.runSmallWindow".loc,
                 image: UIImage(systemName: "macwindow")
             ) { _ in
-                actions.onLaunchSmallWindow(app)
+                actions.onLaunchSmallWindow(app, iconRect)
             })
         }
         rest.append(UIMenu(title: "lc.appBanner.addToHomeScreen".loc,
@@ -638,6 +1350,22 @@ private struct LCGridIconHost: UIViewRepresentable {
                              image: UIImage(systemName: "gear")) { _ in
             actions.onOpenSettings(app)
         })
+        // Edit mode starts here, after the menu closes —
+        // never from the long press itself.
+        rest.append(UIAction(title: "编辑主屏幕",
+                             image: UIImage(systemName: "pencil")) { _ in
+            actions.onEnterEditMode()
+        })
+        if showsPageMove {
+            rest.append(UIAction(title: "移到下一页",
+                                 image: UIImage(systemName: "arrow.right.square")) { _ in
+                actions.onMoveToNextPage(app)
+            })
+            rest.append(UIAction(title: "移到上一页",
+                                 image: UIImage(systemName: "arrow.left.square")) { _ in
+                actions.onMoveToPreviousPage(app)
+            })
+        }
         if !app.uiIsShared {
             rest.append(UIAction(title: "lc.appBanner.uninstall".loc,
                                  image: UIImage(systemName: "trash"),
@@ -661,37 +1389,34 @@ private struct LCGridIconHost: UIViewRepresentable {
     }
 }
 
-private struct LCAppGridCell: View {
+/// One app on the desktop (or in a folder): icon, name,
+/// and in edit mode the minus badge and the jiggle.
+struct LCAppGridCell: View {
     @ObservedObject var app: LCAppModel
     let iconSize: CGFloat
     let darkModeIcon: Bool
     let actions: LCAppGridActions
     var isEditMode: Bool = false
-    var onEnterEditMode: (() -> Void)? = nil
+    /// Jiggling can pause for the icon being dragged
+    /// while the rest keep wobbling.
+    var isJiggling: Bool? = nil
+    /// Where the minus badge sits from the cell's
+    /// leading edge: just outside the icon's top-left
+    /// corner, which depends on the cell's width.
+    var minusLeading: CGFloat = 6
+    var showsPageMove: Bool = true
     let onUninstall: () -> Void
 
-    // Close-badge diameter, scaled with the icon (0.4x, clamped).
-    private var badgeSize: CGFloat {
-        min(max(iconSize * 0.4, 18), 34)
-    }
-    // The UIKit icon host is a quarter-badge larger than the icon
-    // on the top and right so the badge fits inside it; the offset
-    // below puts the icon itself back on the exact spot it occupied
-    // before the host existed, and the reduced spacing keeps the
-    // icon-to-name gap at its old 6pt.
-    private var hostSize: CGFloat { iconSize + badgeSize * 0.25 }
-
     var body: some View {
-        VStack(spacing: 6 - badgeSize * 0.125) {
+        VStack(spacing: LCHomeDesign.labelSpacing) {
             LCGridIconHost(app: app,
                            iconSize: iconSize,
                            darkModeIcon: darkModeIcon,
-                           isRunning: actions.isRunning(app),
                            actions: actions,
                            isEditMode: isEditMode,
+                           showsPageMove: showsPageMove,
                            onUninstall: onUninstall)
-                .frame(width: hostSize, height: hostSize)
-                .offset(x: badgeSize * 0.125, y: -badgeSize * 0.125)
+                .frame(width: iconSize, height: iconSize)
 
             // White 12pt medium with a soft shadow, one
             // line, as on the iOS home screen
@@ -723,74 +1448,29 @@ private struct LCAppGridCell: View {
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
-                .offset(x: 6, y: -6)
+                .offset(x: minusLeading, y: -8)
                 .transition(.scale.combined(with: .opacity))
             }
         }
         // Home-screen jiggle (old zc HomeJiggle): tilt
         // plus two shifts, each icon out of step.
-        .lcHomeJiggle(isActive: isEditMode, seed: app.displayName.hashValue)
-        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
-            if !isEditMode { onEnterEditMode?() }
-        })
+        .lcHomeJiggle(isActive: isJiggling ?? isEditMode, seed: app.displayName.hashValue)
     }
 }
 
+/// A locked hidden app's placeholder tile.
 struct LCAppGridSkeletonCell: View {
+    var iconSize: CGFloat = 64
+
     var body: some View {
-        VStack(spacing: 6) {
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Color.gray.opacity(0.3))
-                .aspectRatio(1, contentMode: .fit)
+        VStack(spacing: LCHomeDesign.labelSpacing) {
+            RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
+                .fill(Color.white.opacity(0.22))
+                .frame(width: iconSize, height: iconSize)
             RoundedRectangle(cornerRadius: 4)
-                .fill(Color.gray.opacity(0.3))
-                .frame(height: 12)
-                .padding(.horizontal, 8)
-        }
-    }
-}
-
-// MARK: - Grid settings
-
-struct LCAppGridSettingsView: View {
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("LCAppGridColumns", store: LCUtils.appGroupUserDefault) private var gridColumns = 5
-    @AppStorage("LCAppGridIconSize", store: LCUtils.appGroupUserDefault) private var gridIconSize = 0
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section {
-                    Picker("lc.appGrid.columns".loc, selection: $gridColumns) {
-                        Text("3").tag(3)
-                        Text("4").tag(4)
-                        Text("5").tag(5)
-                    }
-                    .pickerStyle(.segmented)
-                } header: {
-                    Text("lc.appGrid.columns".loc)
-                }
-
-                Section {
-                    Picker("lc.appGrid.iconSize".loc, selection: $gridIconSize) {
-                        Text("lc.appGrid.iconSize.large".loc).tag(0)
-                        Text("lc.appGrid.iconSize.medium".loc).tag(1)
-                        Text("lc.appGrid.iconSize.small".loc).tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                } header: {
-                    Text("lc.appGrid.iconSize".loc)
-                }
-            }
-            .navigationTitle("lc.appList.gridSettings".loc)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("lc.common.done".loc) {
-                        dismiss()
-                    }
-                }
-            }
+                .fill(Color.white.opacity(0.22))
+                .frame(width: iconSize * 0.7, height: 10)
+                .frame(minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
         }
     }
 }

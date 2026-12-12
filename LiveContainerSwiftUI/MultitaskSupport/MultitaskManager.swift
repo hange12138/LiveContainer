@@ -4,6 +4,7 @@
 //
 //  Created by s s on 2026/3/20.
 //
+import SwiftUI
 
 enum MultitaskMode : Int {
     case virtualWindow = 0
@@ -72,5 +73,188 @@ enum MultitaskMode : Int {
     
     @objc class func isMultitasking() -> Bool {
         return usingMultitaskContainers.count > 0
+    }
+
+    // MARK: - Split screen
+
+    /// The half the next window to open should fill, asked for by the
+    /// split-screen picker when an app is picked for the other half.
+    /// It carries a timestamp and expires after 30 seconds, like the
+    /// launch-maximized override: a launch that never creates a
+    /// window (the app was already running, signing failed, Face ID
+    /// was cancelled) leaves it behind, and a stale request must not
+    /// pull a later, unrelated window into a half.
+    private static var pendingSplitSlot = 0
+    private static var pendingSplitSlotStamp: TimeInterval = 0
+
+    @objc class func requestPendingSplitSlot(_ slot: Int) {
+        pendingSplitSlot = slot
+        pendingSplitSlotStamp = Date.timeIntervalSinceReferenceDate
+    }
+
+    @objc class func cancelPendingSplitSlot() {
+        pendingSplitSlot = 0
+    }
+
+    /// Takes the pending half, if one was asked for recently.
+    /// Returns 0 when there is none.
+    @objc class func consumePendingSplitSlot() -> Int {
+        let slot = pendingSplitSlot
+        pendingSplitSlot = 0
+        guard slot == 1 || slot == 2,
+              Date.timeIntervalSinceReferenceDate - pendingSplitSlotStamp < 30 else {
+            return 0
+        }
+        return slot
+    }
+
+    /// The picker for the empty half of a split screen: the installed
+    /// apps that can run with multitasking, as a home-screen-style
+    /// icon grid, without the app already in the other half. Picking
+    /// one reports its container (nil when it has none yet), bundle
+    /// path and name; the window that asked decides whether a running
+    /// window just moves into the half or the app opens there.
+    @objc class func makeSplitScreenPicker(excludingContainer: String?,
+                                           onPick: @escaping (String?, String, String) -> Void,
+                                           onCancel: @escaping () -> Void) -> UIViewController {
+        let model = DataManager.shared.model
+        let candidates = model.apps.filter { app in
+            app.appInfo.defaultClassicMode == 0
+                && app.uiSelectedContainer?.folderName != excludingContainer
+        }
+        let picker = SplitScreenPickerView(apps: candidates, onPick: { app in
+            onPick(app.uiSelectedContainer?.folderName,
+                   app.appInfo.relativeBundlePath,
+                   app.displayName)
+        }, onCancel: onCancel)
+        let hosting = UIHostingController(rootView: picker)
+        hosting.view.backgroundColor = .clear
+        return hosting
+    }
+
+    /// Opens an app picked in the split-screen picker with
+    /// multitasking, whatever its setting. The pending split slot
+    /// (requested by the caller) puts its window in the half.
+    @objc class func launchSplitScreenCandidate(bundlePath: String, container: String?) {
+        let model = DataManager.shared.model
+        guard let app = model.apps.first(where: { $0.appInfo.relativeBundlePath == bundlePath })
+                ?? model.hiddenApps.first(where: { $0.appInfo.relativeBundlePath == bundlePath }) else {
+            cancelPendingSplitSlot()
+            return
+        }
+        Task {
+            do {
+                try await app.runApp(multitask: true, containerFolderName: container)
+            } catch {
+                print("Failed to open \(bundlePath) in split screen: \(error)")
+                cancelPendingSplitSlot()
+            }
+        }
+    }
+}
+
+/// The empty half of a split screen while it waits for its app: a
+/// header with a close button and a grid of the apps that can open
+/// there, icons and names as on the home screen. The window that
+/// asked shapes and clips the panel; this view only fills it.
+private struct SplitScreenPickerView: View {
+    let apps: [LCAppModel]
+    let onPick: (LCAppModel) -> Void
+    let onCancel: () -> Void
+
+    var body: some View {
+        ZStack {
+            Color(.secondarySystemBackground)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                header
+                if apps.isEmpty {
+                    Text("没有可分屏打开的应用")
+                        .font(.subheadline)
+                        .foregroundColor(.secondary)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollView {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 12)], spacing: 20) {
+                            ForEach(apps, id: \.self) { app in
+                                Button {
+                                    onPick(app)
+                                } label: {
+                                    SplitScreenPickerCell(app: app)
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel(app.displayName)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.bottom, 20)
+                    }
+                }
+            }
+        }
+    }
+
+    private var header: some View {
+        ZStack {
+            Text("选择应用")
+                .font(.headline)
+                .padding(.horizontal, 44)
+            HStack {
+                Button(action: onCancel) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 30, height: 30)
+                        .background(Circle().fill(Color(.tertiarySystemFill)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("lc.common.cancel".loc)
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 12)
+    }
+}
+
+private struct SplitScreenPickerCell: View {
+    let app: LCAppModel
+    @State private var icon: UIImage?
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color(.tertiarySystemFill))
+                if let icon {
+                    Image(uiImage: icon)
+                        .resizable()
+                        .scaledToFill()
+                }
+            }
+            .frame(width: 60, height: 60)
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            Text(app.displayName)
+                .font(.system(size: 12))
+                .foregroundColor(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+                .frame(height: 30, alignment: .top)
+        }
+        .frame(maxWidth: .infinity)
+        .onAppear {
+            guard icon == nil else { return }
+            let appInfo = app.appInfo
+            let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
+            DispatchQueue.global(qos: .userInitiated).async {
+                let loaded = appInfo.iconIsDarkIcon(darkIcon)
+                DispatchQueue.main.async {
+                    icon = loaded
+                }
+            }
+        }
     }
 }

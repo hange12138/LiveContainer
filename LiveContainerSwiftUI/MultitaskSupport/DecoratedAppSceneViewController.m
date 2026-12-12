@@ -8,54 +8,122 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
-// 操作栏高度（Ann 2026-11-22 定）：36，比上游的 44 矮一截、
-// 和 macOS 风的三钮更协调。右下缩放把手仍是 44×44（单独常量，
-// 不再跟栏高绑在一起）。
-static const CGFloat LCWindowBarHeight = 36;
+// The strip along the top of a floating window that drags it. There
+// is no window bar any more: the content is full-bleed and the
+// traffic-light capsule floats over its top-left corner, as in
+// zContainer. The capsule is the only window control.
+static const CGFloat LCWindowTopStripHeight = 36;
 static const CGFloat LCResizeHandleSize = 44;
+static const CGFloat LCWindowCornerRadius = 28;
+// The gap between the two halves of a split screen, where the
+// divider would go. As in zContainer's split-screen picker.
+static const CGFloat LCSplitGap = 10;
+// How long the controls stay expanded when a window first opens,
+// before shrinking back to the small capsule on their own.
+static const NSTimeInterval LCControlsFirstOpenDuration = 2.5;
+// How long revealed full-screen controls stay before hiding again
+// on their own (zContainer's reveal duration). A touch elsewhere
+// hides them sooner.
+static const NSTimeInterval LCControlsRevealDuration = 4.0;
+// The clock area of the status bar, from the leading safe area:
+// a touch there reveals a full-screen window's controls. Kept to
+// the time itself so it does not cover the app's own top-left UI.
+static const CGFloat LCControlsHotZoneWidth = 120;
+
+/// The traffic-light capsule's container. The dots are small and
+/// close together, so it takes touches a little past its edges, and
+/// while expanded gives a touch to the nearest button rather than
+/// leaving each button only its own small square (as zContainer's
+/// capsule does). While closed the buttons are disabled and the
+/// capsule as a whole takes the tap that expands it.
+@interface LCTrafficLightsView : UIView
+@property(nonatomic) NSArray<UIButton *> *buttons;
+@property(nonatomic) BOOL expanded;
+@end
+
+@implementation LCTrafficLightsView
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, -12, -12), point);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.expanded || self.hidden || self.alpha < 0.01 || !self.userInteractionEnabled
+        || ![self pointInside:point withEvent:event]) {
+        return [super hitTest:point withEvent:event];
+    }
+    UIButton *nearest = nil;
+    CGFloat nearestDistance = CGFLOAT_MAX;
+    for (UIButton *button in self.buttons) {
+        CGFloat distance = hypot(point.x - button.center.x, point.y - button.center.y);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = button;
+        }
+    }
+    return nearest ?: [super hitTest:point withEvent:event];
+}
+@end
+
 @interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) UIPanGestureRecognizer *moveGesture;
-@property(nonatomic) NSString* dataUUID;
+@property(nonatomic, readwrite) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
-@property(nonatomic) UIButton *maximizeButton;
 
-@property(nonatomic) UIView *lightsView;
-@property(nonatomic) UIButton *menuButton;
-// zContainer-style window controls (2026-12-12): the
-// red/yellow/green dots live in a Liquid Glass capsule
-// (old zc LCWindowControlsCapsule: closed, a small
-// capsule with three muted dots; tapped, it opens into
-// a bigger one with three bright buttons). The chevron
-// menu button stays outside the capsule so the PID /
-// PiP / scale menu is not lost.
+// zContainer-style window controls: the red/yellow/green dots live
+// in a Liquid Glass capsule floating over the window's top-left
+// corner (closed, a small 41x22 capsule with three muted dots;
+// tapped, 80x32 with three bright buttons). It is an overlay only
+// and never takes layout space from the app. A long press on it
+// shows the window menu (full screen / halves / small window, PID,
+// picture in picture, scale), as in zContainer.
+@property(nonatomic) LCTrafficLightsView *lightsView;
 @property(nonatomic) UIVisualEffectView *lightsGlassView;
 @property(nonatomic) NSArray<UIButton *> *trafficButtons;
 @property(nonatomic) NSArray<UIView *> *trafficDots;
 @property(nonatomic) BOOL lightsExpanded;
-@property(nonatomic) NSLayoutConstraint *lightsWidthConstraint;
-// Split-screen snap (2026-12-12), after old zc's
-// LCWindowSnapManager behaviour but kept inside this
-// controller: 0 = floating small window, 1 = first half
-// (top in portrait, left in landscape), 2 = second
-// half. frameBeforeSnap is the small-window frame to
-// return to, so a window can be both split and small.
-@property(nonatomic) NSInteger snapSlot;
+/// Full screen, the controls are hidden until asked for (a touch
+/// on the clock area); this is whether they are showing.
+@property(nonatomic) BOOL lightsRevealed;
+/// Counts timed collapses/hides, so only the latest one's timer
+/// acts; any interaction with the controls cancels the pending one
+/// by bumping the count.
+@property(nonatomic) NSUInteger lightsTimerGeneration;
+/// When the controls last showed or hid, so the several paths a
+/// single touch can take (host hit test, status bar tap action)
+/// do not toggle them twice for one touch.
+@property(nonatomic) NSTimeInterval lastLightsTransitionTime;
+
+// Split-screen snap: 0 = floating small window, 1 = first half
+// (top in portrait, left in landscape), 2 = second half.
+// frameBeforeSnap is the small-window frame to return to, so a
+// window can be both split and small. While one half waits for
+// its app, splitPickerVC shows the installed apps in it.
+@property(nonatomic, readwrite) NSInteger snapSlot;
 @property(nonatomic) CGRect frameBeforeSnap;
 @property(nonatomic) UIView *snapPreviewView;
+@property(nonatomic) UIViewController *splitPickerVC;
+@property(nonatomic) NSInteger splitPickerSlot;
 @property(nonatomic) bool isAppTerminationRequested;
-@property(nonatomic) BOOL cornerMenuActive;
 @property(nonatomic) BOOL isMinimizing;
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action;
 - (void)layoutTrafficLightsAnimated:(BOOL)animated;
 - (void)setLightsExpanded:(BOOL)expanded animated:(BOOL)animated;
+- (void)updateLightsVisibility;
+- (void)dismissLights;
+- (void)revealLights;
+- (void)hideRevealedLights;
+- (void)scheduleLightsAutoDismissAfter:(NSTimeInterval)duration;
+- (void)cancelLightsAutoDismiss;
 - (CGRect)snapFrameForSlot:(NSInteger)slot;
 - (NSInteger)snapSlotForFingerLocation:(CGPoint)location;
-- (void)snapToSlot:(NSInteger)slot;
 - (void)restoreSmallWindow;
 - (void)hideSnapPreview;
+- (void)showSplitPickerForOtherHalf;
+- (void)dismissSplitPicker;
 - (NSArray<UIMenuElement *> *)windowMenuElements;
+- (void)applyWindowedInsetsToSettings:(UIMutableApplicationSceneSettings *)settings;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -64,16 +132,15 @@ static const CGFloat LCResizeHandleSize = 44;
     self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
     [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
     [rootVC addChildViewController:self];
-    
+
     _dataUUID = dataUUID;
     _scaleRatio = 1.0;
     // A one-shot override from a "launch in a small window"
-    // menu action (Ann 2026-11-27) wins over the global
-    // default below and is consumed here. It carries a
-    // timestamp and expires after 30 seconds: a launch
-    // that never creates a window (the app was already on
-    // stage and only came to the front) leaves it behind,
-    // and a stale override must not leak into a later,
+    // menu action wins over the global default below and is
+    // consumed here. It carries a timestamp and expires after
+    // 30 seconds: a launch that never creates a window (the app
+    // was already on stage and only came to the front) leaves it
+    // behind, and a stale override must not leak into a later,
     // unrelated launch.
     NSNumber *maximizedOverride = [NSUserDefaults.lcUserDefaults objectForKey:@"LCNextLaunchMaximizedOverride"];
     NSTimeInterval overrideAge = NSDate.timeIntervalSinceReferenceDate - [NSUserDefaults.lcUserDefaults doubleForKey:@"LCNextLaunchMaximizedOverrideStamp"];
@@ -86,27 +153,28 @@ static const CGFloat LCResizeHandleSize = 44;
         [NSUserDefaults.lcUserDefaults removeObjectForKey:@"LCNextLaunchMaximizedOverride"];
         [NSUserDefaults.lcUserDefaults removeObjectForKey:@"LCNextLaunchMaximizedOverrideStamp"];
     }
+    // Picked in the split-screen picker: this window opens in the
+    // half that was waiting for it, whatever the defaults say.
+    NSInteger pendingSplitSlot = [MultitaskManager consumePendingSplitSlot];
+    if (pendingSplitSlot == 1 || pendingSplitSlot == 2) {
+        _snapSlot = pendingSplitSlot;
+        _isMaximized = NO;
+    }
     _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
     self.title = windowName;
     [self setupDecoratedView];
-    
+
     [MultitaskDockManager.shared addRunningApp:windowName appUUID:dataUUID view:self.view];
-    
-    // Window controls, zContainer style (2026-12-12):
-    // a Liquid Glass capsule holding the red/yellow/
-    // green dots, as in old zc's LCWindowControlsCapsule
-    // (iPadOS 26 window controls). Closed it is a small
-    // 41x22 capsule with three muted 6pt dots; a tap
-    // opens it to 80x32 with three bright 18pt buttons
-    // (close / minimize / full screen, old zc's phone
-    // metrics, which fit this 36pt bar; old zc's iPad
-    // open size is 116x44). Tapping a button runs it
-    // and closes the capsule again. The chevron menu
-    // button (PID menu, see windowMenuElements) stays
-    // outside the capsule, after it, so that menu is
-    // not lost. Before iOS 26 the capsule is a thin
-    // material blur, as old zc falls back.
-    UIView *lightsView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 85, 36)];
+
+    // The traffic-light capsule, zContainer style: a Liquid Glass
+    // capsule holding the red/yellow/green dots. Closed it is a
+    // small 41x22 capsule with three muted 6pt dots; a tap opens
+    // it to 80x32 with three bright 18pt buttons (close /
+    // minimize / full screen, zContainer's phone metrics). It
+    // floats over the content and takes no layout space. Before
+    // iOS 26 the capsule is a thin material blur, as zContainer
+    // falls back.
+    LCTrafficLightsView *lightsView = [[LCTrafficLightsView alloc] initWithFrame:CGRectMake(0, 0, 41, 22)];
     self.lightsView = lightsView;
     UIVisualEffect *lightsEffect;
     if (@available(iOS 26.0, *)) {
@@ -116,6 +184,9 @@ static const CGFloat LCResizeHandleSize = 44;
     }
     UIVisualEffectView *lightsGlassView = [[UIVisualEffectView alloc] initWithEffect:lightsEffect];
     lightsGlassView.userInteractionEnabled = NO;
+    // Half-transparent glass while closed, so the small capsule
+    // barely covers the app under it.
+    lightsGlassView.alpha = 0.85;
     if (@available(iOS 26.0, *)) {
         lightsGlassView.cornerConfiguration = [UICornerConfiguration capsuleConfiguration];
     } else {
@@ -124,8 +195,8 @@ static const CGFloat LCResizeHandleSize = 44;
     }
     self.lightsGlassView = lightsGlassView;
     [lightsView addSubview:lightsGlassView];
-    // Muted while closed, bright while open: old zc's
-    // iPadOS colours, in close/minimize/full-screen order.
+    // Muted while closed, bright while open: zContainer's iPadOS
+    // colours, in close/minimize/full-screen order.
     NSArray<UIColor *> *mutedColors = @[
         [UIColor colorWithRed:0.878 green:0.451 blue:0.400 alpha:1],
         [UIColor colorWithRed:0.933 green:0.761 blue:0.380 alpha:1],
@@ -138,8 +209,8 @@ static const CGFloat LCResizeHandleSize = 44;
         SEL action = index == 0 ? @selector(closeWindow) : index == 1 ? @selector(minimizeWindow) : @selector(maximizeWindow);
         UIButton *button = [self trafficLightButtonWithColor:mutedColors[index] action:action];
         button.accessibilityLabel = lightLabels[index];
-        // Closed, the capsule as a whole takes the tap
-        // that opens it; the buttons only take taps open.
+        // Closed, the capsule as a whole takes the tap that opens
+        // it; the buttons only take taps open.
         button.userInteractionEnabled = NO;
         [lightsView addSubview:button];
         [trafficButtons addObject:button];
@@ -147,93 +218,171 @@ static const CGFloat LCResizeHandleSize = 44;
     }
     self.trafficButtons = trafficButtons;
     self.trafficDots = trafficDots;
-    self.maximizeButton = trafficButtons[2];
-    [lightsView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(lightsCapsuleTapped:)]];
-
-    UIButton *menuButton = [UIButton buttonWithType:UIButtonTypeCustom];
-    UIImageSymbolConfiguration *chevronConfig = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIFontWeightSemibold];
-    [menuButton setImage:[[UIImage systemImageNamed:@"chevron.down"] imageWithConfiguration:chevronConfig] forState:UIControlStateNormal];
-    menuButton.tintColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
-    __weak typeof(self) weakSelf = self;
-    UIDeferredMenuElement *deferredMenu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^ _Nonnull completion)(NSArray<UIMenuElement *> * _Nonnull)) {
-        completion(weakSelf ? [weakSelf windowMenuElements] : @[]);
-    }];
-    menuButton.menu = [UIMenu menuWithChildren:@[deferredMenu]];
-    menuButton.showsMenuAsPrimaryAction = YES;
-    self.menuButton = menuButton;
-    [lightsView addSubview:menuButton];
-
+    lightsView.buttons = trafficButtons;
+    lightsView.accessibilityLabel = @"Window Controls";
+    [lightsView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(lightsCapsuleTapped)]];
+    // A long press shows the window menu, as in zContainer; there
+    // is no separate chevron button any more.
+    [lightsView addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
     [self.view addSubview:lightsView];
-    lightsView.translatesAutoresizingMaskIntoConstraints = NO;
-    self.lightsWidthConstraint = [lightsView.widthAnchor constraintEqualToConstant:85];
-    // zContainer-style window (2026-12-12): no title
-    // bar at all — the content is full-bleed and the
-    // traffic-light capsule floats over its top-left
-    // corner, as in zContainer's small window. The
-    // capsule sits 14pt in from the left and top.
-    [NSLayoutConstraint activateConstraints:@[
-        [lightsView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
-        [lightsView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:8],
-        self.lightsWidthConstraint,
-        [lightsView.heightAnchor constraintEqualToConstant:36],
-    ]];
-    [self layoutTrafficLightsAnimated:NO];
+    [self.view bringSubviewToFront:self.resizeHandle];
+
+    // A window first opens with the controls expanded, so they are
+    // found, then they shrink to the small capsule on their own
+    // after a few seconds — unless the user touches them or
+    // anything else first. Full screen they start hidden instead,
+    // as they stay there until the clock area is touched.
+    if (_isMaximized) {
+        lightsView.alpha = 0;
+        lightsView.hidden = YES;
+        [self layoutTrafficLightsAnimated:NO];
+    } else {
+        self.lightsExpanded = YES;
+        lightsView.expanded = YES;
+        for (UIButton *button in trafficButtons) {
+            button.userInteractionEnabled = YES;
+        }
+        [self layoutTrafficLightsAnimated:NO];
+        [self scheduleLightsAutoDismissAfter:LCControlsFirstOpenDuration];
+    }
+
+    // The window grows in gently rather than appearing over a
+    // black flash: its background is the system background (set
+    // in setupDecoratedView, and on the scene view there), and a
+    // window brought back from the dock or the home screen grows
+    // out of the tapped icon (the dock's appearance animation).
+    // A first launch has no icon rect to grow from here — the
+    // launch path does not pass one — so it scales up in place.
+    if (!UIAccessibilityIsReduceMotionEnabled()) {
+        self.view.alpha = 0;
+        self.view.transform = CGAffineTransformMakeScale(0.92, 0.92);
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
+            self.view.alpha = 1;
+            self.view.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }
 
     return self;
 }
 
-// 箭头钮菜单的元素：就是原来点标题弹出的 PID 菜单的内容（PID
-// 一行 + 复制 PID / PiP 开关 / 缩放滑杆），直接作为菜单元素返回，
-// 不能再包一层 UIMenu——那样点箭头会先弹一个子菜单（Ann
-// 2026-11-22 真机发现）。每次打开时现建，PID 和运行状态都是
-// 最新的（标题菜单的 provider 语义用延迟元素复刻）；PID 行是
-// 禁用态，只展示不可点。
+- (void)dealloc {
+    self.lightsTimerGeneration++;
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    // The capsule's place depends on the safe area and on whether
+    // the window reaches the top of the screen, both of which
+    // rotation changes.
+    // A snapped window keeps to its half as the host view
+    // changes size (rotation), unless it is mid-animation there.
+    if (self.snapSlot != 0 && !self.isMaximized && !self.view.layer.animationKeys.count
+        && !CGRectIsEmpty(self.view.superview.bounds)) {
+        CGRect snapFrame = [self snapFrameForSlot:self.snapSlot];
+        if (!CGRectEqualToRect(self.view.frame, snapFrame)) {
+            self.view.frame = snapFrame;
+            [self updateWindowCornerMask];
+        }
+    }
+    if (self.lightsView && !self.lightsView.layer.animationKeys.count
+        && !self.view.layer.animationKeys.count) {
+        [self layoutTrafficLightsAnimated:NO];
+    }
+    if (self.splitPickerVC) {
+        self.splitPickerVC.view.frame = [self snapFrameForSlot:self.splitPickerSlot];
+    }
+}
+
+#pragma mark - Window menu
+
+// The long-press menu on the capsule, as zContainer's screenshot:
+// titled "App name (PID: n)", then full screen / the halves /
+// small window as the current state calls for, copy PID, picture
+// in picture, and the scale slider. Built fresh each time it
+// opens, so the PID, the state and the scale are current.
 - (NSArray<UIMenuElement *> *)windowMenuElements {
     if (!self.appSceneVC.isAppRunning) {
         UIAction *terminated = [UIAction actionWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) image:nil identifier:nil handler:^(UIAction * _Nonnull action) {}];
         terminated.attributes = UIMenuElementAttributesDisabled;
         return @[terminated];
     }
-    NSString *pidText = [NSString stringWithFormat:@"PID: %d", self.pid];
-    UIAction *pidHeader = [UIAction actionWithTitle:pidText image:nil identifier:nil handler:^(UIAction * _Nonnull action) {}];
-    pidHeader.attributes = UIMenuElementAttributesDisabled;
-    NSArray *menuItems = @[
-        pidHeader,
-        [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
-        }],
-        [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
-                [PiPManager.shared stopPiP];
-            } else {
-                [PiPManager.shared startPiPWithVC:self.appSceneVC];
-            }
-        }],
-        // Split screen / small window (2026-12-12):
-        // the same snap the drag-to-edge gesture does,
-        // reachable from the menu so it does not depend
-        // on hitting the edge threshold. First/second
-        // half is top/bottom in portrait, left/right in
-        // landscape, as in old zc's LCWindowSnapManager.
-        [UIAction actionWithTitle:@"分屏（上 / 左半屏）" image:[UIImage systemImageNamed:@"rectangle.split.2x1"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            [self snapToSlot:1];
-        }],
-        [UIAction actionWithTitle:@"分屏（下 / 右半屏）" image:[UIImage systemImageNamed:@"rectangle.split.2x1"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            [self snapToSlot:2];
-        }],
-        [UIAction actionWithTitle:@"小窗" image:[UIImage systemImageNamed:@"pip"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            [self restoreSmallWindow];
-        }],
-        [UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
-            return [self scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:self.scaleRatio stepInterval:0.01];
-        }]
-    ];
-    return menuItems;
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+    if (!self.isMaximized) {
+        [items addObject:[UIAction actionWithTitle:@"全屏" image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] identifier:nil handler:^(UIAction * _Nonnull action) {
+            [weakSelf maximizeWindow];
+        }]];
+    }
+    if (self.isMaximized || self.snapSlot != 0) {
+        [items addObject:[UIAction actionWithTitle:@"小窗" image:[UIImage systemImageNamed:@"pip"] identifier:nil handler:^(UIAction * _Nonnull action) {
+            [weakSelf restoreSmallWindow];
+        }]];
+    }
+    // The halves: top/bottom in portrait, left/right in landscape.
+    // Picking one puts this window there and offers the apps for
+    // the other half.
+    [items addObject:[UIAction actionWithTitle:@"上半屏" image:[UIImage systemImageNamed:@"rectangle.split.1x2"] identifier:nil handler:^(UIAction * _Nonnull action) {
+        [weakSelf snapToSlot:1 showPicker:YES];
+    }]];
+    [items addObject:[UIAction actionWithTitle:@"下半屏" image:[UIImage systemImageNamed:@"rectangle.split.1x2"] identifier:nil handler:^(UIAction * _Nonnull action) {
+        [weakSelf snapToSlot:2 showPicker:YES];
+    }]];
+    [items addObject:[UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
+        UIPasteboard.generalPasteboard.string = @(weakSelf.appSceneVC.pid).stringValue;
+    }]];
+    [items addObject:[UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
+        AppSceneViewController *appSceneVC = weakSelf.appSceneVC;
+        if ([PiPManager.shared isPiPWithVC:appSceneVC]) {
+            [PiPManager.shared stopPiP];
+        } else {
+            [PiPManager.shared startPiPWithVC:appSceneVC];
+        }
+    }]];
+    [items addObject:[UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
+        NSString *title = [NSString stringWithFormat:@"%@ %.2f", @"lc.multitask.scale".loc, weakSelf.scaleRatio];
+        return [weakSelf scaleSliderViewWithTitle:title min:0.5 max:2.0 value:weakSelf.scaleRatio stepInterval:0.01];
+    }]];
+    return items;
 }
 
+- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
+    __weak typeof(self) weakSelf = self;
+    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> * _Nonnull suggestedActions) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf) return [UIMenu menuWithChildren:@[]];
+        NSString *title = [NSString stringWithFormat:@"%@ (PID: %d)", strongSelf.title ?: @"", strongSelf.pid];
+        return [UIMenu menuWithTitle:title children:[strongSelf windowMenuElements]];
+    }];
+}
 
-// One traffic-light button: a solid dot with no glyph,
-// centred in its slot by layoutTrafficLightsAnimated:.
+/// The capsule lifts as itself while its menu is up.
+- (UITargetedPreview *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configuration:(UIContextMenuConfiguration *)configuration highlightPreviewForItemWithIdentifier:(id<NSCopying>)identifier {
+    UIView *capsule = interaction.view;
+    UIPreviewParameters *parameters = [UIPreviewParameters new];
+    parameters.visiblePath = [UIBezierPath bezierPathWithRoundedRect:capsule.bounds cornerRadius:capsule.bounds.size.height / 2];
+    return [[UITargetedPreview alloc] initWithView:capsule parameters:parameters];
+}
+
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    // Using the menu is interacting with the controls: no timed
+    // collapse or hide while it is up.
+    [self cancelLightsAutoDismiss];
+}
+
+- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
+    // Dismissed without picking anything, revealed full-screen
+    // controls go back to hiding on their own after a while. A
+    // picked item has already changed the state (and with it the
+    // controls), so this only re-arms while still full screen.
+    if (self.isMaximized && self.lightsRevealed) {
+        [self scheduleLightsAutoDismissAfter:LCControlsRevealDuration];
+    }
+}
+
+#pragma mark - Traffic-light capsule
+
+// One traffic-light button: a solid dot with no glyph, centred in
+// its slot by layoutTrafficLightsAnimated:.
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
     UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)];
@@ -246,18 +395,26 @@ static const CGFloat LCResizeHandleSize = 44;
     return button;
 }
 
-// Lays the glass capsule, its three dots and the
-// chevron out for the closed or open state, using old
-// zc's phone metrics (closed 41x22, dots 6pt at 10.25
-// pitch from 7.25 in; open 80x32, buttons 18pt at 24
-// pitch from 7 in) so the open capsule fits the 36pt
-// window bar on both idioms. Colours are old zc's
-// muted-closed / bright-open iPadOS colours.
+// Places the capsule and lays its dots out for the closed or open
+// state, with zContainer's phone metrics: closed 41x22 at
+// (31.5, 15), open 80x32 at (12, 10), sharing a middle. A window
+// filling the screen or a half of it keeps the capsule below the
+// status bar (its height less 2, as zContainer places it, so it
+// sits under the clock) and clear of the leading safe area.
 - (void)layoutTrafficLightsAnimated:(BOOL)animated {
+    if (!self.lightsView) return;
     BOOL expanded = self.lightsExpanded;
-    CGFloat capsuleWidth = expanded ? 80 : 41;
-    CGFloat capsuleHeight = expanded ? 32 : 22;
-    CGFloat capsuleY = (LCWindowBarHeight - capsuleHeight) / 2;
+    CGSize capsuleSize = expanded ? CGSizeMake(80, 32) : CGSizeMake(41, 22);
+    CGPoint origin = expanded ? CGPointMake(12, 10) : CGPointMake(31.5, 15);
+    BOOL fillsArea = self.isMaximized || self.snapSlot != 0;
+    if (fillsArea) {
+        origin.x += self.view.safeAreaInsets.left;
+        CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
+        UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
+        if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
+            origin.y += MAX(CGRectGetHeight(statusBar.statusBarFrame) - 2, 0);
+        }
+    }
     CGFloat dotSide = expanded ? 18 : 6;
     CGFloat pitch = expanded ? 24 : 10.25;
     CGFloat inset = expanded ? 7 : 7.25;
@@ -271,128 +428,256 @@ static const CGFloat LCResizeHandleSize = 44;
         [UIColor colorWithRed:0.478 green:0.765 blue:0.380 alpha:1],
     ];
     void (^changes)(void) = ^{
-        self.lightsGlassView.frame = CGRectMake(0, capsuleY, capsuleWidth, capsuleHeight);
+        self.lightsView.frame = CGRectMake(origin.x, origin.y, capsuleSize.width, capsuleSize.height);
+        self.lightsGlassView.frame = self.lightsView.bounds;
+        self.lightsGlassView.alpha = expanded ? 1 : 0.85;
         if (@available(iOS 26.0, *)) {
-            // The capsule corner configuration set at
-            // creation follows the frame on its own.
+            // The capsule corner configuration set at creation
+            // follows the frame on its own.
         } else {
-            self.lightsGlassView.layer.cornerRadius = capsuleHeight / 2;
+            self.lightsGlassView.layer.cornerRadius = capsuleSize.height / 2;
         }
         for (NSInteger index = 0; index < self.trafficButtons.count; index++) {
             UIButton *button = self.trafficButtons[index];
             UIView *dot = self.trafficDots[index];
             CGFloat dotX = inset + index * pitch;
             if (expanded) {
-                // A pitch-wide, full-height hit area around
-                // each 18pt dot, so near misses still land
-                // on a button instead of the app behind.
-                button.frame = CGRectMake(dotX - 3, capsuleY, pitch, capsuleHeight);
-                dot.frame = CGRectMake(3, (capsuleHeight - dotSide) / 2, dotSide, dotSide);
+                // A pitch-wide, full-height hit area around each
+                // 18pt dot, so near misses still land on a button
+                // instead of the app behind.
+                button.frame = CGRectMake(dotX - 3, 0, pitch, capsuleSize.height);
+                dot.frame = CGRectMake(3, (capsuleSize.height - dotSide) / 2, dotSide, dotSide);
             } else {
-                button.frame = CGRectMake(dotX, capsuleY + (capsuleHeight - dotSide) / 2, dotSide, dotSide);
+                button.frame = CGRectMake(dotX, (capsuleSize.height - dotSide) / 2, dotSide, dotSide);
                 dot.frame = button.bounds;
             }
             dot.backgroundColor = colors[index];
             dot.layer.cornerRadius = dotSide / 2;
         }
-        self.menuButton.frame = CGRectMake(capsuleWidth + 8, 0, 36, 36);
-        self.lightsWidthConstraint.constant = capsuleWidth + 8 + 36;
-        [self.lightsView.superview layoutIfNeeded];
     };
     if (!animated || UIAccessibilityIsReduceMotionEnabled()) {
         changes();
         return;
     }
-    // Old zc's capsule spring: 0.45s, damping 0.82.
+    // zContainer's capsule spring: 0.45s, damping 0.82.
     [UIView animateWithDuration:0.45 delay:0 usingSpringWithDamping:0.82 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:changes completion:nil];
 }
 
 - (void)setLightsExpanded:(BOOL)expanded animated:(BOOL)animated {
     if (self.lightsExpanded == expanded) return;
     self.lightsExpanded = expanded;
+    self.lightsView.expanded = expanded;
     for (UIButton *button in self.trafficButtons) {
         button.userInteractionEnabled = expanded;
     }
+    self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
     [self layoutTrafficLightsAnimated:animated];
 }
 
-- (void)lightsCapsuleTapped:(UITapGestureRecognizer *)gesture {
-    // Only the capsule itself opens it; taps on the
-    // chevron menu button beside it must not.
-    CGFloat capsuleWidth = self.lightsExpanded ? 80 : 41;
-    if ([gesture locationInView:self.lightsView].x > capsuleWidth) return;
+- (void)lightsCapsuleTapped {
+    // Only the closed capsule takes this tap (open, the buttons
+    // take theirs, and the nearest-button hit test routes taps
+    // near the capsule to a button). Expanding by hand cancels
+    // the first-open timer: it stays open until something else
+    // is touched or a button runs.
     if (!self.lightsExpanded) {
+        [self cancelLightsAutoDismiss];
         [self setLightsExpanded:YES animated:YES];
     }
 }
 
+/// Whether the capsule shows at all: always over a small or split
+/// window, full screen only while revealed.
+- (void)updateLightsVisibility {
+    if (!self.lightsView) return;
+    BOOL shows = !self.isMaximized || self.lightsRevealed;
+    self.lightsView.hidden = !shows;
+    self.lightsView.alpha = shows ? 1 : 0;
+    [self.view bringSubviewToFront:self.lightsView];
+    [self.view bringSubviewToFront:self.resizeHandle];
+    [self layoutTrafficLightsAnimated:NO];
+}
+
+/// Something else was touched: expanded controls shrink back to
+/// the small capsule, and revealed full-screen controls hide.
+- (void)dismissLights {
+    [self cancelLightsAutoDismiss];
+    if (self.isMaximized) {
+        if (self.lightsRevealed) {
+            [self hideRevealedLights];
+        }
+    } else if (self.lightsExpanded) {
+        [self setLightsExpanded:NO animated:YES];
+    }
+}
+
+/// Shows the controls over a full-screen window, expanded so one
+/// tap acts — asking for them was the tap that opens them — then
+/// hides them again after a while unless touched elsewhere first
+/// or interacted with.
+- (void)revealLights {
+    if (!self.isMaximized) return;
+    self.lightsRevealed = YES;
+    self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
+    [self.view bringSubviewToFront:self.lightsView];
+    self.lightsView.hidden = NO;
+    self.lightsView.alpha = 0;
+    [self setLightsExpanded:YES animated:NO];
+    [UIView animateWithDuration:0.2 animations:^{
+        self.lightsView.alpha = 1;
+    }];
+    [self scheduleLightsAutoDismissAfter:LCControlsRevealDuration];
+}
+
+- (void)hideRevealedLights {
+    self.lightsRevealed = NO;
+    self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
+    NSUInteger generation = ++self.lightsTimerGeneration;
+    [UIView animateWithDuration:0.3 animations:^{
+        self.lightsView.alpha = 0;
+    } completion:^(BOOL finished) {
+        if (generation == self.lightsTimerGeneration && !self.lightsRevealed) {
+            self.lightsView.hidden = YES;
+            [self setLightsExpanded:NO animated:NO];
+        }
+    }];
+}
+
+- (void)scheduleLightsAutoDismissAfter:(NSTimeInterval)duration {
+    NSUInteger generation = ++self.lightsTimerGeneration;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || generation != strongSelf.lightsTimerGeneration) return;
+        if (strongSelf.view.hidden) return;
+        if (strongSelf.isMaximized) {
+            if (strongSelf.lightsRevealed) {
+                [strongSelf hideRevealedLights];
+            }
+        } else if (strongSelf.lightsExpanded) {
+            [strongSelf setLightsExpanded:NO animated:YES];
+        }
+    });
+}
+
+- (void)cancelLightsAutoDismiss {
+    self.lightsTimerGeneration++;
+}
+
+/// A touch anywhere in the windows' host view, reported by its
+/// hit test. This is how touches on the guest app itself — which
+/// go straight to its scene, past this window — still close the
+/// controls, and how a touch outside the window does. The touch
+/// itself is never consumed here.
+- (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost {
+    if (self.view.hidden || self.view.alpha < 0.1 || !self.lightsView) return;
+    // One touch can be hit-tested more than once; the transition
+    // it just caused must not be undone by its own second look.
+    if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) return;
+    UIView *hostView = self.view.superview;
+    if (!hostView) return;
+    CGRect capsuleRect = [hostView convertRect:self.lightsView.frame fromView:self.view];
+    if (!self.lightsView.hidden && CGRectContainsPoint(CGRectInset(capsuleRect, -12, -12), point)) {
+        return;
+    }
+    if (self.isMaximized) {
+        if (self.lightsRevealed) {
+            [self hideRevealedLights];
+        } else if (isFrontmost) {
+            // The clock area: the leading end of the status bar.
+            // Only the frontmost window answers, and only there,
+            // so the rest of the app keeps its touches.
+            CGPoint local = [self.view convertPoint:point fromView:hostView];
+            CGFloat statusBarHeight = CGRectGetHeight(self.view.window.windowScene.statusBarManager.statusBarFrame);
+            if (local.x < self.view.safeAreaInsets.left + LCControlsHotZoneWidth
+                && local.y < MAX(statusBarHeight, 44)) {
+                [self revealLights];
+            }
+        }
+    } else if (self.lightsExpanded) {
+        [self setLightsExpanded:NO animated:YES];
+        [self cancelLightsAutoDismiss];
+    }
+}
+
+/// A status bar tap: on the clock area it shows a full-screen
+/// window's controls, and while they show, a tap anywhere on the
+/// bar hides them again. Either way the tap is consumed, so the
+/// guest does not also scroll to the top. Other taps pass
+/// through to the guest as before.
+- (BOOL)handleStatusBarTapAction:(UIAction *)action {
+    if (!self.isMaximized || self.view.hidden) return NO;
+    // The host hit test may already have handled this very touch.
+    BOOL justTransitioned = NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.5;
+    if (self.lightsRevealed) {
+        if (!justTransitioned) {
+            [self hideRevealedLights];
+        }
+        return YES;
+    }
+    if (justTransitioned) {
+        // Just hid for this touch; do not pass it to the guest.
+        return YES;
+    }
+    // UIStatusBarTapAction says where along the bar the tap was.
+    // Without a position, any tap shows the controls.
+    SEL xPosition = NSSelectorFromString(@"xPosition");
+    if ([action respondsToSelector:xPosition]) {
+        CGFloat x = [[action valueForKey:@"xPosition"] doubleValue];
+        if (x >= self.view.safeAreaInsets.left + LCControlsHotZoneWidth) {
+            return NO;
+        }
+    }
+    [self revealLights];
+    return YES;
+}
+
+#pragma mark - Window setup
+
 - (void)setupDecoratedView {
-    CGFloat navBarHeight = LCWindowBarHeight;
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApp.statusBarOrientation);
-    CGRect frame = CGRectMake(0, 0, isLandscape ? 480 : 320, (isLandscape ? 320 : 480) + navBarHeight);
+    CGRect frame = CGRectMake(0, 0, isLandscape ? 480 : 320, (isLandscape ? 320 : 480) + LCWindowTopStripHeight);
     CGPoint rootViewCenter = self.view.superview.center;
     frame.origin = CGPointMake(rootViewCenter.x - frame.size.width / 2, rootViewCenter.y - frame.size.height / 2);
-    
-    if(_isMaximized) {
+
+    if (_isMaximized) {
         CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
         // save origin as normalized coordinates
         frame.origin.x /= maxFrame.size.width;
         frame.origin.y /= maxFrame.size.height;
         self.originalFrame = frame;
+    } else if (self.snapSlot != 0) {
+        // Opening into a half of a split screen: the small window
+        // it would have been is where 小窗 returns to.
+        self.frameBeforeSnap = frame;
+        self.view.frame = [self snapFrameForSlot:self.snapSlot];
     } else {
         self.view.frame = frame;
     }
-    
-    // Navigation bar
-    UINavigationBar *navigationBar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, navBarHeight)];
-    navigationBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    // Start in the final state: updateVerticalConstraints animates over
-    // 0.3s, which made the bar flash on screen when a window opens
-    // maximized with the bar disabled.
-    if ([self shouldHideWindowBar]) {
-        navigationBar.alpha = 0;
-        navigationBar.hidden = YES;
-    }
-    // 栏上不显示 App 名字（Ann 2026-11-22 定），标题留空。
-    UINavigationItem *navigationItem = [[UINavigationItem alloc] initWithTitle:@""];
-    navigationBar.items = @[navigationItem];
-    
+
     self.view.axis = UILayoutConstraintAxisVertical;
+    // The system background, never black: while the guest scene
+    // is still rendering its first frame, the window shows this
+    // instead of a black flash.
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    // 窗口圆角 16（原 10）：操作栏贴在窗口顶部、左右两角跟着
-    // 窗口一起圆（masksToBounds 裁切），和新栏更协调。最大化时
-    // 圆角归零：圆角会在屏幕顶边左右各留一块黑三角，看着像黑线
-    // （Ann 2026-11-22 真机发现），归零后和屏幕无缝衔接。
-    self.view.layer.cornerRadius = _isMaximized ? 0 : 28;
+    self.view.layer.cornerRadius = _isMaximized ? 0 : LCWindowCornerRadius;
     self.view.layer.cornerCurve = kCACornerCurveContinuous;
     self.view.layer.masksToBounds = YES;
+    [self updateWindowCornerMask];
 
-    self.navigationBar = navigationBar;
-    self.navigationItem = navigationBar.items.firstObject;
-    if (!self.navigationBar.superview) {
-        [self.view addArrangedSubview:self.navigationBar];
-    }
-    
-    CGRect contentFrame = CGRectMake(0, 0, self.view.frame.size.width, self.view.frame.size.height - navBarHeight);
-    UIView *fixedPositionContentView = [[UIView alloc] initWithFrame:contentFrame];
-    self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"]) {
-        [self.view insertArrangedSubview:fixedPositionContentView atIndex:0];
-    } else {
-        [self.view addArrangedSubview:fixedPositionContentView];
-    }
+    UIView *fixedPositionContentView = [[UIView alloc] initWithFrame:self.view.bounds];
+    fixedPositionContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addArrangedSubview:fixedPositionContentView];
     [self.view sendSubviewToBack:fixedPositionContentView];
-    
-    self.contentView = [[UIView alloc] initWithFrame:contentFrame];
+
+    self.contentView = [[UIView alloc] initWithFrame:self.view.bounds];
     self.contentView.layer.anchorPoint = self.contentView.layer.position = CGPointMake(0, 0);
     self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [fixedPositionContentView addSubview:self.contentView];
-    
-    // 拖动手势挂在窗口视图上、靠 delegate 只在栏的条带内生效。
-    // 挂栏本身收不到触摸（Ann 2026-11-23 真机对照：隐藏操作栏
-    // 时左上角把手的拖动正常，同一个 moveWindow 方法；栏在两
-    // 种外观下都拖不动，整条栏——圆点区和右边空白处——都不
-    // 行）。挂到窗口层能收到其所有子视图的触摸，再按落点过滤。
+
+    // The drag gesture sits on the window view and its delegate
+    // only lets it begin in the top strip, clear of the capsule:
+    // touches elsewhere in the window belong to the app.
     UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
     moveGesture.minimumNumberOfTouches = 1;
     moveGesture.maximumNumberOfTouches = 1;
@@ -400,36 +685,57 @@ static const CGFloat LCResizeHandleSize = 44;
     self.moveGesture = moveGesture;
     [self.view addGestureRecognizer:moveGesture];
 
-    // Resize handle (idea stolen from Notes debugging window)
+    // Resize handle (idea stolen from Notes debugging window).
+    // Hidden full screen and in a half, where the frame is the
+    // screen's or the split's to decide.
     UIPanGestureRecognizer *resizeGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resizeWindow:)];
     resizeGesture.minimumNumberOfTouches = 1;
     resizeGesture.maximumNumberOfTouches = 1;
     self.resizeHandle = [[ResizeHandleView alloc] initWithFrame:CGRectMake(self.view.frame.size.width - LCResizeHandleSize, self.view.frame.size.height - LCResizeHandleSize, LCResizeHandleSize, LCResizeHandleSize)];
-    self.resizeHandle.alpha = _isMaximized ? 0.0 : 1.0;
+    self.resizeHandle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
+    self.resizeHandle.alpha = (_isMaximized || self.snapSlot != 0) ? 0.0 : 1.0;
     [self.resizeHandle addGestureRecognizer:resizeGesture];
     [self.view addSubview:self.resizeHandle];
-    
+
     self.view.layer.borderWidth = _isMaximized ? 0.0 : 1.0;
     self.view.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.18].CGColor;
-    
+
     [self addChildViewController:_appSceneVC];
     [self.view insertSubview:_appSceneVC.view atIndex:0];
     _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
-    
-    // 初始布局不带动画：见 updateVerticalConstraintsAnimated 的注释。
+    _appSceneVC.view.backgroundColor = UIColor.systemBackgroundColor;
+
     [self updateVerticalConstraintsAnimated:NO];
     [NSLayoutConstraint activateConstraints:@[
         [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
         [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
     ]];
-    
-    
-    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
 
-    [defaults addObserver:self forKeyPath:@"LCMultitaskBottomWindowBar" options:NSKeyValueObservingOptionNew context:NULL];
     [self updateOriginalFrame];
 }
 
+/// Which corners round: all of them on a floating window, only
+/// the ones facing the divider in a half (the outer corners run
+/// off the screen, which rounds them itself), none full screen.
+- (void)updateWindowCornerMask {
+    CACornerMask all = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
+    if (self.isMaximized || self.snapSlot == 0) {
+        self.view.layer.maskedCorners = all;
+        return;
+    }
+    UIView *hostView = self.view.superview;
+    BOOL stacksVertically = !hostView || hostView.bounds.size.height >= hostView.bounds.size.width;
+    BOOL isFirst = self.snapSlot == 1;
+    if (stacksVertically) {
+        self.view.layer.maskedCorners = isFirst
+            ? (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    } else {
+        self.view.layer.maskedCorners = isFirst
+            ? (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner);
+    }
+}
 
 // Stolen from UIKitester
 - (UIView *)scaleSliderViewWithTitle:(NSString *)title min:(CGFloat)minValue max:(CGFloat)maxValue value:(CGFloat)initialValue stepInterval:(CGFloat)step {
@@ -442,86 +748,89 @@ static const CGFloat LCResizeHandleSize = 44;
     stackView.spacing = 0.0;
     stackView.translatesAutoresizingMaskIntoConstraints = NO;
     [containerView addSubview:stackView];
-    
+
     [NSLayoutConstraint activateConstraints:@[
         [stackView.topAnchor constraintEqualToAnchor:containerView.topAnchor constant:10.0],
         [stackView.bottomAnchor constraintEqualToAnchor:containerView.bottomAnchor constant:-8.0],
         [stackView.leadingAnchor constraintEqualToAnchor:containerView.leadingAnchor constant:16.0],
         [stackView.trailingAnchor constraintEqualToAnchor:containerView.trailingAnchor constant:-16.0]
     ]];
-    
+
     UILabel *label = [[UILabel alloc] init];
     label.text = title;
+    label.tag = 1;
     label.translatesAutoresizingMaskIntoConstraints = NO;
     label.font = [UIFont boldSystemFontOfSize:12.0];
     [stackView addArrangedSubview:label];
-    
+
     _UIPrototypingMenuSlider *slider = [[_UIPrototypingMenuSlider alloc] init];
     slider.minimumValue = minValue;
     slider.maximumValue = maxValue;
     slider.value = initialValue;
     slider.stepSize = step;
-    
+
     NSLayoutConstraint *sliderHeight = [slider.heightAnchor constraintEqualToConstant:40.0];
     sliderHeight.active = YES;
-    
+
     [stackView addArrangedSubview:slider];
-    
+
     [slider addTarget:self action:@selector(scaleSliderChanged:) forControlEvents:UIControlEventValueChanged];
-    
+
     return containerView;
 }
 
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider {
     self.scaleRatio = slider.value;
     self.appSceneVC.scaleRatio = _scaleRatio;
-    if(self.appSceneVC.usesHostingControllerAPI) {
+    // The menu shows the scale as it changes, as in the screenshot.
+    UILabel *label = (UILabel *)[slider.superview viewWithTag:1];
+    if ([label isKindOfClass:UILabel.class]) {
+        label.text = [NSString stringWithFormat:@"%@ %.2f", @"lc.multitask.scale".loc, slider.value];
+    }
+    if (self.appSceneVC.usesHostingControllerAPI) {
         self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(_scaleRatio, _scaleRatio);
     } else {
         self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(_scaleRatio, _scaleRatio, 1.0);
     }
     __weak typeof(self) weakSelf = self;
     [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
-        if(weakSelf.isMaximized) {
+        if (weakSelf.isMaximized) {
             [weakSelf updateMaximizedSafeAreaWithSettings:settings];
         } else {
-            // it seems some apps don't honor these settings so we don't cover the top of the app
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
+            [weakSelf applyWindowedInsetsToSettings:settings];
         }
     }];
 }
 
-#pragma mark - Split-screen snap
+#pragma mark - Split screen
 
-// The frame a snapped window fills: one half of the
-// safe area, split across the long side — top/bottom
-// in portrait, left/right in landscape — with a small
-// gap between the halves, after old zc's
-// LCWindowSnapManager. This controller keeps the snap
-// state itself; there is no divider between two
-// snapped windows and no phone split-screen picker,
-// which is the remaining gap to old zc.
+// The frame a snapped window fills: one half of the whole host
+// view — edge to edge, status bar and Dynamic Island area
+// included, with the split gap between the halves. The guest is
+// told the safe area it covers (applyWindowedInsetsToSettings:),
+// so its own layout keeps clear of the status bar.
 - (CGRect)snapFrameForSlot:(NSInteger)slot {
     UIView *hostView = self.view.superview;
     CGRect host = hostView ? hostView.bounds : self.view.window.bounds;
-    UIEdgeInsets safeArea = self.view.window ? self.view.window.safeAreaInsets : UIEdgeInsetsZero;
-    CGRect area = UIEdgeInsetsInsetRect(host, safeArea);
-    CGFloat gap = 6;
-    if (area.size.height >= area.size.width) {
-        CGFloat height = (area.size.height - gap) / 2;
-        CGFloat y = slot == 1 ? area.origin.y : area.origin.y + height + gap;
-        return CGRectMake(area.origin.x, y, area.size.width, height);
+    if (host.size.height >= host.size.width) {
+        CGFloat middle = round(host.size.height / 2);
+        if (slot == 1) {
+            return CGRectMake(host.origin.x, host.origin.y, host.size.width, middle - LCSplitGap / 2);
+        }
+        CGFloat y = host.origin.y + middle + LCSplitGap / 2;
+        return CGRectMake(host.origin.x, y, host.size.width, CGRectGetMaxY(host) - y);
     }
-    CGFloat width = (area.size.width - gap) / 2;
-    CGFloat x = slot == 1 ? area.origin.x : area.origin.x + width + gap;
-    return CGRectMake(x, area.origin.y, width, area.size.height);
+    CGFloat middle = round(host.size.width / 2);
+    if (slot == 1) {
+        return CGRectMake(host.origin.x, host.origin.y, middle - LCSplitGap / 2, host.size.height);
+    }
+    CGFloat x = host.origin.x + middle + LCSplitGap / 2;
+    return CGRectMake(x, host.origin.y, CGRectGetMaxX(host) - x, host.size.height);
 }
 
-// Which half a finger at `location` (in the host view)
-// would snap to, or 0 away from the edges. The edge
-// band is 24pt, so a drag has to reach the edge itself
-// rather than merely come near it.
+// Which half a finger at `location` (in the host view) would snap
+// to, or 0 away from the edges. The edge band is 24pt, so a drag
+// has to reach the edge itself rather than merely come near it.
 - (NSInteger)snapSlotForFingerLocation:(CGPoint)location {
     UIView *hostView = self.view.superview;
     if (!hostView) return 0;
@@ -545,7 +854,7 @@ static const CGFloat LCResizeHandleSize = 44;
         preview.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.18];
         preview.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
         preview.layer.borderWidth = 1;
-        preview.layer.cornerRadius = 28;
+        preview.layer.cornerRadius = LCWindowCornerRadius;
         preview.layer.cornerCurve = kCACornerCurveContinuous;
         preview.userInteractionEnabled = NO;
         self.snapPreviewView = preview;
@@ -560,30 +869,26 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.snapPreviewView removeFromSuperview];
 }
 
-// Snaps into a half, remembering the floating
-// small-window frame first so restoreSmallWindow (and
-// dragging the snapped window) can go back to it. A
-// window can therefore be split and small, which is
-// what was asked for; green still toggles full screen
-// from either state and returns to it, because
-// maximizeWindow saves the current frame.
-- (void)snapToSlot:(NSInteger)slot {
+// Snaps into a half, remembering the floating small-window frame
+// first so restoreSmallWindow (and dragging the snapped window)
+// can go back to it. With `showPicker`, the other half then
+// offers the installed apps to open beside this one, unless a
+// window already fills it.
+- (void)snapToSlot:(NSInteger)slot showPicker:(BOOL)showPicker {
     if (slot != 1 && slot != 2) return;
-    [self setLightsExpanded:NO animated:YES];
+    [self dismissLights];
     [self hideSnapPreview];
+    [self dismissSplitPicker];
     if (self.snapSlot == 0 && !self.isMaximized) {
         self.frameBeforeSnap = self.view.frame;
     }
     BOOL wasMaximized = self.isMaximized;
     self.snapSlot = slot;
     self.isMaximized = NO;
+    self.lightsRevealed = NO;
+    self.view.hidden = NO;
+    self.view.alpha = 1;
     if (wasMaximized) {
-        // The guest scene was told maximized insets;
-        // a snapped window is a windowed one again.
-        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-        }];
         [self updateVerticalConstraints];
     }
     [self.view.superview bringSubviewToFront:self.view];
@@ -591,36 +896,134 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
-        self.view.layer.cornerRadius = 28;
-        self.resizeHandle.alpha = 1;
+        self.view.layer.cornerRadius = LCWindowCornerRadius;
+        self.resizeHandle.alpha = 0;
+        [self updateWindowCornerMask];
         [self.view layoutIfNeeded];
+        [self layoutTrafficLightsAnimated:NO];
     } completion:^(BOOL finished) {
-        [self updateOriginalFrame];
-        [self updateCornerHandles];
+        [self updateLightsVisibility];
+        // Now the frame is final, the safe area it covers is
+        // known; tell the guest.
+        __weak typeof(self) weakSelf = self;
+        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            [weakSelf applyWindowedInsetsToSettings:settings];
+        }];
+    }];
+    if (showPicker) {
+        [self showSplitPickerForOtherHalf];
+    }
+}
+
+/// Whether another visible window already fills `slot`.
+- (BOOL)isSnapSlotOccupied:(NSInteger)slot {
+    for (UIView *subview in self.view.superview.subviews) {
+        if (subview == self.view || subview.hidden || subview.alpha < 0.1) continue;
+        DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
+        if ([other isKindOfClass:DecoratedAppSceneViewController.class]
+            && !other.isMaximized && other.snapSlot == slot) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+// The other half while it waits for its app: a home-screen-style
+// grid of the installed apps that can run with multitasking.
+// Picking one opens it in that half — a running window moves
+// there, a new one opens straight into it. The close button
+// dismisses the picker and leaves this window in its half.
+- (void)showSplitPickerForOtherHalf {
+    NSInteger otherSlot = 3 - self.snapSlot;
+    UIView *hostView = self.view.superview;
+    if (!hostView || [self isSnapSlotOccupied:otherSlot]) return;
+    __weak typeof(self) weakSelf = self;
+    UIViewController *pickerVC = [MultitaskManager makeSplitScreenPickerWithExcludingContainer:self.dataUUID onPick:^(NSString * _Nullable container, NSString *bundlePath, NSString *name) {
+        [weakSelf splitPickerPickedContainer:container bundlePath:bundlePath slot:otherSlot];
+    } onCancel:^{
+        [weakSelf dismissSplitPicker];
+    }];
+    self.splitPickerVC = pickerVC;
+    self.splitPickerSlot = otherSlot;
+    pickerVC.view.frame = [self snapFrameForSlot:otherSlot];
+    pickerVC.view.layer.cornerRadius = LCWindowCornerRadius;
+    pickerVC.view.layer.cornerCurve = kCACornerCurveContinuous;
+    pickerVC.view.clipsToBounds = YES;
+    // Rounded toward this window's half, as the app it waits for
+    // will be; the outer corners run off the screen.
+    BOOL stacksVertically = hostView.bounds.size.height >= hostView.bounds.size.width;
+    BOOL pickerIsFirst = otherSlot == 1;
+    if (stacksVertically) {
+        pickerVC.view.layer.maskedCorners = pickerIsFirst
+            ? (kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner);
+    } else {
+        pickerVC.view.layer.maskedCorners = pickerIsFirst
+            ? (kCALayerMaxXMinYCorner | kCALayerMaxXMaxYCorner)
+            : (kCALayerMinXMinYCorner | kCALayerMinXMaxYCorner);
+    }
+    UIViewController *parentVC = self.parentViewController ?: self;
+    [parentVC addChildViewController:pickerVC];
+    [hostView addSubview:pickerVC.view];
+    [pickerVC didMoveToParentViewController:parentVC];
+    // The picker fades in over the desktop behind the empty half.
+    pickerVC.view.alpha = 0;
+    [UIView animateWithDuration:0.25 animations:^{
+        pickerVC.view.alpha = 1;
     }];
 }
 
-// Back to the floating small window: the frame from
-// before it snapped, or a default centred small
-// window when there is none (snapped from the menu
-// while maximized, say).
+- (void)dismissSplitPicker {
+    UIViewController *pickerVC = self.splitPickerVC;
+    if (!pickerVC) return;
+    self.splitPickerVC = nil;
+    self.splitPickerSlot = 0;
+    [pickerVC willMoveToParentViewController:nil];
+    [UIView animateWithDuration:0.2 animations:^{
+        pickerVC.view.alpha = 0;
+    } completion:^(BOOL finished) {
+        [pickerVC.view removeFromSuperview];
+        [pickerVC removeFromParentViewController];
+    }];
+}
+
+- (void)splitPickerPickedContainer:(NSString *)container bundlePath:(NSString *)bundlePath slot:(NSInteger)slot {
+    [self dismissSplitPicker];
+    // Already running: its window moves into the half.
+    if (container.length > 0) {
+        for (UIView *subview in self.view.superview.subviews) {
+            DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
+            if ([other isKindOfClass:DecoratedAppSceneViewController.class]
+                && other != self && [other.dataUUID isEqualToString:container]) {
+                [other snapToSlot:slot showPicker:NO];
+                return;
+            }
+        }
+    }
+    // Otherwise it opens there: the pending slot puts the new
+    // window straight into the half.
+    [MultitaskManager requestPendingSplitSlot:slot];
+    [MultitaskManager launchSplitScreenCandidateWithBundlePath:bundlePath container:container];
+}
+
+// Back to the floating small window: the frame from before it
+// snapped or maximized, or a default centred small window when
+// there is none.
 - (void)restoreSmallWindow {
-    [self setLightsExpanded:NO animated:YES];
+    [self dismissLights];
     [self hideSnapPreview];
+    [self dismissSplitPicker];
     BOOL wasMaximized = self.isMaximized;
     self.snapSlot = 0;
     self.isMaximized = NO;
+    self.lightsRevealed = NO;
     if (wasMaximized) {
-        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-        }];
         [self updateVerticalConstraints];
     }
     CGRect frame = self.frameBeforeSnap;
     if (CGRectIsEmpty(frame)) {
         BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApp.statusBarOrientation);
-        CGSize size = isLandscape ? CGSizeMake(480, 320 + LCWindowBarHeight) : CGSizeMake(320, 480 + LCWindowBarHeight);
+        CGSize size = isLandscape ? CGSizeMake(480, 320 + LCWindowTopStripHeight) : CGSizeMake(320, 480 + LCWindowTopStripHeight);
         CGPoint center = self.view.superview ? self.view.superview.center : self.view.center;
         frame = CGRectMake(center.x - size.width / 2, center.y - size.height / 2, size.width, size.height);
     }
@@ -628,20 +1031,29 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
-        self.view.layer.cornerRadius = 28;
+        self.view.layer.cornerRadius = LCWindowCornerRadius;
         self.resizeHandle.alpha = 1;
+        [self updateWindowCornerMask];
         [self.view layoutIfNeeded];
+        [self layoutTrafficLightsAnimated:NO];
     } completion:^(BOOL finished) {
+        [self updateLightsVisibility];
         [self updateOriginalFrame];
-        [self updateCornerHandles];
+        __weak typeof(self) weakSelf = self;
+        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            [weakSelf applyWindowedInsetsToSettings:settings];
+        }];
     }];
 }
 
+#pragma mark - Close / minimize / maximize
+
 - (void)closeWindow {
-    [self setLightsExpanded:NO animated:YES];
+    [self cancelLightsAutoDismiss];
     [self hideSnapPreview];
+    [self dismissSplitPicker];
     _isAppTerminationRequested = true;
-    if([_appSceneVC isAppRunning]) {
+    if ([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
     } else {
         [self appSceneVCAppDidExit:self.appSceneVC];
@@ -649,14 +1061,17 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)minimizeWindow {
-    [self setLightsExpanded:NO animated:YES];
+    [self dismissLights];
     [self hideSnapPreview];
+    [self dismissSplitPicker];
     if (self.view.hidden || self.isMinimizing) return;
     self.isMinimizing = YES;
-    // iOS 式退场（Ann 2026-11-23 定，和入场对称）：窗口缩回悬浮
-    // 坞里——帧飞到坞的方框、圆角收成图标圆角，快到时才淡出。
-    // 完成后帧和圆角都复原、只留隐藏状态，切回前台的入场动画
-    // 从它期望的状态接管。坞不在时沿用原来的原地缩小。
+    // The window shrinks back into the floating dock — its frame
+    // flies to the dock's square and its corners close to an
+    // icon's, fading only near the end — mirroring the entrance.
+    // Afterwards frame and corners are restored and only the
+    // hidden state remains, for the entrance animation to take
+    // over from. With no dock up, it shrinks in place.
     CGRect target = [[MultitaskDockManager shared] dockHomeRect];
     if (CGRectIsEmpty(target) || !self.view.window) {
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
@@ -668,7 +1083,7 @@ static const CGFloat LCResizeHandleSize = 44;
             self.view.hidden = YES;
             // A window that leaves the stage drops its tap-outside
             // scrim with it — a hidden window must never carry one
-            // back in when it returns (Ann 2026-11-24).
+            // back in when it returns.
             [self setTapOutsideScrimVisible:NO];
             self.view.transform = CGAffineTransformIdentity;
             [self.view.superview sendSubviewToBack:self.view];
@@ -686,9 +1101,10 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.12 delay:0.18 options:UIViewAnimationOptionCurveEaseIn animations:^{
         self.view.alpha = 0;
     } completion:^(BOOL finished) {
-        // 无条件复原：这段可能是在切回前台的 removeAllAnimations
-        // 里被同步回调的（finished=NO），入场动画紧接着就要读
-        // view.frame，必须先把帧恢复成完整的窗口帧。
+        // Restored unconditionally: this can run synchronously
+        // from a removeAllAnimations as the window comes back to
+        // the front (finished=NO), and the entrance animation
+        // reads view.frame right after.
         self.isMinimizing = NO;
         self.view.hidden = YES;
         [self setTapOutsideScrimVisible:NO];
@@ -701,6 +1117,7 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)minimizeWindowPiP {
+    [self dismissSplitPicker];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.alpha = 0;
     } completion:^(BOOL finished) {
@@ -716,72 +1133,93 @@ static const CGFloat LCResizeHandleSize = 44;
     } completion:nil];
 }
 
+// The green button and the menu's 全屏: full screen from a small
+// or split window, and back to exactly that state from full
+// screen (a split window returns to its half, a small one to its
+// frame). The menu's 小窗 always lands on the small window.
 - (void)maximizeWindow {
-    [self setLightsExpanded:NO animated:YES];
+    [self cancelLightsAutoDismiss];
     [self hideSnapPreview];
-    void (^updateSettingsBlock)(UIMutableApplicationSceneSettings *settings);
-    
+    [self dismissSplitPicker];
     [self.view layoutIfNeeded];
     if (self.isMaximized) {
-        updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
-            [self updateWindowedFrameWithSettings:settings];
-        };
-        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-        CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+        self.isMaximized = NO;
+        self.lightsRevealed = NO;
+        [self setLightsExpanded:NO animated:NO];
+        CGRect newFrame;
+        if (self.snapSlot != 0) {
+            newFrame = [self snapFrameForSlot:self.snapSlot];
+        } else {
+            CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+            newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+        }
+        [self updateVerticalConstraints];
+        __weak typeof(self) weakSelf = self;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
-            self.view.layer.cornerRadius = 28;
-            self.resizeHandle.alpha = 1;
-            
-            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
-            
+            self.view.layer.cornerRadius = LCWindowCornerRadius;
+            self.resizeHandle.alpha = self.snapSlot != 0 ? 0 : 1;
+            [self updateWindowCornerMask];
+            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                [weakSelf applyWindowedInsetsToSettings:settings];
+            }];
             [self.view layoutIfNeeded];
+            [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
-            self.isMaximized = NO;
+            [self updateLightsVisibility];
             [[MultitaskDockManager shared] updateStatusBarFix];
-            [self updateCornerHandles];
         }];
     } else {
-        updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
-            [self updateMaximizedFrameWithSettings:settings];
-        };
-        [self updateOriginalFrame];
+        if (self.snapSlot == 0) {
+            // Where 小窗 returns to from full screen.
+            self.frameBeforeSnap = self.view.frame;
+            [self updateOriginalFrame];
+        }
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
+            self.lightsRevealed = NO;
+            [self setLightsExpanded:NO animated:NO];
             [self updateVerticalConstraints];
-            
+
             self.view.layer.borderWidth = 0;
             self.view.layer.cornerRadius = 0;
             self.resizeHandle.alpha = 0;
-            
-            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
-            
+            [self updateWindowCornerMask];
+
+            __weak typeof(self) weakSelf = self;
+            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                [weakSelf updateMaximizedFrameWithSettings:settings];
+            }];
+
             [self.view layoutIfNeeded];
+            [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
+            [self updateLightsVisibility];
             [[MultitaskDockManager shared] updateStatusBarFix];
-            [self updateCornerHandles];
         }];
     }
 }
 
+#pragma mark - App scene delegate
+
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
     BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
     BOOL isManual = _isAppTerminationRequested;
-    if(isManual || skipTerminationScreen) {
-        
+    if (isManual || skipTerminationScreen) {
         MultitaskDockManager *dock = [MultitaskDockManager shared];
         [dock removeRunningApp:self.dataUUID];
-        
+
+        [self cancelLightsAutoDismiss];
+        [self dismissSplitPicker];
+        [self hideSnapPreview];
         self.view.layer.masksToBounds = NO;
-        // 退出不播任何动画（Ann 2026-11-22 定）：上游的 0.4 秒卷页
-        // （CurlUp）已整个去掉——不管是窗口栏关闭键、红 X，还是
-        // App 自己退出（崩溃、保活到期后被系统回收），窗口都直接
-        // 移除，免得重开 LC 时看到莫名其妙的翻页。
+        // No exit animation: whether the red dot closed it or the
+        // app exited on its own, the window is simply removed.
         self.view.hidden = YES;
         [self.view removeFromSuperview];
-        
-        if(skipTerminationScreen) {
+
+        if (skipTerminationScreen) {
             [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
         }
     } else {
@@ -797,7 +1235,7 @@ static const CGFloat LCResizeHandleSize = 44;
 
 - (void)appSceneVC:(AppSceneViewController*)vc didInitializeWithError:(NSError *)error {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if(error) {
+        if (error) {
             [vc appTerminationCleanUp];
             UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"lc.common.error".loc message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
             [alert addAction:[UIAlertAction actionWithTitle:@"lc.common.ok".loc style:UIAlertActionStyleCancel handler:nil]];
@@ -826,15 +1264,15 @@ static const CGFloat LCResizeHandleSize = 44;
         settings.interfaceOrientation = baseSettings.interfaceOrientation;
         settings.deviceOrientation = baseSettings.deviceOrientation;
         settings.foreground = YES;
-        
-        if(self.isMaximized) {
+
+        if (self.isMaximized) {
             [self updateMaximizedFrameWithSettings:settings];
         } else {
             [self updateWindowedFrameWithSettings:settings];
         }
-        CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height - self.navigationBar.frame.size.height/self.scaleRatio);
-        
-        if(UIInterfaceOrientationIsLandscape(baseSettings.interfaceOrientation)) {
+        CGRect newFrame = CGRectMake(0, 0, self.view.bounds.size.width, self.view.bounds.size.height);
+
+        if (UIInterfaceOrientationIsLandscape(baseSettings.interfaceOrientation)) {
             settings.frame = CGRectMake(0, 0, newFrame.size.height, newFrame.size.width);
         } else {
             settings.frame = CGRectMake(0, 0, newFrame.size.width, newFrame.size.height);
@@ -842,31 +1280,34 @@ static const CGFloat LCResizeHandleSize = 44;
     }];
 }
 
+#pragma mark - Tap-outside scrim
+
 - (void)setTapOutsideScrimVisible:(BOOL)visible {
     if (visible) {
-        if (self.tapOutsideScrim || !self.navigationBar) return;
+        if (self.tapOutsideScrim) return;
         UIView *scrim = [[UIView alloc] initWithFrame:self.view.bounds];
         scrim.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         // Fade in with the dock's expansion instead of snapping
-        // on: an instant full-screen dim reads as a black flash
-        // (Ann 2026-11-22).
+        // on: an instant full-screen dim reads as a black flash.
         scrim.alpha = 0;
-        // The scrim must carry a slight tint: fully clear views do
-        // not claim touches in this window stack (proven twice on
-        // device 2026-11-22 — the clear scrim and the hidden corner
-        // wedges both went dead; the earlier 0.12 red test tint
-        // worked). Black 0.20 while the dock is expanded —
-        // raised from 0.10 to match the quick switch's dim
-        // (Ann 2026-11-30: both summon paths dim the same).
+        // The scrim must carry a slight tint: fully clear views
+        // do not claim touches in this window stack. Black 0.20
+        // while the dock is expanded, matching the quick
+        // switch's dim.
         scrim.backgroundColor = [UIColor colorWithWhite:0 alpha:0.20];
         UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(tapOutsideScrimTapped)];
         [scrim addGestureRecognizer:tap];
-        // Insert above the scene view and its content container, below
-        // the window bar and the resize handle (both direct subviews
-        // of self.view and both must stay interactive).
-        NSInteger barIndex = [self.view.subviews indexOfObject:self.navigationBar];
-        NSInteger handleIndex = self.resizeHandle ? [self.view.subviews indexOfObject:self.resizeHandle] : NSNotFound;
-        NSInteger targetIndex = (handleIndex == NSNotFound) ? barIndex : MIN(barIndex, handleIndex);
+        // Above the scene view, below the window controls and the
+        // resize handle, which must stay interactive.
+        NSInteger targetIndex = self.view.subviews.count;
+        for (UIView *above in @[self.lightsView ?: [NSNull null], self.resizeHandle ?: [NSNull null]]) {
+            if ([above isKindOfClass:UIView.class]) {
+                NSInteger index = [self.view.subviews indexOfObject:above];
+                if (index != NSNotFound) {
+                    targetIndex = MIN(targetIndex, index);
+                }
+            }
+        }
         [self.view insertSubview:scrim atIndex:targetIndex];
         self.tapOutsideScrim = scrim;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
@@ -885,77 +1326,56 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)tapOutsideScrimTapped {
-    // The tap is consumed by the scrim (the guest app never sees it);
-    // all it does is collapse the dock.
+    // The tap is consumed by the scrim (the guest app never sees
+    // it); all it does is collapse the dock.
     [[MultitaskDockManager shared] toggleDockCollapse];
 }
 
-- (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
-    [self.view layoutIfNeeded];
-    [UIView animateWithDuration:0.3 animations:^{
-        BOOL bottomWindowBar = [change[NSKeyValueChangeNewKey] boolValue];
-        if(bottomWindowBar) {
-            [self.view addArrangedSubview:self.navigationBar];
-        } else {
-            [self.view insertArrangedSubview:self.navigationBar atIndex:0];
-        }
-        // 按钮组恒在左侧、跟着栏的中心线走，栏换到顶部还是
-        // 底部都不用单独调整。
-        [self updateVerticalConstraints];
-        
-        if(_isMaximized) {
-            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-                [self updateMaximizedFrameWithSettings:settings];
-            }];
-        }
-        [self.view layoutIfNeeded];
-    }];
-}
+#pragma mark - Drag and resize
 
-// 窗口拖动的生效范围：只在操作栏的条带内（栏在顶还是在底
-// 跟着设置走），且避开右下角的缩放把手；栏隐藏时不生效
-// （左上角把手自己带拖动）。条带内包括圆点那一排——从按钮
-// 上起手拖就是拖窗口，轻点仍是按钮，和上游栏内按钮的行为
-// 一致。其余手势一律放行。
+// The window drags from the top strip of its content, clear of
+// the capsule (expanded it ends 92pt in, plus touch slop), so
+// taps there still reach the buttons and the rest of the app
+// keeps its touches. Full screen there is no drag.
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if (gestureRecognizer != self.moveGesture) return YES;
     if (self.isMaximized) return NO;
-    // No title bar any more: the window drags from
-    // the top strip of the content, except where the
-    // traffic-light capsule and its menu sit (left
-    // 140pt), so taps there still reach the buttons
-    // and the rest of the app keeps its touches.
     CGPoint location = [gestureRecognizer locationInView:self.view];
     CGSize size = self.view.bounds.size;
-    CGRect stripRect = CGRectMake(140, 0, MAX(0, size.width - 140), LCWindowBarHeight);
+    CGRect stripRect = CGRectMake(110, 0, MAX(0, size.width - 110), LCWindowTopStripHeight);
     if (!CGRectContainsPoint(stripRect, location)) return NO;
     if (self.resizeHandle && CGRectContainsPoint(self.resizeHandle.frame, location)) return NO;
     return YES;
 }
 
 - (void)moveWindow:(UIPanGestureRecognizer*)sender {
-    if(_isMaximized) return;
+    if (_isMaximized) return;
 
     CGPoint finger = [sender locationInView:self.view.superview];
     if (sender.state == UIGestureRecognizerStateBegan) {
-        [self setLightsExpanded:NO animated:YES];
+        [self dismissLights];
+        [self dismissSplitPicker];
         if (self.snapSlot == 0) {
-            // The floating frame this drag started from,
-            // so a snap at the end of it can return here.
+            // The floating frame this drag started from, so a
+            // snap at the end of it can return here.
             self.frameBeforeSnap = self.view.frame;
         }
         if (self.snapSlot != 0) {
-            // Dragging a snapped window takes it out of
-            // its half, back at its small-window size
-            // under the finger, as old zc does; letting
-            // go at an edge snaps it again (below), so
-            // split and small window are both reachable
-            // by drag alone.
+            // Dragging a snapped window takes it out of its half,
+            // back at its small-window size under the finger;
+            // letting go at an edge snaps it again (below), so
+            // split and small window are both reachable by drag.
             self.snapSlot = 0;
+            self.resizeHandle.alpha = 1;
+            [self updateWindowCornerMask];
             if (!CGRectIsEmpty(self.frameBeforeSnap)) {
                 CGSize size = self.frameBeforeSnap.size;
-                self.view.frame = CGRectMake(finger.x - size.width / 2, finger.y - LCWindowBarHeight / 2, size.width, size.height);
+                self.view.frame = CGRectMake(finger.x - size.width / 2, finger.y - LCWindowTopStripHeight / 2, size.width, size.height);
             }
+            __weak typeof(self) weakSelf = self;
+            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                [weakSelf applyWindowedInsetsToSettings:settings];
+            }];
         }
     }
 
@@ -976,14 +1396,10 @@ static const CGFloat LCResizeHandleSize = 44;
         NSInteger slot = [self snapSlotForFingerLocation:finger];
         [self hideSnapPreview];
         if (slot != 0) {
-            // frameBeforeSnap must be the floating frame
-            // from before this drag reached the edge;
-            // the drag itself has already moved the
-            // window, so keep the size and recentre it
-            // where it was let go only if it was not
-            // already recorded by an earlier snap.
+            // frameBeforeSnap must stay the floating frame from
+            // before this drag reached the edge.
             CGRect floatingFrame = self.frameBeforeSnap;
-            [self snapToSlot:slot];
+            [self snapToSlot:slot showPicker:YES];
             if (!CGRectIsEmpty(floatingFrame)) {
                 self.frameBeforeSnap = floatingFrame;
             }
@@ -994,14 +1410,12 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)resizeWindow:(UIPanGestureRecognizer*)sender {
-    if(_isMaximized) return;
+    if (_isMaximized || self.snapSlot != 0) return;
     if (sender.state == UIGestureRecognizerStateBegan) {
-        // Resizing by hand leaves the split: the frame
-        // is a custom small window from here on.
-        self.snapSlot = 0;
+        [self dismissLights];
         [self hideSnapPreview];
     }
-    
+
     CGPoint point = [sender translationInView:self.view];
     [sender setTranslation:CGPointZero inView:self.view];
 
@@ -1014,176 +1428,51 @@ static const CGFloat LCResizeHandleSize = 44;
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
-    // FIXME: how to bring view to front when touching the passthrough view?
+    // A touch on the window but not its controls closes them, as
+    // a touch on the app does (the host hit test covers those).
+    // The host hit test runs first for the same touch, so a
+    // transition it just made is not undone here.
+    if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) {
+        [self.view.superview bringSubviewToFront:self.view];
+        return;
+    }
+    for (UITouch *touch in touches) {
+        CGPoint location = [touch locationInView:self.view];
+        if (!self.lightsView || self.lightsView.hidden
+            || !CGRectContainsPoint(CGRectInset(self.lightsView.frame, -12, -12), location)) {
+            [self dismissLights];
+            break;
+        }
+    }
     [self.view.superview bringSubviewToFront:self.view];
 }
 
-// 是否隐藏窗口栏（操作栏），由独立开关「隐藏操作栏」
-// （LCHideWindowBar）控制（Ann 2026-11-22 定）：开 = 所有多任务
-// 窗口都不显示窗口栏，不分最大化还是小窗口；关 = 窗口栏常在。
-// 「默认最大化多任务窗口」（LCLaunchMultitaskMaximized）已恢复
-// 原生职责，只决定窗口打开时是否最大化，不再掺和窗口栏。
-- (BOOL)shouldHideWindowBar {
-    return [NSUserDefaults.lcUserDefaults boolForKey:@"LCHideWindowBar"];
-}
-
-// 四角把手（Ann 2026-11-22 定）：形态照抄右下角现有的缩放把手
-// （ResizeHandleView，44×44、半透明白三角），只是功能不同——
-// 左上移动、右上最大化、左下最小化（右下缩放是原有的，
-// 不归这里管）。2026-11-23 Ann 补：四角原本缺关闭——左下长按
-// 0.5 秒 = 关闭（中震动，和红点一样不确认）；右上长按 = 呼出
-// 箭头钮的菜单（上下文菜单）。仅在「隐藏操作栏」开启时生效：
-// 操作栏在时有它的按钮和拖动，不需要四角。ResizeHandleView 的三角长在右下
-// 角（东南），其余三个角靠旋转/翻转把手视图把三角转过去：
-// 左上 = 旋转 180° 到西北；右上 = 垂直翻转 (1,-1) 到东北；
-// 左下 = 水平翻转 (-1,1) 到西南。（右上/左下的翻转曾经写反，
-// 三角跑到了把手框的内侧角，Ann 2026-11-22 真机发现后修正。）
-// 注意：三角不能全透明——试过只藏楔形子视图，四角操作全部
-// 失效（Ann 2026-11-22 真机证伪），已恢复上游的半透明楔形。
-// 右上把手的点击：上下文菜单（长按）刚弹过时，这次抬手是长按
-// 的收尾，不算点击最大化。这里只做最大化、不做还原（Ann
-// 2026-11-23 定）：最大化后四角把手全部隐藏，这个把手根本点
-// 不到，还原走展开坞里双击当前 App 图标——切换方法留在这里
-// 只会让人以为能点回来。
-- (void)maximizeHandleTapped {
-    if (self.cornerMenuActive || self.isMaximized) return;
-    [self maximizeWindow];
-}
-
-// 左下长按：关闭窗口（Ann 2026-11-23 定）。短点仍是最小化（点
-// 击已设置为等长按失败才触发）；触发时中震动一下，和红点一样
-// 不弹确认、即时关闭。
-- (void)minimizeHandleLongPressed:(UILongPressGestureRecognizer *)gesture {
-    if (gesture.state != UIGestureRecognizerStateBegan) return;
-    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium] impactOccurred];
-    [self closeWindow];
-}
-
-// 右上长按的上下文菜单：内容和快捷栏箭头钮的菜单完全一致——
-// 同一个延迟元素、打开时现建（PID、运行状态都是最新的）。
-- (UIContextMenuConfiguration *)contextMenuInteraction:(UIContextMenuInteraction *)interaction configurationForMenuAtLocation:(CGPoint)location {
-    __weak typeof(self) weakSelf = self;
-    return [UIContextMenuConfiguration configurationWithIdentifier:nil previewProvider:nil actionProvider:^UIMenu * _Nullable(NSArray<UIMenuElement *> * _Nonnull suggestedActions) {
-        UIDeferredMenuElement *deferredMenu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^ _Nonnull completion)(NSArray<UIMenuElement *> * _Nonnull)) {
-            completion(weakSelf ? [weakSelf windowMenuElements] : @[]);
-        }];
-        return [UIMenu menuWithChildren:@[deferredMenu]];
-    }];
-}
-
-- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
-    self.cornerMenuActive = YES;
-}
-
-- (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
-    // 菜单收起后再延迟一小会儿清零，盖住收起动画里的紧随误触。
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        self.cornerMenuActive = NO;
-    });
-}
-
-- (void)updateCornerHandles {
-    // The floating traffic-light capsule replaces the
-    // four corner wedges in the zContainer-style
-    // window; they never show now.
-    BOOL active = NO;
-    if (active && !self.moveHandle) {
-        CGFloat size = 44;
-        CGRect bounds = self.view.bounds;
-        // 左上：移动（拖动）
-        self.moveHandle = [[ResizeHandleView alloc] initWithFrame:CGRectMake(0, 0, size, size)];
-        self.moveHandle.transform = CGAffineTransformMakeRotation(M_PI);
-        self.moveHandle.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
-        UIPanGestureRecognizer *move = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
-        move.minimumNumberOfTouches = 1;
-        move.maximumNumberOfTouches = 1;
-        [self.moveHandle addGestureRecognizer:move];
-        [self.view addSubview:self.moveHandle];
-        // 右上：最大化（点击）+ 长按菜单。这里分两层：把手本体
-        // 带垂直翻转（三角转到东北角），而 UIContextMenuInteraction
-        // 弹出时会接管宿主视图的 transform 做抬起动画——翻转和
-        // 它压在同一个视图上，长按时三角被扯得翻回去还变形
-        // （Ann 2026-11-24 真机发现）。所以外层用一个不带任何
-        // 变换的普通容器承载点击和上下文菜单，翻转把手只作子
-        // 视图负责长相并关掉交互，触摸全部走容器。
-        self.maximizeHandle = [[UIView alloc] initWithFrame:CGRectMake(bounds.size.width - size, 0, size, size)];
-        self.maximizeHandle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
-        ResizeHandleView *maximizeWedge = [[ResizeHandleView alloc] initWithFrame:self.maximizeHandle.bounds];
-        maximizeWedge.transform = CGAffineTransformMakeScale(1, -1);
-        maximizeWedge.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        maximizeWedge.userInteractionEnabled = NO;
-        [self.maximizeHandle addSubview:maximizeWedge];
-        [self.maximizeHandle addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeHandleTapped)]];
-        // 长按呼出箭头钮的菜单（Ann 2026-11-23 定）：隐藏操作栏时
-        // 没有箭头钮，菜单改走系统上下文菜单，内容用同一个延迟
-        // 元素现建，和箭头钮弹出的完全一致。
-        [self.maximizeHandle addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
-        [self.view addSubview:self.maximizeHandle];
-        // 左下：最小化（点击）
-        self.minimizeHandle = [[ResizeHandleView alloc] initWithFrame:CGRectMake(0, bounds.size.height - size, size, size)];
-        self.minimizeHandle.transform = CGAffineTransformMakeScale(-1, 1);
-        self.minimizeHandle.autoresizingMask = UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleTopMargin;
-        UITapGestureRecognizer *minimizeTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(minimizeWindow)];
-        UILongPressGestureRecognizer *closePress = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(minimizeHandleLongPressed:)];
-        closePress.minimumPressDuration = 0.5;
-        [minimizeTap requireGestureRecognizerToFail:closePress];
-        [self.minimizeHandle addGestureRecognizer:closePress];
-        [self.minimizeHandle addGestureRecognizer:minimizeTap];
-        [self.view addSubview:self.minimizeHandle];
-    }
-    // 最大化时四角把手全撤（Ann 2026-11-22 定，左下是最后撤的）：
-    // 左上移动无意义（moveWindow 直接返回），右上还原不好点，
-    // 左下最小化贴着圆角也不好点。最大化后的还原走展开坞里
-    // 双击当前 App 图标。
-    self.moveHandle.hidden = !active || self.isMaximized;
-    self.maximizeHandle.hidden = !active || self.isMaximized;
-    self.minimizeHandle.hidden = !active || self.isMaximized;
-}
+#pragma mark - Layout and scene settings
 
 - (void)updateVerticalConstraints {
     [self updateVerticalConstraintsAnimated:YES];
 }
 
+// The content is full-bleed in every state — small, split and
+// full screen alike — with the capsule floating over it. This
+// only re-pins the scene view to the window and refreshes the
+// controls' visibility; the name is the one callers already use.
 - (void)updateVerticalConstraintsAnimated:(BOOL)animated {
     [self.view layoutIfNeeded];
     void (^changes)(void) = ^{
-        BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        // zContainer-style: the bar is always gone and
-        // the content full-bleed, whatever the old
-        // hide-bar setting says; the traffic-light
-        // capsule floats over the content instead and
-        // is always visible so the window can always
-        // be closed/minimized/maximized.
-        BOOL hideWindowBar = YES;
-        CGFloat navBarHeight = 0;
-        self.navigationBar.alpha = 0;
-        self.navigationBar.hidden = YES;
-        self.lightsView.alpha = 1;
-        self.lightsView.hidden = NO;
-        
-        // Update safe area insets
-        if(self.isMaximized) {
+        if (self.isMaximized) {
             self.appSceneVC.shouldSkipDebounceOnce = YES;
             __weak typeof(self) weakSelf = self;
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
                 [weakSelf updateMaximizedFrameWithSettings:settings];
             }];
         }
-        
+
         [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
-        if(bottomWindowBar) {
-            self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-navBarHeight],
-                [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
-            ];
-        } else {
-            self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:navBarHeight],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
-                [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
-            ];
-        }
+        self.activatedVerticalConstraints = @[
+            [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+            [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+        ];
         [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
 
         [self.view layoutIfNeeded];
@@ -1191,53 +1480,32 @@ static const CGFloat LCResizeHandleSize = 44;
     if (animated) {
         [UIView animateWithDuration:0.3 animations:changes];
     } else {
-        // 创建窗口时走这里（Ann 2026-11-23）：带动画的话，最大化
-        // 启动时窗口帧会从屏幕顶 y=0 动画到最终位置，整窗连着快
-        // 捷栏从上面滑下来。初始布局直接到位，不做动画。
+        // Initial layout is not animated: a maximized window
+        // would otherwise slide in from the top of the screen.
         [UIView performWithoutAnimation:^{
             changes();
             [self.view layoutIfNeeded];
         }];
     }
-    [self updateCornerHandles];
+    [self updateLightsVisibility];
 }
 
+// Full screen the guest gets the screen's safe area as its
+// periphery insets and the window fills the screen edge to edge.
 - (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
     UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
-    if(self.navigationBar.hidden) {
-        settings.peripheryInsets = safeAreaInsets;
-        safeAreaInsets = UIEdgeInsetsZero;
-    } else if(bottomWindowBar) {
-        // allow the control bar to overlap the bottom safe area
-        safeAreaInsets.bottom = 0;
-        settings.peripheryInsets = safeAreaInsets;
-        safeAreaInsets.top = safeAreaInsets.left = safeAreaInsets.right = 0;
-    } else {
-        settings.peripheryInsets = UIEdgeInsetsMake(0, safeAreaInsets.left, safeAreaInsets.bottom, safeAreaInsets.right);
-        safeAreaInsets.bottom = safeAreaInsets.left = safeAreaInsets.right = 0;
-        // 最大化顶边上移 10 点（Ann 2026-11-23 定）：圆点上沿正好落
-        // 在屏幕 y=59，即系统状态栏触摸区的下边界。再多移，圆点就
-        // 被状态栏那层挡住（−20 时圆点中心在 y=57、落在区内，上半
-        // 截点不上，真机实证）；10 点是圆点完整可点的最大压缩量。
-        safeAreaInsets.top = MAX(0, safeAreaInsets.top - 10);
-    }
-    
+    settings.peripheryInsets = safeAreaInsets;
+
     // scale peripheryInsets to match the scale ratio
     settings.peripheryInsets = UIEdgeInsetsMake(settings.peripheryInsets.top/_scaleRatio, settings.peripheryInsets.left/_scaleRatio, settings.peripheryInsets.bottom/_scaleRatio, settings.peripheryInsets.right/_scaleRatio);
-    if(UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
         UIInterfaceOrientation currentOrientation = UIApp.statusBarOrientation;
-        if(UIInterfaceOrientationIsLandscape(currentOrientation)) {
-            safeAreaInsets.top = 0;
-        }
         settings.safeAreaInsetsPortrait = LCUIEdgeInsetsRotateToOrientation(settings.peripheryInsets, currentOrientation);
-
     } else {
         settings.safeAreaInsetsPortrait = UIEdgeInsetsMake(settings.peripheryInsets.top, settings.peripheryInsets.left, settings.peripheryInsets.bottom, settings.peripheryInsets.right);
     }
-    
-    safeAreaInsets.bottom = 0;
-    return safeAreaInsets;
+
+    return UIEdgeInsetsZero;
 }
 
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
@@ -1245,12 +1513,43 @@ static const CGFloat LCResizeHandleSize = 44;
     self.view.frame = maxFrame;
 }
 
+/// What a windowed guest is told about the screen around it: a
+/// floating small window covers none of it, so no insets; a half
+/// of a split screen covers the status bar or home indicator on
+/// its side, so it gets the safe area it covers and its own
+/// layout keeps clear of them.
+- (void)applyWindowedInsetsToSettings:(UIMutableApplicationSceneSettings *)settings {
+    UIEdgeInsets insets = UIEdgeInsetsZero;
+    if (self.snapSlot != 0 && !self.isMaximized) {
+        insets = self.view.safeAreaInsets;
+    }
+    insets = UIEdgeInsetsMake(insets.top/_scaleRatio, insets.left/_scaleRatio, insets.bottom/_scaleRatio, insets.right/_scaleRatio);
+    settings.peripheryInsets = insets;
+    if (UIDevice.currentDevice.userInterfaceIdiom != UIUserInterfaceIdiomPad) {
+        settings.safeAreaInsetsPortrait = LCUIEdgeInsetsRotateToOrientation(insets, UIApp.statusBarOrientation);
+    } else {
+        settings.safeAreaInsetsPortrait = insets;
+    }
+}
+
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
+    if (self.snapSlot != 0 && !self.isMaximized) {
+        // A snapped window keeps to its half, as when the screen
+        // rotates; the picker in the other half follows.
+        self.view.frame = [self snapFrameForSlot:self.snapSlot];
+        [self updateWindowCornerMask];
+        if (self.splitPickerVC) {
+            self.splitPickerVC.view.frame = [self snapFrameForSlot:self.splitPickerSlot];
+        }
+        [self.view layoutIfNeeded];
+        [self applyWindowedInsetsToSettings:settings];
+        [self layoutTrafficLightsAnimated:NO];
+        return;
+    }
     UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, safeAreaInsets);
-    settings.peripheryInsets = UIEdgeInsetsZero;
-    settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-    
+    [self applyWindowedInsetsToSettings:settings];
+
     CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
     CGPoint center = self.view.center;
     CGRect frame = CGRectZero;
@@ -1265,8 +1564,10 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)updateOriginalFrame {
-    if(_isMaximized) return;
+    // A maximized or snapped window keeps where it last floated.
+    if (_isMaximized || self.snapSlot != 0) return;
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+    if (maxFrame.size.width <= 0 || maxFrame.size.height <= 0) return;
     // save origin as normalized coordinates
     self.originalFrame = CGRectMake(self.view.frame.origin.x / maxFrame.size.width, self.view.frame.origin.y / maxFrame.size.height, self.view.frame.size.width, self.view.frame.size.height);
 }

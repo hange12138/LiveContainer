@@ -15,24 +15,56 @@
     self.shouldForwardTapAction = YES;
     return self;
 }
-- (BOOL)handleStatusBarTapAction:(UIAction *)action {
-    if(!self.shouldForwardTapAction) return NO;
-    // grab the frontmost app window, if it's visible pass this event to it
-    UIView *frontmostView = self.subviews.lastObject;
-    if(!frontmostView.hidden) {
-        DecoratedAppSceneViewController *decoratedVC = (id)frontmostView._viewDelegate;
-        [decoratedVC.appSceneVC handleStatusBarTapAction:action];
+
+/// The frontmost visible app window's controller, if any.
+- (DecoratedAppSceneViewController *)frontmostWindowVC {
+    for (UIView *subview in self.subviews.reverseObjectEnumerator) {
+        if (subview.hidden || subview.alpha < 0.1) continue;
+        DecoratedAppSceneViewController *decoratedVC = (id)subview._viewDelegate;
+        if ([decoratedVC isKindOfClass:DecoratedAppSceneViewController.class]) {
+            return decoratedVC;
+        }
     }
-    return !frontmostView.hidden;
+    return nil;
 }
+
+- (BOOL)handleStatusBarTapAction:(UIAction *)action {
+    if (!self.shouldForwardTapAction) return NO;
+    DecoratedAppSceneViewController *decoratedVC = [self frontmostWindowVC];
+    if (!decoratedVC) return NO;
+    // A tap on the clock area shows a full-screen window's
+    // controls, and a tap while they show hides them; either way
+    // it is consumed here rather than scrolling the guest.
+    if ([decoratedVC handleStatusBarTapAction:action]) {
+        return YES;
+    }
+    [decoratedVC.appSceneVC handleStatusBarTapAction:action];
+    return YES;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView* hitView = [super hitTest:point withEvent:event];
-    if(hitView == self) {
+    if (hitView == self) {
         self.shouldForwardTapAction = NO;
-        return nil;
+        hitView = nil;
     } else {
         self.shouldForwardTapAction = YES;
-        return hitView;
     }
+    // Tell every window where the touch landed, even when it
+    // falls through to the desktop or goes to a guest scene:
+    // expanded window controls collapse when something else is
+    // touched, revealed full-screen controls hide, and a touch
+    // on the clock area reveals the frontmost one's. The touch
+    // itself is never consumed or moved by this.
+    if (event && event.type == UIEventTypeTouches) {
+        DecoratedAppSceneViewController *frontmost = [self frontmostWindowVC];
+        for (UIView *subview in self.subviews) {
+            DecoratedAppSceneViewController *decoratedVC = (id)subview._viewDelegate;
+            if ([decoratedVC isKindOfClass:DecoratedAppSceneViewController.class]) {
+                [decoratedVC hostViewDidReceiveTouchAtPoint:point isFrontmost:decoratedVC == frontmost];
+            }
+        }
+    }
+    return hitView;
 }
 @end

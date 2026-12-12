@@ -76,11 +76,17 @@ enum LCHomeDesign {
     /// 103.33 on iPhone 17, 104.67-117.33 on the
     /// larger phones, 93.33-106 on smaller ones).
     static func dockHeight(screenWidth: CGFloat) -> CGFloat {
+        // 402pt (iPhone 17) is 103.33; the width-only
+        // table follows HomePhoneLayout's measured rows.
         switch screenWidth {
         case ..<380: return 93.33
-        case ..<400: return 103.33
-        case ..<428: return 104.67
-        default: return 106
+        case ..<391: return 96
+        case ..<400: return 109.33
+        case ..<410: return 103.33
+        case ..<418: return 106
+        case ..<428: return 108.67
+        case ..<440: return 106
+        default: return 117.33
         }
     }
 
@@ -100,8 +106,121 @@ enum LCHomeDesign {
     /// Row pitch of the icon grid
     /// (HomePhoneLayout.rowPitch: 100.33 on iPhone 17).
     static func rowPitch(screenWidth: CGFloat) -> CGFloat {
-        screenWidth >= 428 ? 106.33 : 100.33
+        switch screenWidth {
+        case ..<380: return 95
+        case ..<393: return 98
+        case ..<400: return 98.67
+        case ..<418: return 100.33
+        case ..<428: return 104.67
+        case ..<440: return 106.67
+        default: return 108.67
+        }
     }
+
+    /// The measured layout for a whole screen size
+    /// (old zc HomePhoneLayout.portrait): the nearest
+    /// measured iPhone, scaled when the size is not one
+    /// of them. The desktop's paging, Dock and pill all
+    /// place themselves from this one table so they
+    /// agree with each other — on an iPhone 17
+    /// (402x874) firstRowTop is 90, the Dock sits 17pt
+    /// off the bottom and the pill's center 35pt above
+    /// the Dock's top.
+    static func layout(screenSize: CGSize) -> LCHomePhoneLayout {
+        LCHomePhoneLayout.portrait(screenSize)
+    }
+
+    /// How many icon rows fit a page: rows start at
+    /// firstRowTop and pitch by rowPitch, and the last
+    /// row's label must clear the search pill. Six on
+    /// an iPhone 17, fewer on shorter screens.
+    static func rows(screenSize: CGSize) -> Int {
+        let layout = layout(screenSize: screenSize)
+        let pillTop = screenSize.height - layout.dockInset - layout.dockHeight
+            - layout.pillAboveDock - pillHeight / 2
+        let cellHeight = layout.iconSize + labelSpacing + labelLineHeight
+        let fit = Int((pillTop - layout.firstRowTop - cellHeight) / layout.rowPitch) + 1
+        return min(max(fit, 4), 8)
+    }
+}
+
+/// One measured iPhone home-screen layout (old zc
+/// HomePhoneLayout, values measured from iOS itself).
+struct LCHomePhoneLayout: Equatable {
+    let iconSize: CGFloat
+    /// Screen side to the first/last columns' icons.
+    let sideInset: CGFloat
+    /// Screen top to the first row's icons.
+    let firstRowTop: CGFloat
+    let rowPitch: CGFloat
+    /// The Dock's distance from the screen's sides and
+    /// from its bottom.
+    let dockInset: CGFloat
+    let dockHeight: CGFloat
+    let dockPitch: CGFloat
+    /// Dock top up to the search pill's center.
+    let pillAboveDock: CGFloat
+
+    /// Distance between neighboring columns' centers'
+    /// cells: the grid's cell width.
+    func columnPitch(screenWidth: CGFloat) -> CGFloat {
+        (screenWidth - sideInset * 2 - iconSize) / 3
+    }
+
+    static func portrait(_ size: CGSize) -> LCHomePhoneLayout {
+        let width = min(size.width, size.height)
+        let height = max(size.width, size.height)
+        if let measured = measured.first(where: { abs($0.width - width) < 0.5 && abs($0.height - height) < 0.5 }) {
+            return measured.layout
+        }
+        let nearest = measured.min { abs($0.width - width) < abs($1.width - width) }!
+        let across = width / nearest.width
+        let down = height / nearest.height
+        let layout = nearest.layout
+        return LCHomePhoneLayout(
+            iconSize: layout.iconSize * min(across, down),
+            sideInset: layout.sideInset * across,
+            firstRowTop: layout.firstRowTop * down,
+            rowPitch: layout.rowPitch * down,
+            dockInset: layout.dockInset * across,
+            dockHeight: layout.dockHeight * min(across, down),
+            dockPitch: layout.dockPitch * across,
+            pillAboveDock: layout.pillAboveDock * down
+        )
+    }
+
+    private static let measured: [(width: CGFloat, height: CGFloat, layout: LCHomePhoneLayout)] = [
+        // iPhone SE (Home button): the dock runs edge to edge.
+        (375, 667, LCHomePhoneLayout(iconSize: 60, sideInset: 28, firstRowTop: 30, rowPitch: 86,
+                                     dockInset: 0, dockHeight: 92, dockPitch: 86, pillAboveDock: 14)),
+        // iPhone 11 Pro, 12/13 mini.
+        (375, 812, LCHomePhoneLayout(iconSize: 64, sideInset: 24.67, firstRowTop: 67, rowPitch: 95,
+                                     dockInset: 10, dockHeight: 93.33, dockPitch: 87, pillAboveDock: 27.5)),
+        // iPhone 12, 13, 14, 16e, 17e.
+        (390, 844, LCHomePhoneLayout(iconSize: 64, sideInset: 28, firstRowTop: 67, rowPitch: 98,
+                                     dockInset: 12, dockHeight: 96, dockPitch: 90, pillAboveDock: 32.83)),
+        // iPhone 14 Pro, 15, 15 Pro, 16.
+        (393, 852, LCHomePhoneLayout(iconSize: 64, sideInset: 28.17, firstRowTop: 80, rowPitch: 98.67,
+                                     dockInset: 12, dockHeight: 109.33, dockPitch: 86.33, pillAboveDock: 33)),
+        // iPhone 16 Pro, 17, 17 Pro.
+        (402, 874, LCHomePhoneLayout(iconSize: 64, sideInset: 30.17, firstRowTop: 90, rowPitch: 100.33,
+                                     dockInset: 17, dockHeight: 103.33, dockPitch: 88, pillAboveDock: 35)),
+        // iPhone 11, 11 Pro Max.
+        (414, 896, LCHomePhoneLayout(iconSize: 64, sideInset: 33, firstRowTop: 70, rowPitch: 102.5,
+                                     dockInset: 12, dockHeight: 106, dockPitch: 94.5, pillAboveDock: 33.75)),
+        // iPhone Air.
+        (420, 912, LCHomePhoneLayout(iconSize: 68, sideInset: 30.67, firstRowTop: 96, rowPitch: 104.67,
+                                     dockInset: 17, dockHeight: 108.67, dockPitch: 92.33, pillAboveDock: 35)),
+        // iPhone 12/13 Pro Max, 14 Plus.
+        (428, 926, LCHomePhoneLayout(iconSize: 68, sideInset: 32.17, firstRowTop: 72, rowPitch: 106.33,
+                                     dockInset: 14, dockHeight: 104.67, dockPitch: 98.33, pillAboveDock: 40.17)),
+        // iPhone 14 Pro Max, 15/16 Plus, 15 Pro Max.
+        (430, 932, LCHomePhoneLayout(iconSize: 68, sideInset: 33, firstRowTop: 84, rowPitch: 106.67,
+                                     dockInset: 14, dockHeight: 106, dockPitch: 98.67, pillAboveDock: 40.17)),
+        // iPhone 16/17 Pro Max.
+        (440, 956, LCHomePhoneLayout(iconSize: 68, sideInset: 35, firstRowTop: 94, rowPitch: 108.67,
+                                     dockInset: 17, dockHeight: 117.33, dockPitch: 96, pillAboveDock: 43)),
+    ]
 }
 
 // MARK: - Glass (old zc HomeGlass, style .dock)
@@ -480,25 +599,102 @@ extension View {
 /// glass + "搜索", clear glass. Tapping it opens
 /// Spotlight-style search (LCHomeSearchView), as on
 /// iOS — it does not expand into a field in place.
+/// Holding it grows it around the page dots, and
+/// dragging while holding scrubs the pages.
 struct LCHomeSearchPill: View {
+    /// How many desktop pages there are, and which is
+    /// showing — the dots a held pill displays.
+    var pageCount: Int = 1
+    var currentPage: Int = 0
+    /// Edit mode shows the dots in place of "搜索", as
+    /// on iOS, and a tap there does not open search.
+    var showsDots: Bool = false
+    /// A quick tap: open search.
     let action: () -> Void
+    /// Held past a second and released: the hidden
+    /// apps' unlock, which used to hide behind a triple
+    /// tap on the app counter. The dots show meanwhile,
+    /// so the hold still reads as the page indicator.
+    var onLongHold: (() -> Void)? = nil
+    /// Dragging sideways while holding scrubs through
+    /// the pages (old zc HomePillRow's scrub): the page
+    /// the finger has scrubbed to.
+    var onScrubPage: ((Int) -> Void)? = nil
+
+    @State private var isPressing = false
+    @State private var pressStartedAt: Date?
+    @State private var scrubStartPage = 0
+
+    private var showsPageDots: Bool {
+        isPressing || showsDots
+    }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: LCHomeDesign.pillSpacing) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: LCHomeDesign.pillGlyphSize, weight: .semibold))
-                Text("搜索")
-                    .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
+        Group {
+            if showsPageDots {
+                HStack(spacing: 7) {
+                    ForEach(0..<max(pageCount, 1), id: \.self) { page in
+                        Circle()
+                            .fill(page == currentPage ? Color.white : Color.white.opacity(0.4))
+                            .frame(width: 7, height: 7)
+                    }
+                }
+                .frame(height: LCHomeDesign.pillHeight)
+                .padding(.horizontal, 12)
+            } else {
+                HStack(spacing: LCHomeDesign.pillSpacing) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.system(size: LCHomeDesign.pillGlyphSize, weight: .semibold))
+                    Text("搜索")
+                        .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
+                }
+                .foregroundStyle(LCHomeDesign.pillTextColor)
+                .frame(height: LCHomeDesign.pillHeight)
+                .padding(.horizontal, LCHomeDesign.pillPadding)
             }
-            .foregroundStyle(LCHomeDesign.pillTextColor)
-            .frame(height: LCHomeDesign.pillHeight)
-            .padding(.horizontal, LCHomeDesign.pillPadding)
-            .lcHomeGlass(cornerRadius: LCHomeDesign.pillHeight / 2, isCapsule: true)
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .lcHomeGlass(cornerRadius: LCHomeDesign.pillHeight / 2, isCapsule: true)
+        .contentShape(Capsule())
+        // Held, the pill grows to about 1.6x around the
+        // page dots, as iOS's does; released, it settles
+        // back. The scale is visual only — the touch
+        // area stays the pill's own.
+        .scaleEffect(isPressing ? 1.6 : 1)
+        .animation(.spring(response: 0.32, dampingFraction: 0.72), value: isPressing)
+        .animation(.easeInOut(duration: 0.2), value: showsPageDots)
+        // One drag gesture tells the three touches
+        // apart by time and travel, so none of them
+        // swallows another: a short still touch is the
+        // search tap, a held one shows (and scrubs) the
+        // dots, and a long hold is the hidden unlock.
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if pressStartedAt == nil {
+                        pressStartedAt = Date()
+                        scrubStartPage = currentPage
+                        isPressing = true
+                    }
+                    if pageCount > 1 {
+                        let scrubbed = scrubStartPage + Int((value.translation.width / 28).rounded())
+                        onScrubPage?(min(max(scrubbed, 0), pageCount - 1))
+                    }
+                }
+                .onEnded { value in
+                    let held = pressStartedAt.map { Date().timeIntervalSince($0) } ?? 0
+                    pressStartedAt = nil
+                    isPressing = false
+                    let travelled = max(abs(value.translation.width), abs(value.translation.height))
+                    if held >= 1.2, travelled < 24 {
+                        onLongHold?()
+                    } else if held < 0.35, travelled < 12, !showsDots {
+                        action()
+                    }
+                }
+        )
         .accessibilityLabel(Text("搜索"))
+        .accessibilityAddTraits(.isButton)
+        .accessibilityValue(Text("第 \(currentPage + 1) 页，共 \(max(pageCount, 1)) 页"))
     }
 }
 
@@ -518,9 +714,10 @@ struct LCHomeSearchView: View {
     /// Apps matching the query.
     let results: [LCAppModel]
     let darkModeIcon: Bool
-    let onLaunch: (LCAppModel) -> Void
+    let onLaunch: (LCAppModel, CGRect?) -> Void
     let onClose: () -> Void
     @FocusState private var fieldFocused: Bool
+    @State private var searchIconFrames: [String: CGRect] = [:]
 
     var body: some View {
         ZStack {
@@ -585,8 +782,9 @@ struct LCHomeSearchView: View {
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 16) {
             ForEach(apps, id: \.self) { app in
                 Button {
+                    let frame = searchIconFrames[app.displayName]
                     close()
-                    onLaunch(app)
+                    onLaunch(app, frame)
                 } label: {
                     VStack(spacing: LCHomeDesign.labelSpacing) {
                         Group {
@@ -599,6 +797,18 @@ struct LCHomeSearchView: View {
                         }
                         .frame(width: iconSize, height: iconSize)
                         .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
+                        .background {
+                            // The icon's window frame, so
+                            // the launch zoom can grow
+                            // out of it like a desktop tap.
+                            GeometryReader { geo in
+                                Color.clear
+                                    .onAppear { searchIconFrames[app.displayName] = geo.frame(in: .global) }
+                                    .onChange(of: geo.frame(in: .global)) { frame in
+                                        searchIconFrames[app.displayName] = frame
+                                    }
+                            }
+                        }
                         Text(app.displayName)
                             .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
                             .foregroundStyle(.white)
@@ -634,7 +844,7 @@ struct LCHomeSearchView: View {
                 .onSubmit {
                     if let first = results.first {
                         close()
-                        onLaunch(first)
+                        onLaunch(first, nil)
                     }
                 }
                 .textInputAutocapitalization(.never)
@@ -669,42 +879,55 @@ struct LCHomeSearchView: View {
 
 // MARK: - Launch zoom (old zc HomeLaunchZoomView)
 
-/// A tapped app opening: its icon grows from its
-/// place into a black screen over 0.26s, the way
-/// iOS zooms an app open, then the real launch
-/// happens behind the black.
+/// A tapped app opening: its icon grows out of its
+/// place toward the middle of the screen and fades as
+/// it goes, over the wallpaper — no black screen (the
+/// old version zoomed into black, which read as a
+/// flash of darkness before every launch). The real
+/// launch runs as the icon fades, so the app's own
+/// window takes over from the growing icon. Small
+/// windows get the same zoom; the window then opens
+/// where it opens.
 struct LCHomeLaunchZoomView: View {
     let icon: UIImage?
     let iconFrame: CGRect
     let screenSize: CGSize
     @State private var isOpen = false
+    @State private var isFaded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let frame = isOpen || reduceMotion
-            ? CGRect(origin: .zero, size: screenSize)
-            : iconFrame
-        ZStack {
-            Color.black
+        let grown = isOpen && !reduceMotion
+        let center = grown
+            ? CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
+            : CGPoint(x: iconFrame.midX, y: iconFrame.midY)
+        // Grow until the icon would cover the screen;
+        // it fades out well before it gets there.
+        let coverScale = max(screenSize.width, screenSize.height) / max(iconFrame.width, 1)
+        Group {
             if let icon {
                 Image(uiImage: icon)
                     .resizable()
                     .scaledToFit()
                     .frame(width: iconFrame.width, height: iconFrame.height)
                     .clipShape(RoundedRectangle(cornerRadius: iconFrame.width * LCHomeDesign.iconCornerFraction))
-                    .scaleEffect(reduceMotion ? 1 : max(1, frame.width / max(iconFrame.width, 1)))
-                    .opacity(isOpen || reduceMotion ? 0 : 1)
+                    .scaleEffect(grown ? coverScale : 1)
+                    .opacity(isFaded || reduceMotion ? 0 : 1)
             }
         }
-        .frame(width: frame.width, height: frame.height)
-        .clipShape(RoundedRectangle(cornerRadius: isOpen ? 0 : iconFrame.width * LCHomeDesign.iconCornerFraction))
-        .position(x: frame.midX, y: frame.midY)
+        .position(center)
         .ignoresSafeArea()
         .allowsHitTesting(false)
         .accessibilityHidden(true)
         .onAppear {
             withAnimation(LCHomeDesign.launchZoom) {
                 isOpen = true
+            }
+            // The fade trails the growth: the icon is
+            // still solid while it leaves its place,
+            // then dissolves into the opening app.
+            withAnimation(.easeIn(duration: 0.15).delay(reduceMotion ? 0 : 0.11)) {
+                isFaded = true
             }
         }
     }
@@ -721,20 +944,6 @@ struct LCHomeNavBarHidden: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 16.0, *) {
             content.toolbar(hidden ? .hidden : .visible, for: .navigationBar)
-        } else {
-            content
-        }
-    }
-}
-
-/// The system search field, list mode only; the home
-/// screen searches from its pill instead.
-struct LCHomeSearchable: ViewModifier {
-    let enabled: Bool
-    @Binding var query: String
-    func body(content: Content) -> some View {
-        if enabled {
-            content.searchable(text: $query)
         } else {
             content
         }
