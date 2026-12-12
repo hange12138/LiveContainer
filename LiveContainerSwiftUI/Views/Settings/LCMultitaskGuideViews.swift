@@ -2,18 +2,16 @@
 //  LCMultitaskGuideViews.swift
 //  LiveContainer
 //
-//  The two tutorial pages behind the entries at the
+//  The tutorial pages behind the entries at the
 //  bottom of the multitask settings (Ann 2026-11-27).
 //  "Multitask Guide": the two skeleton figures (edge
 //  handle / expanded dock) side by side on top, the
-//  text and the numbered legend 1-7 below. "Window
-//  Bar Gestures": text on the left (title, intro and
-//  the legend 8-11), the window four-corner figure
-//  on the right. The figures are
+//  text and the numbered legend 1-6 below; the
+//  quick-switch guide follows it. The figures are
 //  drawn, not images, on a 430x932 canvas at the real
-//  proportions (dock width 80, icons 54, handle 14x80,
-//  corner gesture areas 44), so they stay truthful at
-//  whatever size the page gives them.
+//  proportions (dock width 80, icons 54, handle 14x80),
+//  so they stay truthful at whatever size the page
+//  gives them.
 //
 
 import SwiftUI
@@ -61,14 +59,12 @@ private struct LCGuideLegendRow: View {
 /// proportions are the device's own: the window bar's
 /// dots sit where the real bar puts them (first dot's
 /// left edge at 26, 20 across, 16 apart), the dock is
-/// 80 wide with 54 icons and the home button last, the
-/// handle is 14 wide and as tall as the dock is wide,
-/// and the corner gesture areas are 44 squares.
+/// 80 wide with 54 icons and the home button last, and
+/// the handle is 14 wide and as tall as the dock is wide.
 private struct LCGuideFigure: View {
     enum Kind {
         case handle
         case dock
-        case corners
     }
 
     let kind: Kind
@@ -112,16 +108,6 @@ private struct LCGuideFigure: View {
                         .frame(width: 430 * s, height: 932 * s)
                     expandedDock(s)
                     badge(5, centerX: 90, centerY: 330, s: s)
-                case .corners:
-                    cornerWindow(s)
-                    // The badges sit half outside the
-                    // corners (Ann 2026-11-27): centered on
-                    // the corner they covered the shaded
-                    // gesture areas completely.
-                    badge(8, centerX: 31, centerY: 109, s: s)
-                    badge(9, centerX: 399, centerY: 109, s: s)
-                    badge(10, centerX: 31, centerY: 804, s: s)
-                    badge(11, centerX: 399, centerY: 804, s: s)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: 50 * s))
@@ -255,88 +241,6 @@ private struct LCGuideFigure: View {
                             lineWidth: current ? 4 * s : 1)
             )
     }
-
-    /// The corner-gesture window: large but not full
-    /// screen, no window bar (the bar is hidden in
-    /// this mode), the four 44-point corner areas
-    /// shaded. The corner radius is the real
-    /// window's 16 (DecoratedAppSceneViewController);
-    /// at the 40 it carried before, the clip ate
-    /// most of each corner triangle (Ann 2026-11-29).
-    private func cornerWindow(_ s: CGFloat) -> some View {
-        // Everything is a direct child of this one
-        // stack, which the window rectangle sizes — so
-        // offsets measure from the window's true
-        // top-left, the pattern windowWithBar uses. The
-        // wedges used to live in a nested stack sized by
-        // its own small content (the text lines) and
-        // then centered inside a forced window-size
-        // frame: displaced by half the size difference,
-        // the right and bottom wedges landed outside
-        // the clip and were never drawn at all, in any
-        // build (found 2026-11-27, after two builds in
-        // which only their color and the badges moved).
-        ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 16 * s)
-                .fill(Color(uiColor: .systemBackground))
-                .frame(width: 344 * s, height: 671 * s)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 16 * s)
-                        .stroke(Color(uiColor: .separator), lineWidth: 1)
-                )
-            cornerWedge(s: s, flipX: true, flipY: true)
-            cornerWedge(s: s, flipY: true)
-                .offset(x: 300 * s)
-            cornerWedge(s: s, flipX: true)
-                .offset(y: 627 * s)
-            cornerWedge(s: s)
-                .offset(x: 300 * s, y: 627 * s)
-            VStack(alignment: .leading, spacing: 14 * s) {
-                skeletonLine(250, s: s)
-                skeletonLine(180, s: s)
-                skeletonLine(215, s: s)
-                skeletonLine(150, s: s)
-            }
-            .offset(x: 24 * s, y: 40 * s)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 16 * s))
-        .offset(x: 43 * s, y: 121 * s)
-    }
-
-    /// One corner gesture area, shaped the way the
-    /// real handle draws itself (ResizeHandleView):
-    /// not the full 44-point square but the half of
-    /// it cut along the diagonal that misses the
-    /// corner — a right triangle with its right angle
-    /// in the corner. The shape's base orientation is
-    /// the bottom-right (resize) handle; the flips
-    /// aim it at the other corners exactly like the
-    /// real handles' transforms do (top-left is the
-    /// 180° rotation = both flips, top-right the
-    /// vertical flip, bottom-left the horizontal
-    /// one). The guide shaded the whole square until
-    /// 2026-11-29, which is not the gesture area's
-    /// shape at all (Ann, on device).
-    private func cornerWedge(s: CGFloat, flipX: Bool = false, flipY: Bool = false) -> some View {
-        CornerWedgeShape()
-            .fill(Color.accentColor.opacity(0.38))
-            .frame(width: 44 * s, height: 44 * s)
-            .scaleEffect(x: flipX ? -1 : 1, y: flipY ? -1 : 1)
-    }
-}
-
-/// The bottom-right corner handle's triangle: the
-/// half of the square on the corner's side of the
-/// diagonal joining the two neighbouring corners.
-private struct CornerWedgeShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var path = Path()
-        path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        path.closeSubpath()
-        return path
-    }
 }
 
 /// "Multitask Guide": figures 1 and 2 side by side,
@@ -347,7 +251,7 @@ struct LCMultitaskGuideView: View {
             VStack(alignment: .leading, spacing: 22) {
                 // Title and subtitle above the figures
                 // (Ann 2026-12-06), the same order the
-                // other two guide pages use.
+                // quick-switch guide page uses.
                 VStack(alignment: .leading, spacing: 8) {
                     Text("lc.multitask.guide.lead".loc)
                         .font(.title3.weight(.bold))
@@ -366,39 +270,6 @@ struct LCMultitaskGuideView: View {
                     LCGuideLegendRow(number: 4, titleKey: "lc.multitask.legend4.title", descKey: "lc.multitask.legend4.desc")
                     LCGuideLegendRow(number: 5, titleKey: "lc.multitask.legend5.title", descKey: "lc.multitask.legend5.desc")
                     LCGuideLegendRow(number: 6, titleKey: "lc.multitask.legend6.title", descKey: "lc.multitask.legend6.desc")
-                    // Legend 7 is the handoff to the
-                    // corner gestures (Ann 2026-11-27):
-                    // the note itself, then a line whose
-                    // middle is the link to the gestures
-                    // page — "Tap Window Bar Gestures to
-                    // view the tutorial".
-                    HStack(alignment: .top, spacing: 10) {
-                        LCGuideNumberBadge(number: 7)
-                            .padding(.top, 1)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("lc.multitask.guide.hiddenBarNote".loc)
-                                .font(.footnote)
-                                .foregroundColor(.secondary)
-                            HStack(spacing: 4) {
-                                Text("lc.multitask.guide.tap".loc)
-                                NavigationLink {
-                                    LCMultitaskGestureGuideView()
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Text("lc.multitask.gestures.title".loc)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 10, weight: .semibold))
-                                    }
-                                    .font(.footnote.weight(.semibold))
-                                    .foregroundColor(.accentColor)
-                                }
-                                Text("lc.multitask.guide.toViewTutorial".loc)
-                            }
-                            .font(.footnote)
-                            .foregroundColor(.secondary)
-                            .padding(.top, 2)
-                        }
-                    }
                 }
             }
             .padding(16)
@@ -417,54 +288,9 @@ struct LCMultitaskGuideView: View {
     }
 }
 
-/// "Window Bar Gestures": a single column, like
-/// the other guide pages — title and intro, the
-/// four-corner figure centred at a reduced width,
-/// then legend 8-11 full width. It was two equal
-/// columns until 2026-12-06 (Ann 2026-11-27's
-/// layout): on the phone's narrow screen both
-/// halves were squeezed — the text column wrapped
-/// into a thin strip and the figure shrank until
-/// its corners and badges were hard to read (Ann,
-/// on device). The numbering continues the guide
-/// page's legend, so the corners are 8-11 here.
-struct LCMultitaskGestureGuideView: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("lc.multitask.gesture.cornersTitle".loc)
-                        .font(.title3.weight(.bold))
-                    Text("lc.multitask.gesture.cornersIntro".loc)
-                        .font(.subheadline)
-                        .foregroundColor(.secondary)
-                }
-                LCGuideFigure(kind: .corners)
-                    // Ann (2026-12-06): a third smaller
-                    // than the 40-padding width — 93 of
-                    // padding leaves the figure two
-                    // thirds of its former 318pt on the
-                    // 430-wide canvas. The quick-switch
-                    // page below uses the same padding
-                    // so its figure matches this size.
-                    .padding(.horizontal, 93)
-                VStack(alignment: .leading, spacing: 14) {
-                    LCGuideLegendRow(number: 8, titleKey: "lc.multitask.legend7.title", descKey: "lc.multitask.legend7.desc")
-                    LCGuideLegendRow(number: 9, titleKey: "lc.multitask.legend8.title", descKey: "lc.multitask.legend8.desc")
-                    LCGuideLegendRow(number: 10, titleKey: "lc.multitask.legend9.title", descKey: "lc.multitask.legend9.desc")
-                    LCGuideLegendRow(number: 11, titleKey: "lc.multitask.legend10.title", descKey: "lc.multitask.legend10.desc")
-                }
-            }
-            .padding(16)
-        }
-        .navigationTitle("lc.multitask.gestures.title".loc)
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// "Multitask Gestures" (Ann 2026-12-06): the
 /// side-swipe quick switch, on its own page. Unlike
-/// the two older pages, the figure carries its own
+/// the guide page, the figure carries its own
 /// words — text labels and arrows drawn on the
 /// schematic, the layout Ann approved from a mock —
 /// so there is no numbered legend under it: the
@@ -482,11 +308,9 @@ struct LCMultitaskQuickSwitchGuideView: View {
                         .foregroundColor(.secondary)
                 }
                 LCQuickSwitchGuideFigure()
-                    // Ann (2026-12-06): a third larger
-                    // than the window bar gestures page's
-                    // figure (212 -> 282 pt on a 398-wide
-                    // page) - the text drawn on this
-                    // figure was too small at 212.
+                    // Ann (2026-12-06): sized at 282 pt
+                    // on a 398-wide page - the text drawn
+                    // on this figure was too small at 212.
                     .padding(.horizontal, 58)
             }
             .padding(16)

@@ -6,7 +6,7 @@
 //  zContainer's old open-source Home code (HomeDesign,
 //  HomePhoneLayout, HomeGlass, HomeSearchPill,
 //  HomeSettingsArtwork, HomeJiggle, HomeMinusBadge,
-//  WallpaperStore/Picker, HomeLaunchZoomView) and
+//  WallpaperStore/Picker, HomeFolderGlass) and
 //  adapted to this fork. Sizes are the old code's
 //  measured iOS values, not estimates: on an iPhone 17
 //  (402x874) icons are 64pt, the dock is 103.33pt tall
@@ -45,8 +45,26 @@ enum LCHomeDesign {
     static let fallbackGlassFill = Color(white: 0.067)
     /// Edit-mode minus badge (HomeDesign.minusBadgeSize).
     static let minusBadgeSize = 22.0
-    /// App-open zoom (HomeDesign.launchZoom).
-    static let launchZoom = Animation.easeIn(duration: 0.26)
+    /// Page dots in the search pill (HomeDesign
+    /// pageDot* / pageDotsPadding): 6.33pt dots 14pt
+    /// center to center, 21pt in from the pill's ends.
+    static let pageDotSize = 6.33
+    static let pageDotSpacing = 7.67
+    static let pageDotsPadding = 21.0
+    static let pageDotOtherOpacity = 0.45
+    /// Folders (HomeDesign folder* values): the mini
+    /// icons on a folder tile are 13pt with 3pt gaps
+    /// in a 3x3 grid, the open panel's corners are
+    /// 40pt with 64pt icons, its name is 34pt bold,
+    /// and the glass rim is white at 0.16, 0.75 wide.
+    static let folderMiniSize = 13.0
+    static let folderMiniGap = 3.0
+    static let folderCornerRatio = 40.0 / 64.0
+    static let folderTitleSize = 34.0
+    static let folderDim = 0.3
+    static let folderGlassRim = Color.white.opacity(0.16)
+    static let folderGlassRimWidth = 0.75
+    static let folderNameFieldCornerRadius = 22.0
     /// Jiggle (HomeDesign jiggle* values).
     static let jiggleTilt = 0.03
     static let jiggleShift = 0.4
@@ -301,6 +319,89 @@ extension View {
     }
 }
 
+// MARK: - Folder glass (old zc HomeFolderGlass)
+
+/// The glass of a folder's tile, of the folder
+/// previewed while an icon is held over another, of
+/// an open folder's panel and of its name field:
+/// clear Liquid Glass on iOS 26, as iOS draws
+/// folders, and before that the desktop blurred
+/// under a thin material with a light rim.
+///
+/// On iOS 26 it is UIKit's glass, as SpringBoard's
+/// is, so it tilts as one with the tile as it
+/// jiggles: SwiftUI's glassEffect is drawn as the
+/// upright box around a tilted shape, so it grows
+/// and shrinks as the icon tilts (old zc's reason
+/// for the same choice).
+struct LCHomeFolderGlass: ViewModifier {
+    let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+            content.background {
+                LCHomeFolderGlassView(cornerRadius: cornerRadius, isDark: colorScheme == .dark)
+            }
+        } else {
+            content
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: cornerRadius))
+                .overlay {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(LCHomeDesign.folderGlassRim, lineWidth: LCHomeDesign.folderGlassRimWidth)
+                }
+        }
+    }
+}
+
+@available(iOS 26.0, *)
+private struct LCHomeFolderGlassView: UIViewRepresentable {
+    let cornerRadius: CGFloat
+    let isDark: Bool
+
+    func makeUIView(context: Context) -> UIVisualEffectView {
+        let view = UIVisualEffectView(effect: UIGlassEffect(style: .clear))
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: UIVisualEffectView, context: Context) {
+        view.cornerConfiguration = .corners(radius: .fixed(cornerRadius))
+        view.overrideUserInterfaceStyle = isDark ? .dark : .light
+    }
+}
+
+extension View {
+    func lcFolderGlass(cornerRadius: CGFloat) -> some View {
+        modifier(LCHomeFolderGlass(cornerRadius: cornerRadius))
+    }
+}
+
+// MARK: - Dragging an icon out of its menu
+
+/// The drag an icon offers from its long-press menu,
+/// as on iOS: once the menu is open it has the
+/// touch, and only a UIKit drag session can carry
+/// the finger on from there, so the icon offers
+/// this drag and the desktop takes it as a drop
+/// target and feeds the finger to edit mode's drag
+/// (old zc's HomeIconMenuDrag + HomeIconDropDelegate).
+/// The data never leaves the app; which icon it is
+/// travels through the drag coordinator, not the
+/// provider.
+enum LCHomeMenuDrag {
+    static let typeIdentifier = "app.livecontainer.home-icon"
+
+    static func provider() -> NSItemProvider {
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: typeIdentifier, visibility: .ownProcess) { completion in
+            completion(Data(), nil)
+            return nil
+        }
+        return provider
+    }
+}
+
 // MARK: - Settings icon (old zc HomeSettingsArtwork)
 
 /// The iOS Settings icon, drawn as old zc draws it
@@ -400,17 +501,47 @@ struct LCHomeSettingsArtwork: View {
 struct LCHomeJiggle: ViewModifier {
     let isActive: Bool
     let seed: Int
+    /// When the jiggle started, so its amplitude can
+    /// ramp in from nothing. Without the ramp an icon
+    /// jumps straight to whatever point in its swing
+    /// the clock says — and under edit mode's spring
+    /// transaction that jump overshot into a few big
+    /// wobbles before settling into the normal jiggle.
+    @State private var activatedAt: Date?
 
     func body(content: Content) -> some View {
         TimelineView(.animation(minimumInterval: nil, paused: !isActive)) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
-            let tilt = isActive ? -LCHomeDesign.jiggleTilt * swing(time + start(0), oneWay: LCHomeDesign.jiggleTiltDuration) : 0
-            let x = isActive ? LCHomeDesign.jiggleShift * swing(time + start(1), oneWay: LCHomeDesign.jiggleShiftXDuration) : 0
-            let y = isActive ? LCHomeDesign.jiggleShift * swing(time + start(2), oneWay: LCHomeDesign.jiggleShiftYDuration) : 0
+            let amplitude = amplitude(at: timeline.date)
+            let tilt = isActive ? -LCHomeDesign.jiggleTilt * amplitude * swing(time + start(0), oneWay: LCHomeDesign.jiggleTiltDuration) : 0
+            let x = isActive ? LCHomeDesign.jiggleShift * amplitude * swing(time + start(1), oneWay: LCHomeDesign.jiggleShiftXDuration) : 0
+            let y = isActive ? LCHomeDesign.jiggleShift * amplitude * swing(time + start(2), oneWay: LCHomeDesign.jiggleShiftYDuration) : 0
             content
                 .rotationEffect(.radians(tilt))
                 .offset(x: x, y: y)
+                // The swing is driven by the clock, a
+                // new value every frame; no implicit
+                // animation may chase it, or edit
+                // mode's entry spring turns the first
+                // frames into a large overshoot.
+                .transaction { $0.animation = nil }
         }
+        .onAppear {
+            if isActive, activatedAt == nil {
+                activatedAt = Date()
+            }
+        }
+        .onChange(of: isActive) { active in
+            activatedAt = active ? Date() : nil
+        }
+    }
+
+    /// 0 at the moment the jiggle starts, easing to
+    /// the full swing over a third of a second.
+    private func amplitude(at date: Date) -> Double {
+        guard isActive, let activatedAt else { return 0 }
+        let t = min(max(date.timeIntervalSince(activatedAt) / 0.35, 0), 1)
+        return t * t * (3 - 2 * t)
     }
 
     private func swing(_ time: Double, oneWay: Double) -> Double {
@@ -683,15 +814,15 @@ struct LCHomeSearchPill: View {
         } label: {
             Group {
                 if showsPageDots {
-                    HStack(spacing: 7) {
+                    HStack(spacing: LCHomeDesign.pageDotSpacing) {
                         ForEach(0..<pageCount, id: \.self) { page in
                             Circle()
-                                .fill(page == currentPage ? Color.white : Color.white.opacity(0.4))
-                                .frame(width: 7, height: 7)
+                                .fill(page == currentPage ? Color.white : Color.white.opacity(LCHomeDesign.pageDotOtherOpacity))
+                                .frame(width: LCHomeDesign.pageDotSize, height: LCHomeDesign.pageDotSize)
                         }
                     }
                     .frame(height: LCHomeDesign.pillHeight)
-                    .padding(.horizontal, 12)
+                    .padding(.horizontal, LCHomeDesign.pageDotsPadding)
                 } else {
                     HStack(spacing: LCHomeDesign.pillSpacing) {
                         Image(systemName: "magnifyingglass")
@@ -721,15 +852,14 @@ struct LCHomeSearchPill: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        // The liquid press: the pill swells under the
-        // finger — wider than tall, springing a little
-        // past — and grows further around the dots
-        // while scrubbing, as iOS's does. The scale is
-        // visual only; the touch area stays put.
-        .scaleEffect(x: isScrubbing ? 1.55 : (isPressing ? 1.22 : 1),
-                     y: isScrubbing ? 1.55 : (isPressing ? 1.34 : 1))
-        .animation(.spring(response: 0.3, dampingFraction: 0.62), value: isPressing)
-        .animation(.spring(response: 0.32, dampingFraction: 0.72), value: isScrubbing)
+        // No scale of our own on a press, as in old
+        // zc's HomeSearchPill: the interactive glass
+        // deforms and lights under the finger by
+        // itself, and that is the whole press effect.
+        // A scaleEffect on top of it (1.22 pressing,
+        // 1.55 scrubbing) swelled the pill far past
+        // iOS's. The highlight overlay above keeps a
+        // press readable on the fallback glass.
         .animation(.easeInOut(duration: 0.2), value: showsPageDots)
         // Press state and the long hold, without
         // stealing the tap: the pressing callback
@@ -757,7 +887,9 @@ struct LCHomeSearchPill: View {
                         scrubStartPage = currentPage
                     }
                     if pageCount > 1 {
-                        let scrubbed = scrubStartPage + Int((value.translation.width / 24).rounded())
+                        // 20pt of travel per page, old
+                        // zc's pageScrubStep.
+                        let scrubbed = scrubStartPage + Int((value.translation.width / 20).rounded())
                         onScrubPage?(min(max(scrubbed, 0), pageCount - 1))
                     }
                 }
@@ -872,9 +1004,9 @@ struct LCHomeSearchView: View {
                         .frame(width: iconSize, height: iconSize)
                         .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
                         .background {
-                            // The icon's window frame, so
-                            // the launch zoom can grow
-                            // out of it like a desktop tap.
+                            // The icon's window frame, for
+                            // a launch that brings a
+                            // running window forward.
                             GeometryReader { geo in
                                 Color.clear
                                     .onAppear { searchIconFrames[app.displayName] = geo.frame(in: .global) }
@@ -951,62 +1083,6 @@ struct LCHomeSearchView: View {
     }
 }
 
-// MARK: - Launch zoom (old zc HomeLaunchZoomView)
-
-/// A tapped app opening: its icon grows out of its
-/// place toward the middle of the screen and fades as
-/// it goes, over the wallpaper — no black screen (the
-/// old version zoomed into black, which read as a
-/// flash of darkness before every launch). The real
-/// launch runs as the icon fades, so the app's own
-/// window takes over from the growing icon. Small
-/// windows get the same zoom; the window then opens
-/// where it opens.
-struct LCHomeLaunchZoomView: View {
-    let icon: UIImage?
-    let iconFrame: CGRect
-    let screenSize: CGSize
-    @State private var isOpen = false
-    @State private var isFaded = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let grown = isOpen && !reduceMotion
-        let center = grown
-            ? CGPoint(x: screenSize.width / 2, y: screenSize.height / 2)
-            : CGPoint(x: iconFrame.midX, y: iconFrame.midY)
-        // Grow until the icon would cover the screen;
-        // it fades out well before it gets there.
-        let coverScale = max(screenSize.width, screenSize.height) / max(iconFrame.width, 1)
-        Group {
-            if let icon {
-                Image(uiImage: icon)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: iconFrame.width, height: iconFrame.height)
-                    .clipShape(RoundedRectangle(cornerRadius: iconFrame.width * LCHomeDesign.iconCornerFraction))
-                    .scaleEffect(grown ? coverScale : 1)
-                    .opacity(isFaded || reduceMotion ? 0 : 1)
-            }
-        }
-        .position(center)
-        .ignoresSafeArea()
-        .allowsHitTesting(false)
-        .accessibilityHidden(true)
-        .onAppear {
-            withAnimation(LCHomeDesign.launchZoom) {
-                isOpen = true
-            }
-            // The fade trails the growth: the icon is
-            // still solid while it leaves its place,
-            // then dissolves into the opening app.
-            withAnimation(.easeIn(duration: 0.15).delay(reduceMotion ? 0 : 0.11)) {
-                isFaded = true
-            }
-        }
-    }
-}
-
 // MARK: - Presentation helpers
 
 /// Hides the navigation bar on the home screen so
@@ -1024,54 +1100,298 @@ struct LCHomeNavBarHidden: ViewModifier {
     }
 }
 
-/// Settings opening from its icon (old zc
-/// HomeScreenPresentation): on iOS 18+ a full-screen
-/// cover zooming out of the icon
-/// (navigationTransition .zoom, source marked with
-/// matchedTransitionSource on the icon, in the Dock
-/// or on the desktop); before that, a plain sheet.
+// MARK: - Settings zoom presentation
+
+/// Settings opening from its icon and shrinking back
+/// into it, as an app opens. This used to be the
+/// system zoom transition (navigationTransition
+/// .zoom), but that scales the whole presenting
+/// screen — wallpaper and all — and the presented
+/// screen's square corners stuck out past the
+/// shrinking frame, four obvious corners over the
+/// desktop. So the morph is drawn here instead: a
+/// clear full-screen host whose one panel grows
+/// from the icon's frame to the screen and shrinks
+/// back into it, clipped to a rounded rect whose
+/// radius follows the frame (the icon's own radius
+/// at the icon, flattening only as it reaches the
+/// screen's edges, so at rest it fills the display
+/// with no corner slivers). The desktop behind is
+/// untouched by the morph: the caller blurs the
+/// wallpaper and scales only the icon layer a
+/// little, driven by `backdropProgress`, so the
+/// wallpaper itself never scales.
 ///
-/// The presented screen is clipped to a continuous
-/// rounded rect with an opaque grouped background
-/// behind it. Unclipped, its square corners stuck
-/// out past the shrinking zoom on the way back —
-/// four obvious corners over the wallpaper. The
-/// clip's radius is in the screen's own coordinates,
-/// so it scales with the zoom: near full screen it
-/// matches the display's corners, and as the screen
-/// shrinks toward the icon the corners round in
-/// proportion, landing on the icon's own radius.
+/// Settings' own close button calls dismiss(); the
+/// host intercepts that and runs the shrink first,
+/// then actually dismisses. There is no swipe-down
+/// dismissal — the close button is the way out, as
+/// it already was alongside the zoom.
 struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     @Binding var isPresented: Bool
-    let namespace: Namespace.ID
+    /// The Settings icon's frame in window
+    /// coordinates, wherever it stands (Dock or
+    /// desktop), read at the moment it is tapped.
+    let iconFrame: () -> CGRect?
+    /// Whether the icon wears its dark artwork, so
+    /// the morph starts from the icon as drawn.
+    let isDarkIcon: Bool
+    /// 0 on the desktop, 1 with Settings fully open:
+    /// the caller blurs the wallpaper and scales the
+    /// icon layer by this, in step with the morph.
+    @Binding var backdropProgress: Double
     let onDismiss: () -> Void
     @ViewBuilder let settingsContent: () -> SettingsContent
 
+    @State private var presenter = LCSettingsZoomPresenter()
+
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
-                settingsContent()
-                    .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
-                    .clipShape(RoundedRectangle(cornerRadius: 44, style: .continuous))
-                    .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
-                    .navigationTransition(.zoom(sourceID: "lc.home.settings", in: namespace))
+        content.onChange(of: isPresented) { presented in
+            if presented {
+                present()
+            } else {
+                presenter.close()
             }
-        } else {
-            content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
-                settingsContent()
-            }
+        }
+    }
+
+    private func present() {
+        let model = LCSettingsZoomModel(iconFrame: iconFrame(), isDarkIcon: isDarkIcon)
+        model.onProgress = { progress in
+            backdropProgress = progress
+        }
+        model.onClosed = {
+            isPresented = false
+            onDismiss()
+        }
+        presenter.present(model: model, content: settingsContent())
+    }
+}
+
+/// The morph's state: one progress value, 0 at the
+/// icon and 1 full screen, animated with a spring
+/// both ways. Closing waits for the shrink before
+/// the host is dismissed, so the panel lands in the
+/// icon instead of vanishing mid-flight.
+private final class LCSettingsZoomModel: ObservableObject {
+    @Published var progress: Double = 0
+    let iconFrame: CGRect?
+    let isDarkIcon: Bool
+    var onProgress: ((Double) -> Void)?
+    /// The shrink finished: dismiss the host.
+    var onFinish: (() -> Void)?
+    /// The host is gone: sync the binding back.
+    var onClosed: (() -> Void)?
+
+    private var wantsOpen = false
+    private var isClosing = false
+    private var finishWorkItem: DispatchWorkItem?
+
+    init(iconFrame: CGRect?, isDarkIcon: Bool) {
+        self.iconFrame = iconFrame
+        self.isDarkIcon = isDarkIcon
+    }
+
+    func requestOpen() {
+        wantsOpen = true
+        isClosing = false
+        finishWorkItem?.cancel()
+        finishWorkItem = nil
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+            progress = 1
+            onProgress?(1)
+        }
+    }
+
+    func close() {
+        guard wantsOpen || progress > 0, !isClosing else { return }
+        wantsOpen = false
+        isClosing = true
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
+            progress = 0
+            onProgress?(0)
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.onFinish?()
+        }
+        finishWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+    }
+}
+
+/// Presents and dismisses the morph's host without
+/// any system transition of its own: the panel's
+/// growth is the whole animation, and the desktop
+/// behind the clear host is never transformed.
+private final class LCSettingsZoomPresenter {
+    private var host: LCSettingsZoomHostController?
+    private var model: LCSettingsZoomModel?
+
+    func present<Content: View>(model: LCSettingsZoomModel, content: Content) {
+        if let existing = self.model, host != nil {
+            // Reopened while it was shrinking away:
+            // turn the same morph around.
+            existing.requestOpen()
+            return
+        }
+        guard let presenter = LCIconExportHelper.topViewController(),
+              presenter.presentedViewController == nil else {
+            model.onClosed?()
+            return
+        }
+        self.model = model
+        let host = LCSettingsZoomHostController(
+            rootView: AnyView(LCSettingsZoomContent(model: model) { content }))
+        host.modalPresentationStyle = .overFullScreen
+        host.view.backgroundColor = .clear
+        host.onDismissRequest = { [weak model] in
+            model?.close()
+        }
+        model.onFinish = { [weak self] in
+            self?.finish()
+        }
+        self.host = host
+        presenter.present(host, animated: false) {
+            model.requestOpen()
+        }
+    }
+
+    func close() {
+        model?.close()
+    }
+
+    private func finish() {
+        let host = self.host
+        let model = self.model
+        self.host = nil
+        self.model = nil
+        guard let host else {
+            model?.onClosed?()
+            return
+        }
+        host.dismissBypassingRequest(animated: false) {
+            model?.onClosed?()
         }
     }
 }
 
-/// Marks a view as the icon Settings zooms out of.
-struct LCHomeSettingsZoomSource: ViewModifier {
-    let namespace: Namespace.ID
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.matchedTransitionSource(id: "lc.home.settings", in: namespace)
+/// The clear host. Settings' close button calls
+/// SwiftUI's dismiss(), which lands here: it is
+/// turned into a request to shrink first, and only
+/// the presenter's own dismissal, after the shrink,
+/// goes through.
+private final class LCSettingsZoomHostController: UIHostingController<AnyView> {
+    var onDismissRequest: (() -> Void)?
+    private var bypassesRequest = false
+
+    override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
+        if bypassesRequest {
+            super.dismiss(animated: flag, completion: completion)
         } else {
-            content
+            onDismissRequest?()
+            completion?()
         }
+    }
+
+    func dismissBypassingRequest(animated: Bool, completion: @escaping () -> Void) {
+        bypassesRequest = true
+        dismiss(animated: animated, completion: completion)
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // Dismissed around the intercept somehow (the
+        // presenting controller dismissed directly):
+        // still run the close bookkeeping so the
+        // binding and the backdrop do not stick open.
+        if isBeingDismissed, !bypassesRequest {
+            onDismissRequest?()
+        }
+    }
+}
+
+/// The morph itself: Settings at full size, scaled
+/// uniformly and clipped by a rounded rect that
+/// grows from the icon's frame to the screen. The
+/// gear artwork covers the panel at the icon and
+/// fades as it grows, and Settings fades in over
+/// its grouped background, so the icon reads as
+/// becoming the screen rather than a window
+/// sliding over it.
+private struct LCSettingsZoomContent<SettingsContent: View>: View {
+    @ObservedObject var model: LCSettingsZoomModel
+    @ViewBuilder let settingsContent: () -> SettingsContent
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = geo.size
+            let safe = geo.safeAreaInsets
+            let origin = geo.frame(in: .global).origin
+            let icon = model.iconFrame.map {
+                CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y,
+                       width: $0.width, height: $0.height)
+            } ?? CGRect(x: size.width / 2 - 32, y: size.height - 140, width: 64, height: 64)
+            let p = min(max(model.progress, 0), 1)
+            let width = icon.width + (size.width - icon.width) * p
+            let height = icon.height + (size.height - icon.height) * p
+            let center = CGPoint(
+                x: icon.midX + (size.width / 2 - icon.midX) * p,
+                y: icon.midY + (size.height / 2 - icon.midY) * p)
+            // The icon's radius at the icon, rounder
+            // as the panel grows, flattening only in
+            // the last stretch so the open screen
+            // fills the display edge to edge.
+            let flatten = smoothstep(from: 0.85, to: 1, p)
+            let radius = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
+            let scale = icon.width / size.width + (1 - icon.width / size.width) * p
+
+            ZStack {
+                // The panel's shadow, on a plate the
+                // mask's own shape: a shadow on the
+                // masked content would be clipped by
+                // the mask that makes the corners.
+                RoundedRectangle(cornerRadius: radius, style: .continuous)
+                    .fill(Color(UIColor.systemGroupedBackground))
+                    .frame(width: width, height: height)
+                    .position(center)
+                    .shadow(color: .black.opacity(0.3 * (1 - p) + 0.05),
+                            radius: 24 * (1 - p) + 4, y: 8 * (1 - p))
+
+                ZStack {
+                    Color(UIColor.systemGroupedBackground)
+
+                    settingsContent()
+                        .padding(.top, safe.top)
+                        .padding(.bottom, safe.bottom)
+                        .opacity(min(max((p - 0.15) / 0.5, 0), 1))
+                        .allowsHitTesting(p > 0.9)
+
+                }
+                .frame(width: size.width, height: size.height)
+                .scaleEffect(scale)
+                .position(center)
+                .mask {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .frame(width: width, height: height)
+                        .position(center)
+                }
+
+                // Outside the scaled content, sized to
+                // the panel itself: at the icon it is
+                // the icon, and it fades as the panel
+                // outgrows it.
+                LCHomeSettingsArtwork(size: width, isDark: model.isDarkIcon)
+                    .position(center)
+                    .opacity(min(max(1 - p * 2.2, 0), 1))
+                    .allowsHitTesting(false)
+            }
+            .frame(width: size.width, height: size.height)
+        }
+        .ignoresSafeArea()
+    }
+
+    private func smoothstep(from: Double, to: Double, _ value: Double) -> Double {
+        let t = min(max((value - from) / (to - from), 0), 1)
+        return t * t * (3 - 2 * t)
     }
 }

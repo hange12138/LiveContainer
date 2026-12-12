@@ -93,7 +93,7 @@
         // 着系统场景切换的动画，就成了肉眼可见的滑下。小窗口在
         // setup 里已经摆在屏幕中心，这行对它是空操作，只给它
         // 保留。
-        if (!launcherView.isMaximized) {
+        if (!launcherView.isMaximized && launcherView.snapSlot == 0) {
             launcherView.view.center = rootVC.view.center;
         }
     });

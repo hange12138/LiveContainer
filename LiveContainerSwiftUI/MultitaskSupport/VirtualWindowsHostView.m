@@ -290,9 +290,19 @@ static const CGFloat LCSplitDetentReach = 0.05;
 }
 
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
-    if (!self.shouldForwardTapAction) return NO;
     DecoratedAppSceneViewController *decoratedVC = [self frontmostWindowVC];
     if (!decoratedVC) return NO;
+    // shouldForwardTapAction goes NO whenever a touch hit-tests
+    // to this host view itself — which a touch on a full-screen
+    // guest does, since scene touches go straight to the guest
+    // past the host. Gating on it therefore swallowed the clock
+    // tap of a window that opened maximized (its first touches
+    // are all on the guest), while a window maximized by hand
+    // had just been touched on its capsule and still forwarded.
+    // A maximized frontmost window always answers the status
+    // bar; the gate only keeps a desktop tap from scrolling a
+    // small or split guest to the top.
+    if (!self.shouldForwardTapAction && !decoratedVC.isMaximized) return NO;
     // A tap on the clock area shows a full-screen window's
     // controls, and a tap while they show hides them; either way
     // it is consumed here rather than scrolling the guest. The

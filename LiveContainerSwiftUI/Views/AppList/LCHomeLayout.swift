@@ -210,8 +210,26 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// then clears the drag.
     @Published private(set) var dropGeneration = 0
     private(set) var dropLocation: CGPoint = .zero
+    /// The icon whose long-press menu is open and
+    /// which a drag out of that menu would carry.
+    /// UIKit asks for the drag provider as the menu
+    /// opens, whether or not the icon is then
+    /// dragged, so this is offered then and cleared
+    /// when the menu drag ends or a new one is
+    /// offered. The desktop's drop target validates
+    /// against it, so a foreign drag is never taken
+    /// for an icon.
+    private(set) var menuDragItemID: String?
 
     var isDragging: Bool { draggingItemID != nil }
+
+    func offerMenuDrag(itemID: String) {
+        menuDragItemID = itemID
+    }
+
+    func clearMenuDrag() {
+        menuDragItemID = nil
+    }
 
     func begin(itemID: String, source: LCHomeDragSource, location: CGPoint) {
         draggingItemID = itemID

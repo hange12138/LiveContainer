@@ -2139,6 +2139,10 @@ class AppInfoProvider {
         }
         
         if isHidden {
+            // Returning into a split half whose partner took the
+            // whole screen when this window minimized: the
+            // partner goes back to its half as this one grows in.
+            decoratedVC?.prepareToReturnToStage()
             view.layer.removeAllAnimations()
             view.isHidden = true
             view.transform = .identity

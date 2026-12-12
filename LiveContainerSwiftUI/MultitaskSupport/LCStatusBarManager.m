@@ -35,14 +35,22 @@
 }
 
 - (void)handleTapAction:(UIAction *)action {
+    // Virtual windows first: a stale native-window controller
+    // from an earlier native-mode window must not swallow the
+    // clock tap that reveals a maximized virtual window's
+    // controls. The host declines when no virtual window is up
+    // (native mode, or the desktop), and only then does the
+    // native window — or the system — get the tap.
+    VirtualWindowsHostView *hostingView = MultitaskDockManager.shared.windowHostingView;
+    BOOL isHostingScene = hostingView.window.windowScene.statusBarManager == self;
+    if(isHostingScene && [hostingView handleStatusBarTapAction:action]) {
+        return;
+    }
     if(self.nativeWindowViewController) {
         [self.nativeWindowViewController handleStatusBarTapAction:action];
         return;
     }
-    BOOL handledByVirtualWindow = [MultitaskDockManager.shared.windowHostingView handleStatusBarTapAction:action];
-    if(!handledByVirtualWindow) {
-        [super handleTapAction:action];
-    }
+    [super handleTapAction:action];
 }
 @end
 

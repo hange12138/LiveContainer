@@ -7,7 +7,9 @@
 //  pages you swipe sideways between, in the order and
 //  folders LCHomeLayoutStore keeps. Long-pressing an
 //  icon opens its menu — "编辑主屏幕" in there starts
-//  the jiggling edit mode, where icons drag to swap
+//  the jiggling edit mode, and so does dragging the
+//  icon out of its menu or long-pressing empty
+//  desktop. In edit mode icons drag to swap
 //  places, held over another icon fold into a folder,
 //  drag to a screen edge to turn the page (past the
 //  last one makes a new page), and drag between the
@@ -26,14 +28,14 @@ import SwiftUI
 import UIKit
 
 struct LCAppGridActions {
-    // The rect is the tapped cell icon's frame in window coordinates:
-    // the launch zoom grows out of it.
+    // The rect is the tapped cell icon's frame in window coordinates,
+    // for a launch that brings a running window forward. Apps open
+    // plainly, with no icon zoom of our own.
     let onLaunch: (LCAppModel, CGRect?) -> Void
     let onLaunchMultitaskToggle: (LCAppModel, CGRect?) -> Void
     /// Long-press menu: launch multitask, but as a small
     /// window regardless of the global "launch multitask
-    /// windows maximized" default (Ann 2026-11-27). It
-    /// gets the same icon zoom as a normal launch.
+    /// windows maximized" default (Ann 2026-11-27).
     let onLaunchSmallWindow: (LCAppModel, CGRect?) -> Void
     let onOpenSettings: (LCAppModel) -> Void
     let onOpenDataFolder: (LCAppModel) -> Void
@@ -46,8 +48,10 @@ struct LCAppGridActions {
     /// no longer wear a red close badge on the desktop.
     let isRunning: (LCAppModel) -> Bool
     let onCloseRunning: (LCAppModel) -> Void
-    /// "编辑主屏幕" in an icon's long-press menu: the
-    /// only way into jiggle mode from an icon.
+    /// "编辑主屏幕" in an icon's long-press menu. The
+    /// caller starts jiggle mode once the menu has
+    /// closed, so the preview does not land on icons
+    /// already tilting.
     let onEnterEditMode: () -> Void
 }
 
@@ -69,17 +73,25 @@ struct LCAppGridView: View {
     /// partial app list must not prune the layout.
     var pruneLayout: Bool = true
     let onUnlockHidden: () -> Void
+    /// Edit mode at once: a long press on empty
+    /// desktop, the empty desktop's button.
     let onEnterEditMode: () -> Void
+    /// Edit mode from a menu item, once the menu has
+    /// closed (see LCAppGridActions.onEnterEditMode).
+    let onEnterEditModeAfterMenu: () -> Void
     /// The shared edit-mode drag (desktop and Dock
     /// feed it; this view resolves what it hovers and
-    /// where it lands), Settings' zoom namespace (its
-    /// icon may stand here instead of in the Dock),
-    /// and the way to open Settings / report paging
-    /// so the search pill can show its dots.
+    /// where it lands), the way to open Settings,
+    /// and reports of paging (so the search pill can
+    /// show its dots), of a folder opening (so the
+    /// Dock and pill step aside), and of Settings'
+    /// icon frame when it stands here instead of in
+    /// the Dock (so Settings can zoom out of it).
     @ObservedObject var dragCoordinator: LCHomeDragCoordinator
-    let settingsZoomNamespace: Namespace.ID
     let onOpenSettingsHome: () -> Void
     var onPagingChanged: (Bool) -> Void = { _ in }
+    var onFolderOpenChanged: (Bool) -> Void = { _ in }
+    var onSettingsIconFrame: (CGRect) -> Void = { _ in }
 
     // Dragging in edit mode: the slot the drag would
     // land in, and the timers that turn a hold over
@@ -96,6 +108,16 @@ struct LCAppGridView: View {
     // the edge to make it.
     @State private var pageDragOffset: CGFloat = 0
     @State private var showsExtraPage = false
+    /// A page swipe's locked direction and the travel
+    /// at which it locked, so the pages follow the
+    /// finger from where the swipe was recognised
+    /// instead of jumping by the recognition distance.
+    @State private var pageSwipeAxis: PageSwipeAxis = .undecided
+    @State private var pageSwipeLockTravel: CGFloat = 0
+
+    private enum PageSwipeAxis {
+        case undecided, horizontal, vertical
+    }
 
     // The open folder, if any.
     @State private var openFolderID: String?
@@ -190,6 +212,21 @@ struct LCAppGridView: View {
 
     var body: some View {
         ZStack {
+            // Empty desktop behind the pages: a long
+            // press there starts edit mode, as on iOS.
+            // It sits under the pages, so icons keep
+            // their own touches and menus; only where
+            // no icon stands does the press land here.
+            Color.clear
+                .contentShape(Rectangle())
+                .onLongPressGesture(minimumDuration: 0.5) {
+                    if !isEditMode, openFolderID == nil {
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                        onEnterEditMode()
+                    }
+                }
+                .accessibilityHidden(true)
+
             // The pages in a row, offset to the one
             // showing. Every page stays in the hierarchy
             // (a handful of pages of icons is cheap), so
@@ -232,8 +269,16 @@ struct LCAppGridView: View {
         }
         .onChange(of: pageCount) { _ in clampPage() }
         .onChange(of: isEditMode) { editing in
+            // An open folder edits with the desktop:
+            // its name field and minus badges follow
+            // edit mode, as in the screenshots.
+            folderEditing = editing && openFolderID != nil
             if !editing {
-                folderEditing = false
+                // Keep a name typed in the folder's
+                // field when edit mode ends over it.
+                if let openFolderID {
+                    layoutStore.renameFolder(folderID: openFolderID, name: folderNameDraft)
+                }
                 cancelDrag()
             }
         }
@@ -241,7 +286,7 @@ struct LCAppGridView: View {
             // The open folder dissolved under us (its
             // last apps uninstalled or dragged out).
             if let openFolderID, layoutStore.folder(withID: openFolderID) == nil {
-                self.openFolderID = nil
+                setOpenFolder(nil)
                 folderEditing = false
             }
         }
@@ -273,29 +318,58 @@ struct LCAppGridView: View {
         }
     }
 
-    /// Swiping between pages. It lives on the pages
-    /// row itself, under the icons: an edit-mode icon
-    /// drag outranks it (high priority on the cell),
-    /// a tap or long press on an icon is untouched,
-    /// and a sideways pull anywhere else turns the
-    /// page with a rubber band at the ends.
+    /// Swiping between pages, following the finger
+    /// the whole way. It lives on the whole screen,
+    /// under the icons: an edit-mode icon drag
+    /// outranks it (high priority on the cell), a tap
+    /// or long press on an icon is untouched, and a
+    /// sideways pull anywhere else turns the page
+    /// with a rubber band at the ends.
     private var pageSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 14, coordinateSpace: .global)
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
-                guard !dragCoordinator.isDragging else { return }
+                guard !dragCoordinator.isDragging, openFolderID == nil else {
+                    pageDragOffset = 0
+                    return
+                }
                 let dx = value.translation.width
-                guard abs(dx) > abs(value.translation.height) else { return }
+                let dy = value.translation.height
+                if pageSwipeAxis == .undecided {
+                    // Lock the direction on the first
+                    // clear travel. A mostly-vertical
+                    // pull is not a page swipe at all;
+                    // a horizontal one follows from
+                    // here, with the lock travel taken
+                    // off so the pages do not jump by
+                    // the distance it took to recognise
+                    // the swipe — that jump, and the
+                    // old 14pt minimum distance before
+                    // anything moved, was the stiffness.
+                    guard max(abs(dx), abs(dy)) > 6 else { return }
+                    pageSwipeAxis = abs(dx) > abs(dy) ? .horizontal : .vertical
+                    pageSwipeLockTravel = dx
+                }
+                guard pageSwipeAxis == .horizontal else { return }
                 onPagingChanged(true)
-                if (currentPage == 0 && dx > 0) || (currentPage >= pageCount - 1 && dx < 0) {
-                    pageDragOffset = dx * 0.35
+                let travel = dx - pageSwipeLockTravel
+                if (currentPage == 0 && travel > 0) || (currentPage >= pageCount - 1 && travel < 0) {
+                    // Rubber band at the ends.
+                    pageDragOffset = travel * 0.35
                 } else {
-                    pageDragOffset = dx
+                    pageDragOffset = travel
                 }
             }
             .onEnded { value in
                 onPagingChanged(false)
-                guard !dragCoordinator.isDragging else {
-                    pageDragOffset = 0
+                let wasHorizontal = pageSwipeAxis == .horizontal
+                pageSwipeAxis = .undecided
+                pageSwipeLockTravel = 0
+                guard wasHorizontal, !dragCoordinator.isDragging else {
+                    if pageDragOffset != 0 {
+                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                            pageDragOffset = 0
+                        }
+                    }
                     return
                 }
                 let predicted = value.predictedEndTranslation.width
@@ -306,7 +380,11 @@ struct LCAppGridView: View {
                     target -= 1
                 }
                 target = min(max(target, 0), max(pageCount - 1, 0))
-                withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+                // Settle from wherever the finger left
+                // the pages: the offset and the page
+                // animate together, so there is no
+                // snap at the handover.
+                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                     currentPage = target
                     pageDragOffset = 0
                 }
@@ -340,6 +418,7 @@ struct LCAppGridView: View {
                             } else {
                                 Color.clear
                                     .frame(width: cellWidth, height: cellHeight)
+                                    .allowsHitTesting(false)
                             }
                         }
                     }
@@ -406,6 +485,7 @@ struct LCAppGridView: View {
                             } else {
                                 Color.clear
                                     .frame(width: cellWidth, height: cellHeight)
+                                    .allowsHitTesting(false)
                             }
                         }
                     }
@@ -460,6 +540,9 @@ struct LCAppGridView: View {
                         isEditMode: isEditMode,
                         isJiggling: isEditMode && !isDragging && !isFolderCandidate,
                         minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
+                        onMenuDragOffer: { itemID in
+                            dragCoordinator.offerMenuDrag(itemID: itemID)
+                        },
                         onUninstall: { runUninstallFlow(app) }
                     )
                 }
@@ -469,6 +552,7 @@ struct LCAppGridView: View {
                 settingsCell(isDragging: isDragging)
             case .empty:
                 Color.clear
+                    .allowsHitTesting(false)
             }
         }
         .frame(width: cellWidth, height: cellHeight)
@@ -480,7 +564,11 @@ struct LCAppGridView: View {
         .overlay(alignment: .top) {
             if isFolderPreview || isFolderTarget {
                 folderPreviewTile(target: item)
-                    .scaleEffect(isFolderTarget ? 1.22 : 1.12)
+                    // Grow around the icon's center,
+                    // not the cell's: the tile stays
+                    // where the icon stood.
+                    .scaleEffect(isFolderTarget ? 1.25 : 1.18,
+                                 anchor: UnitPoint(x: 0.5, y: layout.iconSize / 2 / cellHeight))
                     .transition(.scale(scale: 0.8).combined(with: .opacity))
             }
         }
@@ -495,8 +583,17 @@ struct LCAppGridView: View {
         .animation(.spring(response: 0.3, dampingFraction: 0.72), value: dragCoordinator.folderTargetID)
         .scaleEffect(isFolderCandidate && !isFolderPreview ? 1.06 : 1)
         // The dragged icon itself is the ghost above
-        // everything; its slot stands empty.
-        .opacity(isDragging ? 0 : 1)
+        // everything; its slot stands empty. While a
+        // folder previews over this icon the cell
+        // hides too: the preview tile carries both
+        // icons and the name, and the target showing
+        // through its glass muddled the two. The
+        // ghost likewise fades out over a preview
+        // (see LCAppListView.dragGhost) — left at
+        // full size on top of the tile, it swallowed
+        // the target's mini icon and the preview read
+        // as just the dragged icon.
+        .opacity(isDragging || isFolderPreview || isFolderTarget ? 0 : 1)
         .zIndex(isFolderPreview || isFolderTarget ? 5 : 0)
         // Edit mode only: the drag outranks the page
         // swipe once it has hold of an icon. It feeds
@@ -516,6 +613,7 @@ struct LCAppGridView: View {
         let draggedApp = dragCoordinator.draggingItemID
             .flatMap { id in items.first { $0.id == id }?.appID }
             .flatMap { appByID[$0] }
+        let targetName = previewTargetName(target)
         let targetApps: [LCAppModel] = {
             switch target {
             case .app(let id):
@@ -526,19 +624,51 @@ struct LCAppGridView: View {
                 return []
             }
         }()
-        LCHomeFolderTile(apps: targetApps + (draggedApp.map { [$0] } ?? []),
-                         iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
-            .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+        VStack(spacing: LCHomeDesign.labelSpacing) {
+            LCHomeFolderTile(apps: targetApps + (draggedApp.map { [$0] } ?? []),
+                             iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
+                .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+            Text(targetName)
+                .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                .lineLimit(1)
+                .frame(minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
+        }
+    }
+
+    private func previewTargetName(_ target: LCHomeLayoutItem) -> String {
+        switch target {
+        case .app(let id):
+            return appByID[id]?.displayName ?? ""
+        case .folder(let folder):
+            return folder.name
+        case .settings:
+            return "lc.tabView.settings".loc
+        case .empty:
+            return ""
+        }
     }
 
     /// Settings standing on the desktop, dragged out
     /// of the Dock: the same artwork and label as an
-    /// app, opening Settings with the same zoom, and
-    /// no minus badge — it can move, never be removed.
+    /// app, opening Settings zooming out of this
+    /// icon, and no minus badge — it can move, never
+    /// be removed.
     private func settingsCell(isDragging: Bool) -> some View {
         let content = VStack(spacing: LCHomeDesign.labelSpacing) {
             LCHomeSettingsArtwork(size: layout.iconSize, isDark: darkModeIcon)
-                .modifier(LCHomeSettingsZoomSource(namespace: settingsZoomNamespace))
+                .background {
+                    // Its window frame, so Settings can
+                    // zoom out of the icon here too.
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { onSettingsIconFrame(geo.frame(in: .global)) }
+                            .onChange(of: geo.frame(in: .global)) { frame in
+                                onSettingsIconFrame(frame)
+                            }
+                    }
+                }
             Text("lc.tabView.settings".loc)
                 .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
                 .foregroundStyle(.white)
@@ -561,11 +691,20 @@ struct LCAppGridView: View {
             if isEditMode {
                 content
             } else {
-                content.contextMenu {
-                    Button(action: onEnterEditMode) {
-                        Label("编辑主屏幕", systemImage: "pencil")
+                content
+                    .contextMenu {
+                        Button(action: onEnterEditModeAfterMenu) {
+                            Label("编辑主屏幕", systemImage: "pencil")
+                        }
                     }
-                }
+                    .onDrag {
+                        dragCoordinator.offerMenuDrag(itemID: "settings")
+                        return LCHomeMenuDrag.provider()
+                    } preview: {
+                        // Nothing under the finger: the
+                        // desktop's own ghost follows it.
+                        Color.clear.frame(width: 1, height: 1)
+                    }
             }
         }
     }
@@ -621,21 +760,29 @@ struct LCAppGridView: View {
             if isEditMode {
                 content
             } else {
-                content.contextMenu {
-                    Button {
-                        openFolder(folder, editing: true)
-                    } label: {
-                        Label("重命名", systemImage: "pencil")
+                content
+                    .contextMenu {
+                        Button {
+                            openFolder(folder, editing: true)
+                            onEnterEditModeAfterMenu()
+                        } label: {
+                            Label("重命名", systemImage: "pencil")
+                        }
+                        Button(action: onEnterEditModeAfterMenu) {
+                            Label("编辑主屏幕", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            withAnimation { layoutStore.dissolveFolder(folderID: folder.id) }
+                        } label: {
+                            Label("解散文件夹", systemImage: "folder.badge.minus")
+                        }
                     }
-                    Button(action: onEnterEditMode) {
-                        Label("编辑主屏幕", systemImage: "pencil")
+                    .onDrag {
+                        dragCoordinator.offerMenuDrag(itemID: "folder:\(folder.id)")
+                        return LCHomeMenuDrag.provider()
+                    } preview: {
+                        Color.clear.frame(width: 1, height: 1)
                     }
-                    Button(role: .destructive) {
-                        withAnimation { layoutStore.dissolveFolder(folderID: folder.id) }
-                    } label: {
-                        Label("解散文件夹", systemImage: "folder.badge.minus")
-                    }
-                }
             }
         }
     }
@@ -966,11 +1113,16 @@ struct LCAppGridView: View {
 
     // MARK: Folder panel
 
+    private func setOpenFolder(_ id: String?) {
+        openFolderID = id
+        onFolderOpenChanged(id != nil)
+    }
+
     private func openFolder(_ folder: LCHomeFolder, editing: Bool = false) {
         folderNameDraft = folder.name
         folderEditing = editing || isEditMode
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.85)) {
-            openFolderID = folder.id
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            setOpenFolder(folder.id)
         }
     }
 
@@ -978,120 +1130,134 @@ struct LCAppGridView: View {
         if let openFolderID {
             layoutStore.renameFolder(folderID: openFolderID, name: folderNameDraft)
         }
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
-            openFolderID = nil
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.9)) {
+            setOpenFolder(nil)
         }
         folderEditing = false
         folderDragAppID = nil
         folderDragTranslation = .zero
     }
 
-    /// The opened folder: a big frosted rounded panel
-    /// over a blurred desktop, the folder's name in a
-    /// capsule at the top (tap it, or 编辑， to rename),
-    /// 编辑/完成 beside it, and the apps in a grid
-    /// inside. In its edit mode the icons jiggle with
-    /// minus badges, drag to reorder, and drag out of
-    /// the panel to land back on the desktop.
+    /// The opened folder, as the screenshots and old
+    /// zc's HomeFolderContent draw it: the desktop
+    /// blurred and darkened behind, the folder's name
+    /// in 34pt bold above the panel lined up with its
+    /// first column, and a frosted glass panel in the
+    /// middle of the screen holding three columns at
+    /// the desktop's own pitch, its corners 40pt with
+    /// 64pt icons. There are no buttons of its own:
+    /// in edit mode the desktop's top controls show
+    /// over it and the name becomes a glass field
+    /// across the panel's width with a clear button,
+    /// the icons jiggle with minus badges, drag to
+    /// reorder, and drag out of the panel to land
+    /// back on the desktop.
     private func folderPanel(_ folder: LCHomeFolder) -> some View {
         let folderApps = folder.appIDs.compactMap { appByID[$0] }
-        let panelWidth = min(screenSize.width - 28, 372)
-        let folderCellWidth = (panelWidth - 36) / 3
+        // Old zc HomeFolderMetrics: the panel is as
+        // far in from its edges as the icons are
+        // apart, three columns at the desktop pitch.
+        let inset = max(cellWidth - layout.iconSize, 12)
+        let panelWidth = 2 * inset + 2 * cellWidth + layout.iconSize
+        let rowsHeight = 2 * layout.rowPitch + cellHeight
+        let titleRoom = 26.67 + 48
+        let verticalInset = min(inset, max((screenSize.height - titleRoom - 16 - rowsHeight - 12) / 2, 17))
+        let panelHeight = 2 * verticalInset + rowsHeight + 12
+        let cornerRadius = layout.iconSize * LCHomeDesign.folderCornerRatio
         return ZStack {
             Rectangle()
                 .fill(.ultraThinMaterial)
-                .overlay(Color.black.opacity(0.18))
+                .overlay(Color.black.opacity(LCHomeDesign.folderDim))
                 .ignoresSafeArea()
                 .onTapGesture { closeFolder() }
+                .accessibilityLabel(Text("关闭文件夹"))
+                .accessibilityAddTraits(.isButton)
 
-            VStack(spacing: 14) {
-                ZStack {
-                    folderNameCapsule(folder)
-                    HStack {
-                        Spacer()
-                        Button {
-                            if folderEditing {
-                                layoutStore.renameFolder(folderID: folder.id, name: folderNameDraft)
-                            } else {
-                                folderNameDraft = folder.name
-                            }
-                            withAnimation(.easeInOut(duration: 0.2)) {
-                                folderEditing.toggle()
-                            }
-                        } label: {
-                            Text(folderEditing ? "完成" : "编辑")
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 14)
-                                .frame(height: 32)
-                                .background(Color.white.opacity(0.22), in: Capsule())
-                                .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 14) {
+                folderTitle(folder, panelWidth: panelWidth, inset: inset)
+                    .frame(width: panelWidth, alignment: .leading)
 
                 ScrollView {
                     LazyVGrid(
-                        columns: Array(repeating: GridItem(.fixed(folderCellWidth), spacing: 0), count: 3),
-                        spacing: 18
+                        columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 0), count: 3),
+                        spacing: layout.rowPitch - cellHeight
                     ) {
                         ForEach(folderApps, id: \.self) { app in
-                            folderAppCell(app, folder: folder, cellWidth: folderCellWidth)
+                            folderAppCell(app, folder: folder, cellWidth: cellWidth)
                         }
                     }
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, inset)
+                    .padding(.top, verticalInset)
+                    .padding(.bottom, verticalInset + 12)
                 }
-                .frame(maxHeight: cellHeight * 3 + 36)
-            }
-            .padding(18)
-            .frame(width: panelWidth)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 36))
-            .overlay {
-                RoundedRectangle(cornerRadius: 36)
-                    .strokeBorder(Color.white.opacity(0.2), lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
-            .background {
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear { panelFrame = geo.frame(in: .global) }
-                        .onChange(of: geo.frame(in: .global)) { frame in
-                            panelFrame = frame
-                        }
+                .frame(width: panelWidth, height: panelHeight)
+                .lcFolderGlass(cornerRadius: cornerRadius)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+                .shadow(color: .black.opacity(0.3), radius: 30, y: 12)
+                .background {
+                    GeometryReader { geo in
+                        Color.clear
+                            .onAppear { panelFrame = geo.frame(in: .global) }
+                            .onChange(of: geo.frame(in: .global)) { frame in
+                                panelFrame = frame
+                            }
+                    }
                 }
             }
+            // The panel sits in the middle of the
+            // screen and the name above it, as iOS
+            // places them: shift the column up by
+            // half the title block so the panel, not
+            // the column, is the centered part.
+            .offset(y: -31)
         }
     }
 
-    private func folderNameCapsule(_ folder: LCHomeFolder) -> some View {
-        Group {
-            if folderEditing {
-                TextField("文件夹", text: $folderNameDraft)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .multilineTextAlignment(.center)
-                    .frame(minWidth: 90, maxWidth: 180)
-                    .submitLabel(.done)
-                    .onSubmit {
-                        layoutStore.renameFolder(folderID: folder.id, name: folderNameDraft)
-                    }
-            } else {
-                Text(folder.name)
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .onTapGesture {
-                        folderNameDraft = folder.name
-                        withAnimation(.easeInOut(duration: 0.2)) {
-                            folderEditing = true
+    /// The folder's name over its panel: plain large
+    /// type lined up with the first column, and in
+    /// edit mode a glass field the panel's width
+    /// with the name where it stood and a clear
+    /// button at its end, as the screenshots show.
+    @ViewBuilder
+    private func folderTitle(_ folder: LCHomeFolder, panelWidth: CGFloat, inset: CGFloat) -> some View {
+        if folderEditing {
+            TextField("文件夹", text: $folderNameDraft)
+                .font(.system(size: LCHomeDesign.folderTitleSize, weight: .bold))
+                .foregroundStyle(.white)
+                .submitLabel(.done)
+                .onSubmit {
+                    layoutStore.renameFolder(folderID: folder.id, name: folderNameDraft)
+                }
+                .padding(.leading, inset - 4.5)
+                .padding(.trailing, 16 + 28)
+                .padding(.vertical, 4)
+                .frame(width: panelWidth)
+                .lcFolderGlass(cornerRadius: LCHomeDesign.folderNameFieldCornerRadius)
+                .overlay(alignment: .trailing) {
+                    if !folderNameDraft.isEmpty {
+                        Button {
+                            folderNameDraft = ""
+                        } label: {
+                            Image(systemName: "xmark.circle.fill")
+                                .font(.title3)
+                                .symbolRenderingMode(.monochrome)
+                                .foregroundStyle(Color.white.opacity(0.6))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(Text("清除文件夹名称"))
                     }
-            }
+                }
+        } else {
+            Text(folder.name)
+                .font(.system(size: LCHomeDesign.folderTitleSize, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .padding(.leading, inset - 4.5)
+                .padding(.vertical, 4)
+                .accessibilityAddTraits(.isHeader)
         }
-        .padding(.horizontal, 16)
-        .frame(height: 36)
-        .background(Color.white.opacity(0.22), in: Capsule())
     }
 
     private func folderAppCell(_ app: LCAppModel, folder: LCHomeFolder, cellWidth folderCellWidth: CGFloat) -> some View {
@@ -1122,7 +1288,10 @@ struct LCAppGridView: View {
             isRunning: actions.isRunning,
             onCloseRunning: actions.onCloseRunning,
             onEnterEditMode: {
-                folderEditing = true
+                // The folder follows the desktop into
+                // edit mode once the menu has closed;
+                // jiggling it at once would start the
+                // swing under the menu's preview.
                 actions.onEnterEditMode()
             }
         )
@@ -1161,16 +1330,18 @@ struct LCAppGridView: View {
                     if !panelFrame.insetBy(dx: -12, dy: -12).contains(value.location) {
                         let survives = layoutStore.removeFromFolder(appID: id, folderID: folder.id)
                         if !survives {
-                            openFolderID = nil
+                            setOpenFolder(nil)
                             folderEditing = false
                         }
                     } else {
-                        // Header (36) + spacing (14) +
-                        // padding (18) above the grid.
-                        let gridX = value.location.x - panelFrame.minX - 18
-                        let gridY = value.location.y - panelFrame.minY - 68
+                        // The grid starts one inset in
+                        // from the panel's edges and
+                        // pitches like the desktop's.
+                        let inset = max(cellWidth - layout.iconSize, 12)
+                        let gridX = value.location.x - panelFrame.minX - inset
+                        let gridY = value.location.y - panelFrame.minY - inset
                         let column = min(max(Int(gridX / folderCellWidth), 0), 2)
-                        let row = max(Int(gridY / (cellHeight + 18)), 0)
+                        let row = max(Int(gridY / layout.rowPitch), 0)
                         layoutStore.moveInFolder(appID: id, folderID: folder.id,
                                                  toIndex: row * 3 + column)
                     }
@@ -1211,26 +1382,32 @@ struct LCAppGridView: View {
     }
 }
 
-/// A folder's tile on the desktop, as iOS draws it:
-/// light frosted glass the size of an app icon,
-/// holding its first apps small — 2x2 while it holds
-/// four or fewer, 3x3 beyond that.
+/// A folder's tile on the desktop, as iOS and the
+/// screenshots draw it: clear glass the size of an
+/// app icon, holding its first nine apps small —
+/// 13pt minis with 3pt gaps in a 3x3 grid from the
+/// top left, whatever the folder holds (old zc
+/// HomeFolderIcon). The same tile previews a folder
+/// forming while an icon is held over another, with
+/// both icons' minis inside it.
 struct LCHomeFolderTile: View {
     let apps: [LCAppModel]
     let iconSize: CGFloat
     let darkModeIcon: Bool
 
     var body: some View {
-        let columns = apps.count <= 4 ? 2 : 3
-        let padding = iconSize * 0.13
-        let gap = iconSize * 0.07
-        let mini = (iconSize - padding * 2 - gap * CGFloat(columns - 1)) / CGFloat(columns)
-        let shown = Array(apps.prefix(columns * columns))
+        // 13 and 3 on an iPhone whatever its icon
+        // size, in proportion on bigger icons
+        // (HomeDesign.folderMini).
+        let scale = max(iconSize / 68, 1)
+        let mini = LCHomeDesign.folderMiniSize * scale
+        let gap = LCHomeDesign.folderMiniGap * scale
+        let shown = Array(apps.prefix(9))
         return VStack(spacing: gap) {
-            ForEach(0..<columns, id: \.self) { row in
+            ForEach(0..<3, id: \.self) { row in
                 HStack(spacing: gap) {
-                    ForEach(0..<columns, id: \.self) { column in
-                        let index = row * columns + column
+                    ForEach(0..<3, id: \.self) { column in
+                        let index = row * 3 + column
                         if index < shown.count, let icon = shown[index].appInfo.iconIsDarkIcon(darkModeIcon) {
                             Image(uiImage: icon)
                                 .resizable()
@@ -1246,15 +1423,7 @@ struct LCHomeFolderTile: View {
             }
         }
         .frame(width: iconSize, height: iconSize)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
-        .overlay {
-            RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
-                .fill(Color.white.opacity(0.16))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
-                .strokeBorder(Color.white.opacity(0.28), lineWidth: 1)
-        }
+        .lcFolderGlass(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
         .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
         .accessibilityHidden(true)
     }
@@ -1266,11 +1435,14 @@ struct LCHomeFolderTile: View {
 /// UIContextMenuInteraction on it provides the long-press menu.
 /// The menu's targeted preview snapshots this whole view, and
 /// tap / long-press arbitration is UIKit's own, exactly like
-/// the home screen. A long press only ever opens that menu —
-/// jiggle mode starts from its "编辑主屏幕" item, never from
-/// the press itself. (Running apps used to wear a red close
-/// badge here; the desktop no longer shows one.)
-private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate {
+/// the home screen. A long press opens that menu; jiggle
+/// mode starts from its "编辑主屏幕" item, from dragging
+/// the icon out of the menu (a UIDragInteraction beside
+/// the context menu, as UIKit arbitrates the two), or
+/// from empty desktop — never from the press alone.
+/// (Running apps used to wear a red close badge here;
+/// the desktop no longer shows one.)
+private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDragInteractionDelegate {
     struct RibbonSpec: Equatable {
         var shared = false
         var jit = false
@@ -1318,6 +1490,14 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
 
     private var onLaunch: ((CGRect?) -> Void)?
     private var menuProvider: (() -> UIMenu)?
+    /// The layout item this icon is, and the offer of
+    /// a drag out of its menu. Nil where the icon is
+    /// not a desktop item (inside a folder, on the
+    /// hidden page): there the menu still opens, but
+    /// dragging out of it does nothing, as before.
+    private var menuDragItemID: String?
+    private var onMenuDragOffer: ((String) -> Void)?
+    private var dragInteraction: UIDragInteraction?
     // In home edit (jiggle) mode taps must not launch and
     // the long-press context menu must not appear; the
     // SwiftUI drag owns the icon there.
@@ -1369,6 +1549,10 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         addGestureRecognizer(singleTap)
 
         addInteraction(UIContextMenuInteraction(delegate: self))
+        let drag = UIDragInteraction(delegate: self)
+        drag.isEnabled = false
+        addInteraction(drag)
+        dragInteraction = drag
     }
 
     @available(*, unavailable)
@@ -1376,10 +1560,17 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
 
     func configure(icon: UIImage, iconSize: CGFloat, ribbon: RibbonSpec,
                    isLaunching: Bool, app: LCAppModel,
+                   menuDragItemID: String? = nil,
+                   onMenuDragOffer: ((String) -> Void)? = nil,
                    onLaunch: @escaping (CGRect?) -> Void,
                    menuProvider: @escaping () -> UIMenu) {
         self.onLaunch = onLaunch
         self.menuProvider = menuProvider
+        self.menuDragItemID = menuDragItemID
+        self.onMenuDragOffer = onMenuDragOffer
+        // The menu drag only outside edit mode: there
+        // the SwiftUI drag owns the icon.
+        dragInteraction?.isEnabled = !isEditMode && menuDragItemID != nil && onMenuDragOffer != nil
         updateModelLaunching(isLaunching)
         if observedApp !== app {
             // A recycled host starts clean for its new app.
@@ -1627,18 +1818,39 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         params.backgroundColor = .clear
         return UITargetedPreview(view: self, parameters: params)
     }
+
+    // MARK: Dragging out of the menu
+
+    /// The finger drags the lifted icon out of its
+    /// menu: offer the drag, and the desktop's drop
+    /// target takes it from there — entering edit
+    /// mode with the icon in hand, as on iOS. UIKit
+    /// draws nothing under the finger; the desktop's
+    /// own ghost follows it.
+    func dragInteraction(_ interaction: UIDragInteraction,
+                         itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+        guard !isEditMode, let menuDragItemID, let onMenuDragOffer else { return [] }
+        onMenuDragOffer(menuDragItemID)
+        let item = UIDragItem(itemProvider: LCHomeMenuDrag.provider())
+        item.previewProvider = {
+            UIDragPreview(view: UIView(frame: CGRect(x: 0, y: 0, width: 1, height: 1)))
+        }
+        return [item]
+    }
 }
 
 /// SwiftUI wrapper for LCGridIconHostView; also builds the
-/// long-press menu as a UIMenu. The menu is where edit
-/// mode starts ("编辑主屏幕"), as on iOS — holding an
-/// icon never starts the jiggle by itself.
+/// long-press menu as a UIMenu. Edit mode starts from the
+/// menu's "编辑主屏幕" or by dragging the icon out of
+/// the menu, as on iOS — holding an icon never starts
+/// the jiggle by itself.
 private struct LCGridIconHost: UIViewRepresentable {
     let app: LCAppModel
     let iconSize: CGFloat
     let darkModeIcon: Bool
     let actions: LCAppGridActions
     var isEditMode: Bool = false
+    var onMenuDragOffer: ((String) -> Void)? = nil
     let onUninstall: () -> Void
 
     func makeUIView(context: Context) -> LCGridIconHostView {
@@ -1662,6 +1874,8 @@ private struct LCGridIconHost: UIViewRepresentable {
                           locked: app.uiIsLocked && !app.uiIsHidden),
             isLaunching: app.isAppRunning,
             app: app,
+            menuDragItemID: onMenuDragOffer == nil ? nil : "app:\(app.appInfo.relativeBundlePath ?? "")",
+            onMenuDragOffer: onMenuDragOffer,
             onLaunch: { rect in actions.onLaunch(app, rect) },
             menuProvider: { [weak view] in
                 Self.buildMenu(app: app, actions: actions,
@@ -1761,6 +1975,9 @@ struct LCAppGridCell: View {
     /// leading edge: just outside the icon's top-left
     /// corner, which depends on the cell's width.
     var minusLeading: CGFloat = 6
+    /// Offered a drag out of the long-press menu, on
+    /// the desktop only (see LCGridIconHostView).
+    var onMenuDragOffer: ((String) -> Void)? = nil
     let onUninstall: () -> Void
 
     var body: some View {
@@ -1770,6 +1987,7 @@ struct LCAppGridCell: View {
                            darkModeIcon: darkModeIcon,
                            actions: actions,
                            isEditMode: isEditMode,
+                           onMenuDragOffer: onMenuDragOffer,
                            onUninstall: onUninstall)
                 .frame(width: iconSize, height: iconSize)
 

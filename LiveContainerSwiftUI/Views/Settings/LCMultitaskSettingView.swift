@@ -166,20 +166,15 @@ struct LCMultitaskSettingView: View {
             }
 
             // The tutorial entries (Ann 2026-11-27): the
-            // gesture guide and the multitask explanation
-            // used to sit on this page as footnote text;
-            // they now live on their own pages, drawn as
-            // skeleton figures with numbered legends.
+            // multitask explanation used to sit on this
+            // page as footnote text; it now lives on its
+            // own page, drawn as skeleton figures with
+            // numbered legends.
             Section {
                 NavigationLink {
                     LCMultitaskGuideView()
                 } label: {
                     Text("lc.multitask.guide.title".loc)
-                }
-                NavigationLink {
-                    LCMultitaskGestureGuideView()
-                } label: {
-                    Text("lc.multitask.gestures.title".loc)
                 }
                 NavigationLink {
                     LCMultitaskQuickSwitchGuideView()

@@ -142,9 +142,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var helpPresent = false
     // zContainer-style home edit mode (2026-12-12):
     // "编辑主屏幕" in an icon's long-press menu makes
-    // the grid jiggle and reveals the edit menu at
-    // the top left. A long press alone never does.
+    // the grid jiggle and reveals the edit controls
+    // where the status bar was, and so do dragging an
+    // icon out of its menu and long-pressing empty
+    // desktop. A long press on an icon alone never
+    // does: it opens the menu.
     @State private var isHomeEditMode = false
+    @State private var enterEditWorkItem: DispatchWorkItem?
     
     // The desktop's arrangement (order + folders),
     // the page showing, and the layout store that
@@ -159,15 +163,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var pillDotsVisible = false
     @State private var pillDotsWorkItem: DispatchWorkItem?
     // zContainer 1:1 home (2026-12-12): wallpaper
-    // picker, launch-zoom overlay state, and the
-    // namespace Settings zooms out of its Dock icon
-    // in (old zc HomeScreenPresentation).
+    // picker, and Settings zooming out of its icon
+    // wherever it stands — its frame in the Dock or
+    // on the desktop, and how far that morph has
+    // come, so the wallpaper can blur and the icon
+    // layer sink back in step with it.
     @State private var wallpaperPickerPresent = false
     @State private var isSearching = false
     @State private var dockIconFrames: [String: CGRect] = [:]
-    @State private var launchZoomIcon: UIImage? = nil
-    @State private var launchZoomFrame: CGRect? = nil
-    @Namespace private var settingsZoomNamespace
+    @State private var settingsIconFrame: CGRect? = nil
+    @State private var settingsBackdropProgress: Double = 0
+    @State private var isFolderOpen = false
     @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
     @State private var runningAppsTick = 0
 
@@ -468,12 +474,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
-        .modifier(LCSettingsZoomPresentation(isPresented: $sharedModel.showSettingsSheet, namespace: settingsZoomNamespace, onDismiss: {
-            sharedModel.settingsDestination = nil
-            if sharedModel.selectedTab != .apps {
-                sharedModel.selectedTab = .apps
+        .modifier(LCSettingsZoomPresentation(
+            isPresented: $sharedModel.showSettingsSheet,
+            iconFrame: {
+                // Wherever Settings stands: its Dock
+                // slot, or its place on the desktop.
+                if homeLayoutStore.settingsInDock {
+                    return dockIconFrames["settings"]
+                }
+                return settingsIconFrame
+            },
+            isDarkIcon: darkModeIcon,
+            backdropProgress: $settingsBackdropProgress,
+            onDismiss: {
+                sharedModel.settingsDestination = nil
+                if sharedModel.selectedTab != .apps {
+                    sharedModel.selectedTab = .apps
+                }
             }
-        }) {
+        ) {
             LCSettingsView()
                 .environmentObject(sharedModel)
                 .environmentObject(downloadHelper)
@@ -550,8 +569,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// the screen's bottom edge, pill center
     /// pillAboveDock above the Dock's top — not a
     /// safe-area inset, which floated the Dock too
-    /// high), edit capsules at the top in edit mode,
-    /// and the search / launch-zoom layers above all.
+    /// high), edit controls where the status bar was
+    /// in edit mode, and the search layer above all.
     /// Hidden apps page after the desktop's pages;
     /// there is no app counter and no sort or layout
     /// button anywhere on it.
@@ -572,7 +591,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             screenSize: size
         )
         return ZStack {
+            // The wallpaper never scales. While
+            // Settings zooms out of its icon it only
+            // blurs and dims behind the panel; the
+            // scale feel is the icon layer's alone.
             LCHomeWallpaperView()
+                .blur(radius: settingsBackdropProgress * 14)
+                .overlay(Color.black.opacity(settingsBackdropProgress * 0.25))
+                .ignoresSafeArea()
 
             NavigationLink(
                 destination: navigateTo,
@@ -581,88 +607,123 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             )
             .hidden()
 
-            LCAppGridView(
-                apps: sortedApps,
-                hiddenApps: sortedHiddenApps,
-                isHiddenUnlocked: sharedModel.isHiddenAppUnlocked,
-                strictHiding: strictHiding,
-                darkModeIcon: darkModeIcon,
-                actions: gridActions,
-                layoutStore: homeLayoutStore,
-                screenSize: size,
-                currentPage: $homePage,
-                isEditMode: isHomeEditMode,
-                pruneLayout: sharedModel.multiLCStatus != 2,
-                onUnlockHidden: { Task { await authenticateUser() } },
-                onEnterEditMode: { enterHomeEditMode() },
-                dragCoordinator: homeDragCoordinator,
-                settingsZoomNamespace: settingsZoomNamespace,
-                onOpenSettingsHome: { openSettingsFromHomeIcon() },
-                onPagingChanged: { paging in
-                    if paging {
-                        showPillDots()
-                    }
-                }
-            )
-
-            if sharedModel.multiLCStatus == 2 {
-                VStack {
-                    Spacer()
-                    Text("lc.appList.manageInPrimaryTip".loc)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
-                        .padding(.bottom, layout.dockInset + layout.dockHeight + layout.pillAboveDock + 24)
-                }
-            }
-
-            // Dock and pill, pinned to the screen's
-            // bottom edge. Their places do not move in
-            // edit mode; the pill just shows the page
-            // dots there instead of "搜索".
-            if !isSearching {
-                VStack {
-                    Spacer()
-                    homeDock(layout: layout)
-                }
-                .padding(.bottom, layout.dockInset)
-
-                LCHomeSearchPill(
-                    pageCount: pageCount,
-                    currentPage: min(homePage, max(pageCount - 1, 0)),
-                    showsDots: isHomeEditMode || pillDotsVisible,
-                    tapOpensSearch: !isHomeEditMode,
-                    action: {
-                        withAnimation(.easeInOut(duration: 0.25)) {
-                            isSearching = true
+            // The icon layer: pages, Dock, pill and
+            // edit controls. It alone sinks back a
+            // little while Settings opens, so the
+            // desktop reads as receding behind the
+            // panel without the wallpaper moving.
+            ZStack {
+                LCAppGridView(
+                    apps: sortedApps,
+                    hiddenApps: sortedHiddenApps,
+                    isHiddenUnlocked: sharedModel.isHiddenAppUnlocked,
+                    strictHiding: strictHiding,
+                    darkModeIcon: darkModeIcon,
+                    actions: gridActions,
+                    layoutStore: homeLayoutStore,
+                    screenSize: size,
+                    currentPage: $homePage,
+                    isEditMode: isHomeEditMode,
+                    pruneLayout: sharedModel.multiLCStatus != 2,
+                    onUnlockHidden: { Task { await authenticateUser() } },
+                    onEnterEditMode: { enterHomeEditMode() },
+                    onEnterEditModeAfterMenu: { enterHomeEditMode(afterMenu: true) },
+                    dragCoordinator: homeDragCoordinator,
+                    onOpenSettingsHome: { openSettingsFromHomeIcon() },
+                    onPagingChanged: { paging in
+                        if paging {
+                            showPillDots()
                         }
                     },
-                    onLongHold: {
-                        // The hidden-apps unlock, moved
-                        // from the old triple tap on the
-                        // app counter to a long hold on
-                        // the pill.
-                        Task { await authenticateUser() }
+                    onFolderOpenChanged: { open in
+                        isFolderOpen = open
                     },
-                    onScrubPage: { page in
-                        if page != homePage {
-                            homePage = page
-                        }
+                    onSettingsIconFrame: { frame in
+                        settingsIconFrame = frame
                     }
                 )
-                .position(
-                    x: size.width / 2,
-                    y: size.height - layout.dockInset - layout.dockHeight - layout.pillAboveDock
-                )
-            }
 
-            if isHomeEditMode && !isSearching {
-                VStack {
+                if sharedModel.multiLCStatus == 2 {
+                    VStack {
+                        Spacer()
+                        Text("lc.appList.manageInPrimaryTip".loc)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color.white.opacity(0.85))
+                            .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                            .padding(.bottom, layout.dockInset + layout.dockHeight + layout.pillAboveDock + 24)
+                    }
+                }
+
+                // Dock and pill, pinned to the screen's
+                // bottom edge. Their places do not move
+                // in edit mode; the pill just shows the
+                // page dots there instead of "搜索".
+                // An open folder takes the screen: both
+                // step aside, as in the screenshots,
+                // while edit mode's top controls stay.
+                if !isSearching, !isFolderOpen {
+                    VStack {
+                        Spacer()
+                        homeDock(layout: layout)
+                    }
+                    .padding(.bottom, layout.dockInset)
+                    .transition(.opacity)
+
+                    LCHomeSearchPill(
+                        pageCount: pageCount,
+                        currentPage: min(homePage, max(pageCount - 1, 0)),
+                        showsDots: isHomeEditMode || pillDotsVisible,
+                        tapOpensSearch: !isHomeEditMode,
+                        action: {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                isSearching = true
+                            }
+                        },
+                        onLongHold: {
+                            // The hidden-apps unlock, moved
+                            // from the old triple tap on the
+                            // app counter to a long hold on
+                            // the pill.
+                            Task { await authenticateUser() }
+                        },
+                        onScrubPage: { page in
+                            if page != homePage {
+                                // A tick per page scrubbed
+                                // past, and the pages glide
+                                // to the new one instead of
+                                // jumping a screenful.
+                                UISelectionFeedbackGenerator().selectionChanged()
+                                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                                    homePage = page
+                                }
+                            }
+                        }
+                    )
+                    .position(
+                        x: size.width / 2,
+                        y: size.height - layout.dockInset - layout.dockHeight - layout.pillAboveDock
+                    )
+                    .transition(.opacity)
+                }
+
+                if isHomeEditMode && !isSearching {
+                    // Where the status bar was: the
+                    // controls sit in its place and it
+                    // hides (below), as iOS 26 does —
+                    // centers 0.53 of its height down,
+                    // ends 39/402 of the width in (old
+                    // zc HomeEditControls metrics).
                     homeTopControls
-                    Spacer()
+                        .padding(.horizontal, max(size.width * 39 / 402, 16))
+                        .frame(width: size.width)
+                        .position(x: size.width / 2,
+                                  y: max(safeTop * 0.53, 24))
+                        .transition(.opacity)
                 }
-                .padding(.top, safeTop + 6)
             }
+            .frame(width: size.width, height: size.height)
+            .scaleEffect(1 - settingsBackdropProgress * 0.06)
+            .opacity(1 - settingsBackdropProgress * 0.15)
 
             if isSearching {
                 LCHomeSearchView(
@@ -679,13 +740,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 )
             }
 
-            if let launchZoomFrame {
-                LCHomeLaunchZoomView(icon: launchZoomIcon, iconFrame: launchZoomFrame, screenSize: size)
-            }
-
             // The icon being dragged, above everything:
             // it follows the finger across pages and
-            // between the desktop and the Dock, shrinking
+            // between the desktop and the Dock, fading
             // into a folder preview as the hold arms.
             if homeDragCoordinator.isDragging {
                 dragGhost(layout: layout)
@@ -695,6 +752,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .frame(width: size.width, height: size.height)
+        // Edit mode's controls take the status bar's
+        // place, and an open folder has none either,
+        // as in the screenshots.
+        .statusBarHidden(isHomeEditMode || isFolderOpen)
+        // An icon dragged out of its long-press menu
+        // lands here: the drop feeds edit mode's drag
+        // from the first move, so the icon is in hand
+        // as the menu lets go of it.
+        .onDrop(of: [LCHomeMenuDrag.typeIdentifier], delegate: menuDropDelegate)
         .onChange(of: homePage) { _ in
             showPillDots()
         }
@@ -706,6 +772,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     perPage: 4 * LCHomeDesign.rows(screenSize: size))
             }
         }
+    }
+
+    /// The drop target for an icon dragged out of its
+    /// menu. The first move enters edit mode and
+    /// picks the icon up through the shared drag, so
+    /// it can be carried to a new place, into a
+    /// folder, across pages or into the Dock, and
+    /// letting go drops it there — the whole gesture
+    /// is one drag, as on iOS.
+    private var menuDropDelegate: LCHomeMenuDropDelegate {
+        LCHomeMenuDropDelegate(
+            coordinator: homeDragCoordinator,
+            isInDock: { itemID in
+                homeLayoutStore.dockItems.contains { $0.id == itemID }
+            },
+            onBegin: {
+                enterHomeEditMode()
+            }
+        )
     }
 
     /// The page dots take the pill's place while the
@@ -722,14 +807,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// The dragged icon's ghost: the app's icon,
     /// Settings' artwork, or a folder's tile, lifted
-    /// with a shadow. Over an armed folder target it
-    /// shrinks toward the tile, as iOS's does.
+    /// with a shadow. Over a folder preview it
+    /// shrinks and fades into the tile — the tile
+    /// already holds both icons small, and the ghost
+    /// left full-size on top of it swallowed the
+    /// target's mini, so the preview read as just
+    /// the dragged icon with the target gone.
     @ViewBuilder
     func dragGhost(layout: LCHomePhoneLayout) -> some View {
         let itemID = homeDragCoordinator.draggingItemID
         let item = (homeLayoutStore.items + homeLayoutStore.dockItems)
             .first { $0.id == itemID }
         let armed = homeDragCoordinator.folderTargetID != nil
+        let previewing = homeDragCoordinator.folderPreviewID != nil || armed
         Group {
             switch item {
             case .app(let appID):
@@ -753,15 +843,35 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Color.clear.frame(width: layout.iconSize, height: layout.iconSize)
             }
         }
-        .scaleEffect(armed ? 0.72 : 1.12)
-        .opacity(armed ? 0.85 : 1)
-        .shadow(color: .black.opacity(0.35), radius: 12, y: 6)
-        .animation(.spring(response: 0.3, dampingFraction: 0.72), value: armed)
+        .scaleEffect(previewing ? 0.25 : 1.12)
+        .opacity(previewing ? 0 : 1)
+        .shadow(color: .black.opacity(previewing ? 0 : 0.35), radius: 12, y: 6)
+        .animation(.spring(response: 0.3, dampingFraction: 0.72), value: previewing)
     }
 
-    func enterHomeEditMode() {
-        if !isHomeEditMode {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+    /// Starts edit mode. From a menu item it waits
+    /// for the menu to close first (old zc's
+    /// menuCloseDuration): started at once, the
+    /// icons began jiggling under the menu's
+    /// shrinking preview, which landed on an icon
+    /// already tilted and read as a few big wobbles
+    /// before the normal jiggle. From empty desktop
+    /// or a drag out of the menu it starts at once,
+    /// cancelling any menu entry still waiting.
+    func enterHomeEditMode(afterMenu: Bool = false) {
+        guard !isHomeEditMode else { return }
+        enterEditWorkItem?.cancel()
+        enterEditWorkItem = nil
+        if afterMenu {
+            let work = DispatchWorkItem {
+                withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                    isHomeEditMode = true
+                }
+            }
+            enterEditWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: work)
+        } else {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
                 isHomeEditMode = true
             }
         }
@@ -884,7 +994,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let content = Group {
             if item.isSettings {
                 LCHomeSettingsArtwork(size: size, isDark: darkModeIcon)
-                    .modifier(LCHomeSettingsZoomSource(namespace: settingsZoomNamespace))
             } else if let app, let icon = app.appInfo.iconIsDarkIcon(darkModeIcon) {
                 Image(uiImage: icon)
                     .resizable()
@@ -904,8 +1013,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
                       seed: item.id.hashValue)
         .background {
-            // Remember the icon's window frame so the
-            // launch zoom can grow out of it.
+            // Remember the icon's window frame: Settings
+            // zooms out of its Dock slot, and a running
+            // app's window comes forward from its icon.
             GeometryReader { geo in
                 Color.clear
                     .onAppear {
@@ -946,30 +1056,41 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         if isHomeEditMode {
             content
         } else {
-            content.contextMenu {
-                Button(action: enterHomeEditMode) {
-                    Label("编辑主屏幕", systemImage: "pencil")
-                }
-                if let app {
+            content
+                .contextMenu {
                     Button {
-                        openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
+                        enterHomeEditMode(afterMenu: true)
                     } label: {
-                        Label("App 设置", systemImage: "gear")
+                        Label("编辑主屏幕", systemImage: "pencil")
+                    }
+                    if let app {
+                        Button {
+                            openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
+                        } label: {
+                            Label("App 设置", systemImage: "gear")
+                        }
                     }
                 }
-            }
+                .onDrag {
+                    homeDragCoordinator.offerMenuDrag(itemID: item.id)
+                    return LCHomeMenuDrag.provider()
+                } preview: {
+                    Color.clear.frame(width: 1, height: 1)
+                }
         }
     }
 
     // MARK: - Floating top controls (home screen)
 
-    /// Edit mode's glass capsules over the wallpaper:
-    /// "编辑" (wallpaper, install from Files or a link)
-    /// at the top left and Done at the top right, as
-    /// old zc's HomeEditMenu. Outside edit mode the
-    /// desktop carries no buttons at all — the sort /
-    /// layout button that used to sit top right is
-    /// gone with the list layout it switched to.
+    /// Edit mode's glass controls where the status
+    /// bar was: the edit menu at the top left —
+    /// wallpaper and installing, the menu itself
+    /// unchanged — and Done at the top right, both
+    /// icons in glass circles as iOS draws them now:
+    /// a plus for the edit menu (the jiggle-mode
+    /// button's own glyph) and a checkmark for Done.
+    /// Outside edit mode the desktop carries no
+    /// buttons at all.
     var homeTopControls: some View {
         HStack {
             if sharedModel.multiLCStatus != 2 {
@@ -993,33 +1114,30 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         })
                     }
                 } label: {
-                    editCapsule(title: "编辑")
+                    editIconButton(systemName: "plus")
                 }
                 .tint(.primary)
+                .accessibilityLabel(Text("编辑"))
             }
             Spacer()
             Button {
                 withAnimation { isHomeEditMode = false }
             } label: {
-                editCapsule(title: "lc.common.done".loc)
+                editIconButton(systemName: "checkmark")
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(Text("lc.common.done".loc))
         }
-        .padding(.horizontal, 18)
     }
 
-    /// One of edit mode's glass capsules, Edit or
-    /// Done, same size (old zc HomeEditCapsule:
-    /// 66x28, 15pt semibold white).
-    func editCapsule(title: String) -> some View {
-        Text(title)
+    /// One of edit mode's glass circle buttons.
+    func editIconButton(systemName: String) -> some View {
+        Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(.white)
-            .lineLimit(1)
-            .padding(.horizontal, 12)
-            .frame(minWidth: 66, minHeight: 28, maxHeight: 28)
-            .lcHomeGlass(cornerRadius: 14, isCapsule: true)
-            .contentShape(Capsule())
+            .frame(width: 36, height: 36)
+            .lcHomeGlass(cornerRadius: 18, isCapsule: true, isInteractive: true)
+            .contentShape(Circle())
     }
 
     func isAppRunning(_ app: LCAppModel) -> Bool {
@@ -1056,36 +1174,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             },
             isRunning: { app in isAppRunning(app) },
             onCloseRunning: { app in closeRunningApp(app) },
-            onEnterEditMode: { enterHomeEditMode() }
+            onEnterEditMode: { enterHomeEditMode(afterMenu: true) }
         )
     }
 
-    /// Launch with the iOS open animation: the icon
-    /// grows out of its place and fades over the
-    /// wallpaper over 0.26s (no black screen), and the
-    /// real launch runs as it fades so the app takes
-    /// over from the growing icon. Small windows zoom
-    /// the same way. Only a launch with no icon frame
-    /// to grow from (search's return key) goes
-    /// straight through.
+    /// Launch plainly, with no icon zoom of our
+    /// own: the icon used to grow to full screen and
+    /// fade before the real launch, which read as a
+    /// launch animation the app then repeated.
+    /// Settings keeps its zoom; apps just open. The
+    /// icon frame still travels with the launch so a
+    /// running app's window can come forward from
+    /// its icon.
     func gridLaunchApp(_ app: LCAppModel, multitask: Bool? = nil, smallWindow: Bool = false, from iconRect: CGRect? = nil) {
-        guard let iconRect else {
-            gridLaunchAppNow(app, multitask: multitask, smallWindow: smallWindow, from: iconRect)
-            return
-        }
-        launchZoomIcon = app.appInfo.iconIsDarkIcon(darkModeIcon)
-        launchZoomFrame = iconRect
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-            gridLaunchAppNow(app, multitask: multitask, smallWindow: smallWindow, from: iconRect)
-            // The icon has faded by now; clearing the
-            // overlay is invisible, and if the launch
-            // stops at a prompt the desktop is simply
-            // there again.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                launchZoomFrame = nil
-                launchZoomIcon = nil
-            }
-        }
+        gridLaunchAppNow(app, multitask: multitask, smallWindow: smallWindow, from: iconRect)
     }
 
     func gridLaunchAppNow(_ app: LCAppModel, multitask: Bool? = nil, smallWindow: Bool = false, from iconRect: CGRect? = nil) {
@@ -2334,4 +2436,63 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
+}
+
+/// The desktop as a drop target for an icon dragged
+/// out of its long-press menu (old zc's
+/// HomeIconDropDelegate): once the menu is open it
+/// has the touch, and only the drag session can
+/// carry the finger on from there, so the first
+/// move enters edit mode and picks the icon up
+/// through the shared drag, and letting go drops
+/// it where it hovers. Only a drag this desktop
+/// offered is taken — the coordinator knows which
+/// icon's menu is open, and a foreign drag
+/// validates against nothing.
+struct LCHomeMenuDropDelegate: DropDelegate {
+    let coordinator: LCHomeDragCoordinator
+    let isInDock: (String) -> Bool
+    let onBegin: () -> Void
+
+    func validateDrop(info: DropInfo) -> Bool {
+        coordinator.menuDragItemID != nil
+    }
+
+    func dropEntered(info: DropInfo) {
+        follow(info.location)
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        follow(info.location)
+        return DropProposal(operation: .move)
+    }
+
+    func dropExited(info: DropInfo) {
+        finish(info.location)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        finish(info.location)
+        return true
+    }
+
+    private func follow(_ location: CGPoint) {
+        guard let itemID = coordinator.menuDragItemID else { return }
+        if coordinator.draggingItemID != itemID {
+            onBegin()
+            coordinator.begin(itemID: itemID,
+                              source: isInDock(itemID) ? .dock : .desktop,
+                              location: location)
+        } else {
+            coordinator.update(location: location)
+        }
+    }
+
+    private func finish(_ location: CGPoint) {
+        if coordinator.draggingItemID != nil,
+           coordinator.draggingItemID == coordinator.menuDragItemID {
+            coordinator.end(location: location)
+        }
+        coordinator.clearMenuDrag()
+    }
 }

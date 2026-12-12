@@ -19,6 +19,10 @@ API_AVAILABLE(ios(16.0))
 - (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC;
 - (void)closeWindow;
 - (void)maximizeWindow;
+/// The window is coming back to the stage from the dock: if it
+/// left a split screen by minimizing and its partner took the
+/// whole screen meanwhile, the partner goes back to its half.
+- (void)prepareToReturnToStage;
 - (void)minimizeWindow;
 - (void)minimizeWindowPiP;
 - (void)unminimizeWindowPiP;
