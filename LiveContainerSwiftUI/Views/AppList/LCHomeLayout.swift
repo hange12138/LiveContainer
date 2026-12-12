@@ -174,10 +174,20 @@ private struct LCHomeLayoutData: Codable {
     }
 }
 
-/// Where a dragged icon was picked up from.
-enum LCHomeDragSource {
+/// Where a dragged icon was picked up from. A folder
+/// drag carries the open folder's id: the icon still
+/// lives in that folder until the folder lets it out
+/// onto the desktop (old zc's HomeDrag origin slot).
+enum LCHomeDragSource: Equatable {
     case desktop
     case dock
+    case folder(String)
+
+    /// The folder the icon was picked up in, if any.
+    var folderID: String? {
+        if case .folder(let id) = self { return id }
+        return nil
+    }
 }
 
 /// The one icon being dragged in edit mode, shared by
@@ -220,15 +230,22 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// against it, so a foreign drag is never taken
     /// for an icon.
     private(set) var menuDragItemID: String?
+    /// The open folder the offered icon stands in, when
+    /// its menu was opened inside one, so a drag out of
+    /// that menu starts as a folder drag and the folder
+    /// can let it out as it crosses the panel's edge.
+    private(set) var menuDragFolderID: String?
 
     var isDragging: Bool { draggingItemID != nil }
 
-    func offerMenuDrag(itemID: String) {
+    func offerMenuDrag(itemID: String, folderID: String? = nil) {
         menuDragItemID = itemID
+        menuDragFolderID = folderID
     }
 
     func clearMenuDrag() {
         menuDragItemID = nil
+        menuDragFolderID = nil
     }
 
     func begin(itemID: String, source: LCHomeDragSource, location: CGPoint) {
@@ -439,6 +456,12 @@ final class LCHomeLayoutStore: ObservableObject {
                   let target = items.firstIndex(where: { $0.id == targetID }),
                   from != target else { return }
             let targetItem = items[target]
+            // Settings and empty slots hold no folder
+            // (this layout's folders hold apps only, so
+            // Settings cannot join one as in old zc):
+            // refuse before removing anything, or the
+            // dragged app would simply vanish.
+            guard targetItem.appID != nil || targetItem.folder != nil else { return }
             items.remove(at: from)
             // The target's place after the removal.
             let targetPlace = items.firstIndex(where: { $0.id == targetID }) ?? items.count

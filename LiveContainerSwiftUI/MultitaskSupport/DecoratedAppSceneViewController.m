@@ -40,8 +40,9 @@ static const CGFloat LCSnapBottomZone = 110;
 static const CGFloat LCSnapSideZone = 40;
 // How long the controls stay expanded when a window first opens,
 // before shrinking back to the small capsule on their own. That is
-// the only timed collapse: controls opened by hand, and revealed
-// full-screen controls, stay until something else is touched.
+// the only timed collapse: controls opened by hand stay until
+// something else is touched. Full screen is no different: the
+// small capsule stays showing below the clock, never hidden.
 static const NSTimeInterval LCControlsFirstOpenDuration = 2.5;
 // A touch inside the guest app goes straight to it, past this
 // window, so the guest says so with a Darwin notification named
@@ -54,10 +55,6 @@ static const char *LCWindowTouchedNotificationPrefix = "com.kdt.livecontainer.wi
 // the two snapped windows and the divider between them. A new pair
 // starts even; the divider moves it; swapping flips it.
 static CGFloat LCSplitRatio = 0.5;
-// The clock area of the status bar, from the leading safe area:
-// a touch there reveals a full-screen window's controls. Kept to
-// the time itself so it does not cover the app's own top-left UI.
-static const CGFloat LCControlsHotZoneWidth = 120;
 
 /// The traffic-light capsule's container. The dots are small and
 /// close together, so it takes touches a little past its edges, and
@@ -112,16 +109,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 @property(nonatomic) NSArray<UIButton *> *trafficButtons;
 @property(nonatomic) NSArray<UIView *> *trafficDots;
 @property(nonatomic) BOOL lightsExpanded;
-/// Full screen, the controls are hidden until asked for (a touch
-/// on the clock area); this is whether they are showing.
-@property(nonatomic) BOOL lightsRevealed;
 /// Counts timed collapses/hides, so only the latest one's timer
 /// acts; any interaction with the controls cancels the pending one
 /// by bumping the count.
 @property(nonatomic) NSUInteger lightsTimerGeneration;
-/// When the controls last showed or hid, so the several paths a
-/// single touch can take (host hit test, status bar tap action)
-/// do not toggle them twice for one touch.
+/// When the controls last expanded or shrank, so the several
+/// paths a single touch can take (host hit test, guest touch
+/// notification) do not undo the transition it just caused.
 @property(nonatomic) NSTimeInterval lastLightsTransitionTime;
 
 // Split-screen snap: 0 = floating small window, 1 = first half
@@ -132,6 +126,10 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 @property(nonatomic, readwrite) NSInteger snapSlot;
 @property(nonatomic) CGRect frameBeforeSnap;
 @property(nonatomic) UIView *snapPreviewView;
+/// The half the snap preview is showing for, 0 when it is not
+/// showing, so a drag along an edge does not restart its
+/// appearance animation on every move.
+@property(nonatomic) NSInteger snapPreviewSlot;
 @property(nonatomic) UIViewController *splitPickerVC;
 @property(nonatomic) NSInteger splitPickerSlot;
 @property(nonatomic) bool isAppTerminationRequested;
@@ -170,8 +168,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 - (void)setLightsExpanded:(BOOL)expanded animated:(BOOL)animated;
 - (void)updateLightsVisibility;
 - (void)dismissLights;
-- (void)revealLights;
-- (void)hideRevealedLights;
 - (void)scheduleLightsAutoDismissAfter:(NSTimeInterval)duration;
 - (void)cancelLightsAutoDismiss;
 - (CGRect)snapFrameForSlot:(NSInteger)slot;
@@ -300,29 +296,18 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     // A window first opens with the controls expanded, so they are
     // found, then they shrink to the small capsule on their own
     // after a few seconds — unless the user touches them or
-    // anything else first. Full screen they start hidden instead,
-    // as they stay there until the clock area is touched.
-    if (_isMaximized) {
-        // A window that opens maximized gets exactly the state
-        // maximizing by hand leaves: controls hidden but ready,
-        // revealed by a touch on the clock area, hidden again by
-        // a touch anywhere else, long-press menu and all. Going
-        // through updateLightsVisibility (rather than hiding the
-        // capsule by hand) also pins the drag strip and the
-        // guest's top inset to the full-screen state.
-        self.lightsRevealed = NO;
-        self.lightsExpanded = NO;
-        lightsView.expanded = NO;
-        [self updateLightsVisibility];
-    } else {
-        self.lightsExpanded = YES;
-        lightsView.expanded = YES;
-        for (UIButton *button in trafficButtons) {
-            button.userInteractionEnabled = YES;
-        }
-        [self layoutTrafficLightsAnimated:NO];
-        [self scheduleLightsAutoDismissAfter:LCControlsFirstOpenDuration];
+    // anything else first. A window that opens maximized is no
+    // different: expanded below the clock at first, then the small
+    // capsule stays there, exactly as maximizing by hand leaves
+    // it. Going through updateLightsVisibility also pins the drag
+    // strip and the guest's top inset to the window's state.
+    self.lightsExpanded = YES;
+    lightsView.expanded = YES;
+    for (UIButton *button in trafficButtons) {
+        button.userInteractionEnabled = YES;
     }
+    [self updateLightsVisibility];
+    [self scheduleLightsAutoDismissAfter:LCControlsFirstOpenDuration];
 
     // The window grows in gently rather than appearing over a
     // black flash: its background is the system background (set
@@ -467,8 +452,8 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
-    // Nothing to re-arm: revealed full-screen controls stay until
-    // something else is touched, menu or no menu.
+    // Nothing to re-arm: expanded controls stay until something
+    // else is touched, menu or no menu.
     self.lightsMenuUp = NO;
 }
 
@@ -596,11 +581,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     }
 }
 
-/// Whether the capsule shows at all: always over a small or split
-/// window, full screen only while revealed. The drag strip and the
-/// guest's top inset follow the same state: both are there whenever
-/// the window is not full screen, so the app keeps the strip clear
-/// and the capsule floats in the clear space.
+/// The capsule always shows — over a small or split window, and
+/// full screen as the small capsule below the clock. The drag
+/// strip and the guest's top inset follow the window's state:
+/// both are there whenever the window is not full screen, so the
+/// app keeps the strip clear and the capsule floats in the clear
+/// space; full screen there is no strip and the capsule alone
+/// floats over the app's top-left, below the time.
 - (void)updateLightsVisibility {
     if (self.topStripView) {
         self.topStripView.hidden = self.isMaximized;
@@ -626,9 +613,8 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         [self.view bringSubviewToFront:self.tapOutsideScrim];
     }
     if (!self.lightsView) return;
-    BOOL shows = !self.isMaximized || self.lightsRevealed;
-    self.lightsView.hidden = !shows;
-    self.lightsView.alpha = shows ? 1 : 0;
+    self.lightsView.hidden = NO;
+    self.lightsView.alpha = 1;
     [self.view bringSubviewToFront:self.lightsView];
     [self.view bringSubviewToFront:self.resizeHandle];
     [self layoutTrafficLightsAnimated:NO];
@@ -652,53 +638,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 
 /// Something else was touched: expanded controls shrink back to
-/// the small capsule, and revealed full-screen controls hide.
+/// the small capsule, full screen included — the small capsule
+/// itself never hides.
 - (void)dismissLights {
     [self cancelLightsAutoDismiss];
-    if (self.isMaximized) {
-        if (self.lightsRevealed) {
-            [self hideRevealedLights];
-        }
-    } else if (self.lightsExpanded) {
+    if (self.lightsExpanded) {
         [self setLightsExpanded:NO animated:YES];
     }
-}
-
-/// Shows the controls over a full-screen window, expanded so one
-/// tap acts — asking for them was the tap that opens them. They
-/// stay showing, with no timed hide, until something else is
-/// touched: the app, the desktop, another window, or the status
-/// bar again.
-- (void)revealLights {
-    if (!self.isMaximized) return;
-    [self cancelLightsAutoDismiss];
-    self.lightsRevealed = YES;
-    self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
-    [self.view bringSubviewToFront:self.lightsView];
-    self.lightsView.hidden = NO;
-    self.lightsView.alpha = 0;
-    [self setLightsExpanded:YES animated:NO];
-    // Placed for the full-screen state even when the capsule was
-    // already expanded (a re-reveal inside the hide animation),
-    // so it always lands just below the clock.
-    [self layoutTrafficLightsAnimated:NO];
-    [UIView animateWithDuration:0.2 animations:^{
-        self.lightsView.alpha = 1;
-    }];
-}
-
-- (void)hideRevealedLights {
-    self.lightsRevealed = NO;
-    self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
-    NSUInteger generation = ++self.lightsTimerGeneration;
-    [UIView animateWithDuration:0.3 animations:^{
-        self.lightsView.alpha = 0;
-    } completion:^(BOOL finished) {
-        if (generation == self.lightsTimerGeneration && !self.lightsRevealed) {
-            self.lightsView.hidden = YES;
-            [self setLightsExpanded:NO animated:NO];
-        }
-    }];
 }
 
 - (void)scheduleLightsAutoDismissAfter:(NSTimeInterval)duration {
@@ -708,11 +654,10 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || generation != strongSelf.lightsTimerGeneration) return;
         if (strongSelf.view.hidden) return;
-        // Only a small or split window's first-open expansion is
-        // timed. Revealed full-screen controls never hide on a
-        // timer, and neither do controls opened by hand (opening
-        // them cancels the pending timer).
-        if (!strongSelf.isMaximized && strongSelf.lightsExpanded) {
+        // Only the first-open expansion is timed, full screen
+        // included. Controls opened by hand never shrink on a
+        // timer (opening them cancels the pending one).
+        if (strongSelf.lightsExpanded) {
             [strongSelf setLightsExpanded:NO animated:YES];
         }
     });
@@ -726,9 +671,9 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 /// above). A touch inside the app is the one touch the host can
 /// never see itself: it goes straight to the guest's scene, past
 /// the host view, its hit test and any window-level gesture. The
-/// guest posting this is what lets expanded controls collapse —
-/// and revealed full-screen controls hide — when the app itself is
-/// touched, with the touch reaching the app untouched.
+/// guest posting this is what lets expanded controls collapse
+/// when the app itself is touched, with the touch reaching the
+/// app untouched.
 - (void)listenForGuestTouches {
     if (!self.dataUUID.length) return;
     NSString *name = [NSString stringWithFormat:@"%s%@", LCWindowTouchedNotificationPrefix, self.dataUUID];
@@ -744,16 +689,15 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 
 /// The guest app was touched: its window comes to the front and
-/// every window's controls close — this one's expanded capsule
-/// shrinks, revealed full-screen controls hide, and so do any other
-/// window's, since something else was touched for them. The touch
+/// every window's expanded controls shrink back to the small
+/// capsule, since something else was touched for them. The touch
 /// itself already reached the app; nothing here consumes or moves
 /// it.
 - (void)guestAppWasTouched {
     if (self.view.hidden || self.view.alpha < 0.1) return;
-    // The touch that revealed full-screen controls from the clock
-    // area may also reach the guest under it; it must not hide
-    // them again in the same instant.
+    // The touch that just expanded the capsule may also reach
+    // the guest under it; it must not shrink it again in the
+    // same instant.
     if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) return;
     for (UIView *subview in self.view.superview.subviews) {
         DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
@@ -769,10 +713,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 /// A touch anywhere else, reported by the host view's hit test and
 /// by its window-level touch observer (which sees the desktop, the
-/// dock and other windows, and consumes nothing). Touches inside
-/// the guest app arrive through guestAppWasTouched instead.
+/// dock and other windows, and consumes nothing). Expanded
+/// controls shrink back to the small capsule, full screen
+/// included; the small capsule itself stays. Touches inside the
+/// guest app arrive through guestAppWasTouched instead.
 - (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost {
     if (self.view.hidden || self.view.alpha < 0.1 || !self.lightsView || self.lightsMenuUp) return;
+    if (!self.lightsExpanded) return;
     // One touch can be hit-tested more than once; the transition
     // it just caused must not be undone by its own second look.
     if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) return;
@@ -782,55 +729,19 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     if (!self.lightsView.hidden && CGRectContainsPoint(CGRectInset(capsuleRect, -12, -12), point)) {
         return;
     }
-    if (self.isMaximized) {
-        if (self.lightsRevealed) {
-            [self hideRevealedLights];
-        } else if (isFrontmost) {
-            // The clock area: the leading end of the status bar.
-            // Only the frontmost window answers, and only there,
-            // so the rest of the app keeps its touches.
-            CGPoint local = [self.view convertPoint:point fromView:hostView];
-            CGFloat statusBarHeight = CGRectGetHeight(self.view.window.windowScene.statusBarManager.statusBarFrame);
-            if (local.x < self.view.safeAreaInsets.left + LCControlsHotZoneWidth
-                && local.y < MAX(statusBarHeight, 44)) {
-                [self revealLights];
-            }
-        }
-    } else if (self.lightsExpanded) {
-        [self setLightsExpanded:NO animated:YES];
-        [self cancelLightsAutoDismiss];
-    }
+    [self setLightsExpanded:NO animated:YES];
+    [self cancelLightsAutoDismiss];
 }
 
-/// A status bar tap: on the clock area it shows a full-screen
-/// window's controls, and while they show, a tap anywhere on the
-/// bar hides them again. Either way the tap is consumed, so the
-/// guest does not also scroll to the top. Other taps pass
-/// through to the guest as before.
+/// A status bar tap is a touch elsewhere: while the controls are
+/// expanded it shrinks them back to the small capsule and is
+/// consumed, so the guest does not also scroll to the top. With
+/// the small capsule showing — full screen included, below the
+/// clock — the tap is not the controls' at all and passes to the
+/// guest as in a plain full-screen app.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
-    if (!self.isMaximized || self.view.hidden) return NO;
-    // The host hit test may already have handled this very touch.
-    BOOL justTransitioned = NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.5;
-    if (self.lightsRevealed) {
-        if (!justTransitioned) {
-            [self hideRevealedLights];
-        }
-        return YES;
-    }
-    if (justTransitioned) {
-        // Just hid for this touch; do not pass it to the guest.
-        return YES;
-    }
-    // UIStatusBarTapAction says where along the bar the tap was.
-    // Without a position, any tap shows the controls.
-    SEL xPosition = NSSelectorFromString(@"xPosition");
-    if ([action respondsToSelector:xPosition]) {
-        CGFloat x = [[action valueForKey:@"xPosition"] doubleValue];
-        if (x >= self.view.safeAreaInsets.left + LCControlsHotZoneWidth) {
-            return NO;
-        }
-    }
-    [self revealLights];
+    if (!self.lightsExpanded || self.view.hidden || self.lightsMenuUp) return NO;
+    [self dismissLights];
     return YES;
 }
 
@@ -850,10 +761,9 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         self.originalFrame = frame;
         // Fill the screen now, not whenever the scene settings
         // next sync: a window that opens maximized must be in
-        // its final frame from the start, so the clock-area
-        // touch that reveals its controls and the capsule's
-        // place below the clock are right immediately, exactly
-        // as after maximizing a small window by hand.
+        // its final frame from the start, so the capsule's place
+        // below the clock is right immediately, exactly as after
+        // maximizing a small window by hand.
         CGRect hostBounds = self.view.superview.bounds;
         self.view.frame = CGRectIsEmpty(hostBounds) ? self.view.window.frame : hostBounds;
     } else if (self.snapSlot != 0) {
@@ -1261,27 +1171,69 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     return 0;
 }
 
+/// The glass outline of where a dragged window would go, as
+/// zContainer draws it: an ultra-thin material blur with a light
+/// white wash over it, so the half reads as frosted glass rather
+/// than a clear tint the desktop shows sharply through, and a
+/// white border. It grows into place out of a little smaller,
+/// under the dragged window and over the others.
 - (void)showSnapPreviewForSlot:(NSInteger)slot {
     UIView *hostView = self.view.superview;
     if (!hostView) return;
     if (!self.snapPreviewView) {
         UIView *preview = [[UIView alloc] initWithFrame:CGRectZero];
-        preview.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.18];
+        preview.userInteractionEnabled = NO;
+        preview.alpha = 0;
+        preview.clipsToBounds = YES;
         preview.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
         preview.layer.borderWidth = 1;
         preview.layer.cornerRadius = LCWindowCornerRadius;
         preview.layer.cornerCurve = kCACornerCurveContinuous;
-        preview.userInteractionEnabled = NO;
+        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+        glass.frame = preview.bounds;
+        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [preview addSubview:glass];
+        // A light wash, so it reads as a place for the window
+        // rather than glass alone.
+        UIView *wash = [[UIView alloc] initWithFrame:preview.bounds];
+        wash.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+        wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [preview addSubview:wash];
         self.snapPreviewView = preview;
     }
-    self.snapPreviewView.frame = [self snapFrameForSlot:slot];
-    [hostView insertSubview:self.snapPreviewView belowSubview:self.view];
-    self.snapPreviewView.hidden = NO;
+    UIView *preview = self.snapPreviewView;
+    NSArray<UIView *> *subviews = hostView.subviews;
+    if (preview.superview != hostView || [subviews indexOfObject:preview] > [subviews indexOfObject:self.view]) {
+        [preview removeFromSuperview];
+        [hostView insertSubview:preview belowSubview:self.view];
+    }
+    preview.hidden = NO;
+    if (slot == self.snapPreviewSlot) return;
+    BOOL isAppearing = self.snapPreviewSlot == 0;
+    self.snapPreviewSlot = slot;
+    CGRect target = [self snapFrameForSlot:slot];
+    if (isAppearing) {
+        // It grows into place, out of a little smaller.
+        preview.frame = CGRectInset(target, target.size.width * 0.04, target.size.height * 0.04);
+        preview.alpha = 0;
+    }
+    [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        preview.alpha = 1;
+        preview.frame = target;
+    } completion:nil];
 }
 
 - (void)hideSnapPreview {
-    self.snapPreviewView.hidden = YES;
-    [self.snapPreviewView removeFromSuperview];
+    if (self.snapPreviewSlot == 0 && !self.snapPreviewView.superview) return;
+    self.snapPreviewSlot = 0;
+    UIView *preview = self.snapPreviewView;
+    [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+        preview.alpha = 0;
+    } completion:^(BOOL finished) {
+        if (self.snapPreviewSlot == 0 && preview.alpha == 0) {
+            [preview removeFromSuperview];
+        }
+    }];
 }
 
 // Snaps into a half, remembering the floating small-window frame
@@ -1339,7 +1291,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     BOOL wasMaximized = self.isMaximized;
     self.snapSlot = slot;
     self.isMaximized = NO;
-    self.lightsRevealed = NO;
     self.view.hidden = NO;
     self.view.alpha = 1;
     if (wasMaximized) {
@@ -1469,7 +1420,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     BOOL wasMaximized = self.isMaximized;
     self.snapSlot = 0;
     self.isMaximized = NO;
-    self.lightsRevealed = NO;
     if (wasMaximized) {
         [self updateVerticalConstraints];
     }
@@ -1624,7 +1574,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         // before calling this, so that path is unaffected.)
         self.splitLinkagePartnerUUID = nil;
         self.isMaximized = NO;
-        self.lightsRevealed = NO;
         [self setLightsExpanded:NO animated:NO];
         CGRect newFrame;
         if (self.snapSlot != 0) {
@@ -1660,7 +1609,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         }
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
-            self.lightsRevealed = NO;
             [self setLightsExpanded:NO animated:NO];
             [self updateVerticalConstraints];
             [self refreshSplitDivider];

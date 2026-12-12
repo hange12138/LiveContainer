@@ -45,6 +45,16 @@ enum LCHomeDesign {
     static let fallbackGlassFill = Color(white: 0.067)
     /// Edit-mode minus badge (HomeDesign.minusBadgeSize).
     static let minusBadgeSize = 22.0
+    /// Edit mode's top capsules (HomeDesign
+    /// editCapsule* values): 66x28 glass capsules
+    /// where the status bar was, as in the
+    /// screenshots — the glyph inside may be a plus
+    /// or a checkmark, the capsule stays.
+    static let editCapsuleWidth = 66.0
+    static let editCapsuleHeight = 28.0
+    /// The tile a new app's place shows while it
+    /// installs (HomeDesign.iconPlaceholder).
+    static let iconPlaceholder = Color(white: 0.3)
     /// Page dots in the search pill (HomeDesign
     /// pageDot* / pageDotsPadding): 6.33pt dots 14pt
     /// center to center, 21pt in from the pill's ends.
@@ -65,6 +75,37 @@ enum LCHomeDesign {
     static let folderGlassRim = Color.white.opacity(0.16)
     static let folderGlassRimWidth = 0.75
     static let folderNameFieldCornerRadius = 22.0
+    /// Making a folder by dragging (HomeDesign merge*
+    /// values): a dragged icon within 0.4 of an icon's
+    /// size of its center, across and down, is over
+    /// that icon rather than beside it; held there
+    /// 350ms the folder forms behind it — glass grown
+    /// to 1.25, the icon shrunk to 0.82 inside it, a
+    /// folder target grown to 1.12 instead. Neighbors
+    /// only make room after a place is hovered 110ms
+    /// (reflowDelay), so they do not dodge while the
+    /// finger is still travelling onto an icon.
+    static let mergeZone = 0.4
+    static let mergeDelay = 0.35
+    static let mergeTileScale = 1.25
+    static let mergeIconScale = 0.82
+    static let mergeFolderScale = 1.12
+    static let reflowDelay = 0.11
+    /// Dragging out of an open folder (HomeDesign
+    /// folderDragMargin / folderLeaveDelay): the icon
+    /// may stray 24pt past the panel and still be over
+    /// the folder; held further out 500ms, the folder
+    /// shrinks back into its tile and lets it out.
+    static let folderDragMargin = 24.0
+    static let folderLeaveDelay = 0.5
+    /// A folder zooming out of its tile or back into
+    /// it (HomeDesign.folderZoom, spring duration
+    /// 0.42 bounce 0.1, in response/damping terms for
+    /// the iOS 15 deployment target), and an icon
+    /// making ready to go into another
+    /// (mergeHighlight, duration 0.3 bounce 0.2).
+    static let folderZoom = Animation.spring(response: 0.42, dampingFraction: 0.9)
+    static let mergeHighlight = Animation.spring(response: 0.3, dampingFraction: 0.8)
     /// Jiggle (HomeDesign jiggle* values).
     static let jiggleTilt = 0.03
     static let jiggleShift = 0.4
@@ -567,6 +608,210 @@ struct LCHomeJiggle: ViewModifier {
 extension View {
     func lcHomeJiggle(isActive: Bool, seed: Int) -> some View {
         modifier(LCHomeJiggle(isActive: isActive, seed: seed))
+    }
+}
+
+// MARK: - Minus badge (old zc HomeMinusBadge)
+
+/// The minus badge on an icon's top-left corner in
+/// edit mode, desktop and Dock alike, which asks
+/// whether to uninstall the app. The badge drawn is
+/// 22pt; its touch area is the full 44pt around it
+/// (old zc HomeMinusBadge), so a tap aimed at the
+/// corner lands even while the icon jiggles. Callers
+/// offset it so the drawn circle's center sits 3pt
+/// in from the icon's corner (HomeDesign
+/// minusBadgeInset): with the 44pt frame that is an
+/// offset of -19 from the icon's top-left, plus
+/// whatever the cell adds before the icon.
+struct LCHomeMinusBadge: View {
+    /// The app's name, for VoiceOver.
+    let title: String
+    /// Asks whether to uninstall the app.
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "minus")
+                .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
+                .foregroundStyle(.black)
+                .frame(width: LCHomeDesign.minusBadgeSize,
+                       height: LCHomeDesign.minusBadgeSize)
+                // Circle(), not .circle: the Shape
+                // static members are iOS 16+ and the
+                // deployment target is 15.
+                .background(Color(white: 0.85), in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                .frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .transition(.scale.combined(with: .opacity))
+        .accessibilityLabel(Text("卸载 \(title)"))
+    }
+}
+
+// MARK: - Install progress pie (old zc HomeProgressPie)
+
+/// The progress iOS draws over an app that is
+/// downloading or installing: the icon dims, and a
+/// clear ring in its middle fills with a clear
+/// wedge as the work goes on, letting the icon (or
+/// the placeholder tile) show through the cut-out.
+struct LCHomeProgressPie: View {
+    /// How far the work has come, from 0 to 1.
+    let progress: Double
+    /// The icon's corner radius, so the dimming
+    /// follows its shape.
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        Canvas { context, size in
+            let bounds = CGRect(origin: .zero, size: size)
+            context.fill(Path(roundedRect: bounds, cornerRadius: cornerRadius),
+                         with: .color(.black.opacity(0.55)))
+
+            // The ring and the wedge are cut out of
+            // the dimming.
+            context.blendMode = .clear
+            let center = CGPoint(x: bounds.midX, y: bounds.midY)
+            let ringRadius = size.width * 0.27
+            let ringWidth = max(size.width * 0.035, 1.5)
+            var ring = Path()
+            ring.addArc(center: center, radius: ringRadius,
+                        startAngle: .zero, endAngle: .degrees(360),
+                        clockwise: false)
+            context.stroke(ring, with: .color(.black), lineWidth: ringWidth)
+
+            let wedgeRadius = ringRadius - ringWidth / 2 - size.width * 0.03
+            let fraction = min(max(progress, 0), 1)
+            if fraction > 0 {
+                var wedge = Path()
+                wedge.move(to: center)
+                wedge.addArc(center: center, radius: wedgeRadius,
+                             startAngle: .degrees(-90),
+                             endAngle: .degrees(-90 + 360 * fraction),
+                             clockwise: false)
+                wedge.closeSubpath()
+                context.fill(wedge, with: .color(.black))
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
+// MARK: - Status bar visibility
+
+/// Makes edit mode's (and an open folder's) hidden
+/// status bar actually hide, every time. SwiftUI's
+/// .statusBarHidden alone was unreliable here: it
+/// sat inside the NavigationView, whose navigation
+/// controller is what UIKit asks for the status bar
+/// appearance, and the multitask window host can
+/// also pin the status bar visible through
+/// LCStatusBarManager's overriding setter when a
+/// guest window leaves the front — after that the
+/// SwiftUI preference never showed again, and edit
+/// mode's capsules sat under a live status bar and
+/// took no taps. So the caller also puts
+/// .statusBarHidden on the outermost view, and this
+/// probe re-asks UIKit for the appearance and, while
+/// hidden, applies the same overriding setter the
+/// window host uses; leaving edit mode clears only
+/// an override this probe itself set, so a guest
+/// window's own status-bar fix is never stomped.
+struct LCHomeStatusBarVisibility: UIViewRepresentable {
+    let isHidden: Bool
+
+    func makeUIView(context: Context) -> ProbeView {
+        let view = ProbeView()
+        view.isUserInteractionEnabled = false
+        view.statusBarHiddenWanted = isHidden
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView, context: Context) {
+        view.statusBarHiddenWanted = isHidden
+    }
+
+    static func dismantleUIView(_ view: ProbeView, coordinator: ()) {
+        view.clearOverride()
+    }
+
+    final class ProbeView: UIView {
+        var statusBarHiddenWanted = false {
+            didSet {
+                if statusBarHiddenWanted != oldValue {
+                    apply()
+                }
+            }
+        }
+        /// Whether this probe set the overriding
+        /// hidden state, and so owns clearing it.
+        private var appliedOverride = false
+        /// Bumped on every apply so a delayed
+        /// re-apply from an earlier state cannot
+        /// resurrect it.
+        private var generation = 0
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                apply()
+            }
+        }
+
+        func clearOverride() {
+            generation += 1
+            if appliedOverride {
+                appliedOverride = false
+                if #available(iOS 16.0, *) {
+                    _ = LCStatusBarManager.lc_setOverridingStatusBarHidden(false)
+                }
+            }
+        }
+
+        private func apply() {
+            generation += 1
+            let appliedGeneration = generation
+            applyNow()
+            // Once more after the entry animation and
+            // any menu dismissal settle: both can
+            // re-ask UIKit for the appearance in
+            // between and land back on visible.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
+                guard let self, self.generation == appliedGeneration else { return }
+                self.applyNow()
+            }
+        }
+
+        private func applyNow() {
+            // The overriding setter exists on iOS 16+;
+            // before that the outermost SwiftUI
+            // preference below is the whole mechanism.
+            if #available(iOS 16.0, *) {
+                if statusBarHiddenWanted {
+                    if LCStatusBarManager.lc_setOverridingStatusBarHidden(true) {
+                        appliedOverride = true
+                    }
+                } else if appliedOverride {
+                    appliedOverride = false
+                    _ = LCStatusBarManager.lc_setOverridingStatusBarHidden(false)
+                }
+            }
+            // The SwiftUI preference lives on the
+            // outermost view; make UIKit re-read it
+            // through the whole controller chain
+            // (hosting -> navigation -> content),
+            // which is the chain that decides.
+            var controller = window?.rootViewController
+            while let current = controller {
+                current.setNeedsStatusBarAppearanceUpdate()
+                controller = current.children.first
+            }
+            window?.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        }
     }
 }
 

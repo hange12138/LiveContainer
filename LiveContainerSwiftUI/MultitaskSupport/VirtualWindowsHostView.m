@@ -174,6 +174,12 @@ static const CGFloat LCSplitDetentReach = 0.05;
 
 @interface VirtualWindowsHostView () <UIGestureRecognizerDelegate, LCSplitDividerViewDelegate>
 @property(nonatomic) LCSplitDividerView *splitDivider;
+/// The black behind a split screen's two windows, as zContainer
+/// puts there: the gap between the halves and any area they do
+/// not cover show this, never the desktop behind them. Only
+/// while both halves hold a window — while one half waits with
+/// the app picker, the picker shows over the desktop as before.
+@property(nonatomic) UIView *splitBackdrop;
 /// The split ratio as the divider drag began, so the drag follows
 /// the finger's whole travel rather than accumulating steps.
 @property(nonatomic) CGFloat splitRatioAtDragStart;
@@ -220,9 +226,9 @@ static const CGFloat LCSplitDetentReach = 0.05;
 
 #pragma mark - Global touch observation
 
-/// Expanded window controls collapse — and revealed full-screen
-/// controls hide — when anything else is touched: the desktop, the
-/// dock, another window, this window's own strip. Those touches
+/// Expanded window controls shrink back to the small capsule
+/// when anything else is touched: the desktop, the dock, another
+/// window, this window's own strip. Those touches
 /// land all over the host's window, mostly outside this view
 /// (which lets them fall through to the desktop), so the observer
 /// sits on the window itself: a zero-duration long press that
@@ -263,10 +269,9 @@ static const CGFloat LCSplitDetentReach = 0.05;
     [self reportTouchAtPoint:point];
 }
 
-/// Tells every window where a touch landed: expanded controls
-/// collapse, revealed full-screen controls hide, and a touch on
-/// the clock area reveals the frontmost full-screen one's. The
-/// touch itself is never consumed or moved by this.
+/// Tells every window where a touch landed, so expanded controls
+/// shrink back to the small capsule. The touch itself is never
+/// consumed or moved by this.
 - (void)reportTouchAtPoint:(CGPoint)point {
     DecoratedAppSceneViewController *frontmost = [self frontmostWindowVC];
     for (UIView *subview in self.subviews) {
@@ -295,19 +300,18 @@ static const CGFloat LCSplitDetentReach = 0.05;
     // shouldForwardTapAction goes NO whenever a touch hit-tests
     // to this host view itself — which a touch on a full-screen
     // guest does, since scene touches go straight to the guest
-    // past the host. Gating on it therefore swallowed the clock
+    // past the host. Gating on it would swallow the status bar
     // tap of a window that opened maximized (its first touches
     // are all on the guest), while a window maximized by hand
     // had just been touched on its capsule and still forwarded.
     // A maximized frontmost window always answers the status
     // bar; the gate only keeps a desktop tap from scrolling a
-    // small or split guest to the top.
+    // small or split guest to the top. The small capsule needs
+    // no tap of its own: it stays showing below the clock, so
+    // the tap is the guest's, as in a plain full-screen app —
+    // unless the controls are expanded, when the tap is a touch
+    // elsewhere and shrinks them instead.
     if (!self.shouldForwardTapAction && !decoratedVC.isMaximized) return NO;
-    // A tap on the clock area shows a full-screen window's
-    // controls, and a tap while they show hides them; either way
-    // it is consumed here rather than scrolling the guest. The
-    // controls then stay until something else is touched — there
-    // is no timed hide.
     if ([decoratedVC handleStatusBarTapAction:action]) {
         return YES;
     }
@@ -324,8 +328,8 @@ static const CGFloat LCSplitDetentReach = 0.05;
         self.shouldForwardTapAction = YES;
     }
     // Report the touch here too, as before: this is the path that
-    // sees the clock area and the windows themselves even if the
-    // window-level observer is ever not installed. One touch
+    // sees the windows themselves even if the window-level
+    // observer is ever not installed. One touch
     // reported twice is harmless — the windows guard against
     // undoing the transition it just caused.
     if (event && event.type == UIEventTypeTouches) {
@@ -359,18 +363,82 @@ static const CGFloat LCSplitDetentReach = 0.05;
 }
 
 /// Shows the divider only while a window shows in each half, over
-/// both of them, at the split's current share. The halves fill the
-/// whole screen either way; the divider sits in the narrow gap
-/// between them and reaches a little into each window around its
-/// pill.
+/// both of them, at the split's current share, with the black
+/// backdrop behind the pair so the gap between the halves never
+/// shows the desktop. The halves fill the whole screen either
+/// way; the divider sits in the narrow gap between them and
+/// reaches a little into each window around its pill. While one
+/// half waits with the app picker there is no pair, no divider
+/// and no backdrop: the picker shows as it did.
 - (void)refreshSplitDivider {
     [self refreshSplitDividerAnimated:NO];
+}
+
+/// The visible windows filling the two halves, lower one first in
+/// the host's order, or nil unless both halves are filled.
+- (NSArray<UIView *> *)splitPairWindowViews {
+    UIView *first = nil;
+    UIView *second = nil;
+    for (UIView *subview in self.subviews) {
+        if (subview.hidden || subview.alpha < 0.1) continue;
+        DecoratedAppSceneViewController *window = (id)subview._viewDelegate;
+        if (![window isKindOfClass:DecoratedAppSceneViewController.class] || window.isMaximized) continue;
+        if (window.snapSlot == 1) first = subview;
+        if (window.snapSlot == 2) second = subview;
+    }
+    if (!first || !second) return nil;
+    return [self.subviews indexOfObject:first] < [self.subviews indexOfObject:second]
+        ? @[first, second] : @[second, first];
+}
+
+/// Puts the black backdrop behind the pair, or takes it away
+/// when the pair is gone. Under the lower of the two windows, so
+/// it covers the desktop and anything under them without ever
+/// covering a half; it takes no touches, so the gap still falls
+/// through to the host as it did.
+- (void)refreshSplitBackdropForPair:(NSArray<UIView *> *)pair {
+    if (!pair) {
+        UIView *backdrop = self.splitBackdrop;
+        if (backdrop.superview) {
+            [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+                backdrop.alpha = 0;
+            } completion:^(BOOL finished) {
+                if (backdrop.alpha == 0) {
+                    [backdrop removeFromSuperview];
+                }
+            }];
+        }
+        return;
+    }
+    if (!self.splitBackdrop) {
+        UIView *backdrop = [[UIView alloc] initWithFrame:self.bounds];
+        backdrop.backgroundColor = UIColor.blackColor;
+        backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        backdrop.userInteractionEnabled = NO;
+        backdrop.alpha = 0;
+        self.splitBackdrop = backdrop;
+    }
+    UIView *backdrop = self.splitBackdrop;
+    backdrop.frame = self.bounds;
+    UIView *lower = pair.firstObject;
+    if (backdrop.superview != self
+        || [self.subviews indexOfObject:backdrop] > [self.subviews indexOfObject:lower]) {
+        [backdrop removeFromSuperview];
+        [self insertSubview:backdrop belowSubview:lower];
+    }
+    if (backdrop.alpha != 1) {
+        [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            backdrop.alpha = 1;
+        } completion:nil];
+    }
 }
 
 - (void)refreshSplitDividerAnimated:(BOOL)animated {
     if (self.isRefreshingDivider) return;
     self.isRefreshingDivider = YES;
-    if (![DecoratedAppSceneViewController hasSplitPairInHostView:self]) {
+    NSArray<UIView *> *pair = [self splitPairWindowViews];
+    [self refreshSplitBackdropForPair:pair];
+    if (!pair) {
         LCSplitDividerView *divider = self.splitDivider;
         if (divider.superview) {
             [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{

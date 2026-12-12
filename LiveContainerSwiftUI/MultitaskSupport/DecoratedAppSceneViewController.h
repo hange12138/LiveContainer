@@ -38,7 +38,7 @@ API_AVAILABLE(ios(16.0))
 @property(class, nonatomic, readonly) CGFloat splitRatio;
 @property(class, nonatomic, readonly) CGFloat splitGap;
 /// Whether a visible window fills each half of `hostView`, so the
-/// divider between them shows.
+/// divider and the black backdrop behind the pair show.
 + (BOOL)hasSplitPairInHostView:(UIView *)hostView;
 /// Moves the split to `ratio` (clamped so neither half gets too
 /// small), resizing both snapped windows with it. With
@@ -50,16 +50,16 @@ API_AVAILABLE(ios(16.0))
 + (void)swapSplitWindowsInHostView:(UIView *)hostView;
 /// A touch landed at `point` (host coordinates), reported by the
 /// host's hit test and by its window-level touch observer, which
-/// never consumes the touch: expanded window controls collapse,
-/// revealed full-screen controls hide, and a touch on the clock area
-/// of the frontmost full-screen window reveals its controls.
-/// Touches inside the guest app itself never reach the host — the
-/// guest reports those separately (see the implementation).
+/// never consumes the touch: expanded window controls shrink
+/// back to the small capsule, which itself always shows, full
+/// screen included, below the clock. Touches inside the guest
+/// app itself never reach the host — the guest reports those
+/// separately (see the implementation).
 - (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost;
 /// A status bar tap, as UIStatusBarManager reports it. Returns YES
-/// when it showed or hid this window's controls (a tap on the clock
-/// area, or anywhere while they show), so the tap is not also passed
-/// to the guest app as a scroll-to-top.
+/// only while the controls are expanded, shrinking them back to
+/// the small capsule; otherwise the tap is the guest app's
+/// scroll-to-top, as in a plain full-screen app.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action;
 
 // Tap-outside scrim （挡板）: a tinted view over the guest scene, below
