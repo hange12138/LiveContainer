@@ -1,0 +1,776 @@
+//
+//  LCHomeStyle.swift
+//  LiveContainerSwiftUI
+//
+//  zContainer home-screen look, ported 2026-12-12 from
+//  zContainer's old open-source Home code (HomeDesign,
+//  HomePhoneLayout, HomeGlass, HomeSearchPill,
+//  HomeSettingsArtwork, HomeJiggle, HomeMinusBadge,
+//  WallpaperStore/Picker, HomeLaunchZoomView) and
+//  adapted to this fork. Sizes are the old code's
+//  measured iOS values, not estimates: on an iPhone 17
+//  (402x874) icons are 64pt, the dock is 103.33pt tall
+//  with a 17pt side inset and 39pt corners, and the
+//  search pill is 30pt tall above the dock.
+//
+
+import PhotosUI
+import SwiftUI
+import UIKit
+
+// MARK: - Metrics (old zc HomeDesign / HomePhoneLayout)
+
+enum LCHomeDesign {
+    /// Icon corner radius as a fraction of its size
+    /// (HomeDesign.iconCornerFraction).
+    static let iconCornerFraction = 0.26
+    /// Space between an icon and its name.
+    static let labelSpacing = 5.0
+    /// Icon name size / weight / line height.
+    static let labelFontSize = 12.0
+    static let labelLineHeight = 14.3
+    /// Soft shadow under names over the wallpaper.
+    static let labelShadow = Color.black.opacity(0.45)
+    static let labelShadowRadius = 2.0
+    /// Search pill (HomeDesign pill* values).
+    static let pillHeight = 30.0
+    static let pillPadding = 11.5
+    static let pillSpacing = 3.17
+    static let pillFontSize = 12.0
+    static let pillGlyphSize = 9.6
+    static let pillTextColor = Color(white: 0.75)
+    /// Clear-glass tint in Light Mode / fallback fill.
+    static let lightModeClearGlassTint = Color.white.opacity(0.12)
+    static let fallbackGlassFill = Color(white: 0.067)
+    /// Edit-mode minus badge (HomeDesign.minusBadgeSize).
+    static let minusBadgeSize = 22.0
+    /// App-open zoom (HomeDesign.launchZoom).
+    static let launchZoom = Animation.easeIn(duration: 0.26)
+    /// Jiggle (HomeDesign jiggle* values).
+    static let jiggleTilt = 0.03
+    static let jiggleShift = 0.4
+    static let jiggleTiltDuration = 0.128
+    static let jiggleShiftXDuration = 0.134
+    static let jiggleShiftYDuration = 0.142
+
+    /// Icon size for a screen width, from
+    /// HomePhoneLayout's measured table (60 on SE,
+    /// 64 on 375-414pt phones, 68 on 420pt+), scaled
+    /// a little between sizes.
+    static func iconSize(screenWidth: CGFloat) -> CGFloat {
+        switch screenWidth {
+        case ..<380: return 60
+        case ..<418: return 64
+        default: return 68
+        }
+    }
+
+    /// Dock side inset (HomePhoneLayout.dockInset:
+    /// 17 on 402/420/440pt phones, 12-14 elsewhere).
+    static func dockInset(screenWidth: CGFloat) -> CGFloat {
+        screenWidth >= 400 ? 17 : 12
+    }
+
+    /// Dock height (HomePhoneLayout.dockHeight:
+    /// 103.33 on iPhone 17, 104.67-117.33 on the
+    /// larger phones, 93.33-106 on smaller ones).
+    static func dockHeight(screenWidth: CGFloat) -> CGFloat {
+        switch screenWidth {
+        case ..<380: return 93.33
+        case ..<400: return 103.33
+        case ..<428: return 104.67
+        default: return 106
+        }
+    }
+
+    /// Dock corner radius: concentric with the icons
+    /// / screen corners as in HomePhoneLayout
+    /// .dockCornerRadius — 39 on iPhone 17.
+    static func dockCornerRadius(screenWidth: CGFloat) -> CGFloat {
+        screenWidth >= 400 ? 39 : 34
+    }
+
+    /// Distance between dock icon centers
+    /// (HomePhoneLayout.dockPitch: 88 on iPhone 17).
+    static func dockPitch(screenWidth: CGFloat) -> CGFloat {
+        screenWidth >= 428 ? 98.33 : 88
+    }
+
+    /// Row pitch of the icon grid
+    /// (HomePhoneLayout.rowPitch: 100.33 on iPhone 17).
+    static func rowPitch(screenWidth: CGFloat) -> CGFloat {
+        screenWidth >= 428 ? 106.33 : 100.33
+    }
+}
+
+// MARK: - Glass (old zc HomeGlass, style .dock)
+
+/// Clear Liquid Glass for the dock and search pill:
+/// the wallpaper shows through, lit a little in Light
+/// Mode. Before iOS 26, a dark fill with a light rim,
+/// as old zc falls back.
+struct LCHomeGlassBackground: ViewModifier {
+    let cornerRadius: CGFloat
+    var isCapsule = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+            if isCapsule {
+                content.glassEffect(
+                    colorScheme == .dark ? .clear : .clear.tint(LCHomeDesign.lightModeClearGlassTint),
+                    in: .capsule
+                )
+            } else {
+                content.glassEffect(
+                    colorScheme == .dark ? .clear : .clear.tint(LCHomeDesign.lightModeClearGlassTint),
+                    in: RoundedRectangle(cornerRadius: cornerRadius)
+                )
+            }
+        } else {
+            content.background {
+                let shape = RoundedRectangle(cornerRadius: isCapsule ? 999 : cornerRadius)
+                shape
+                    .fill(LCHomeDesign.fallbackGlassFill.opacity(0.55))
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.35), Color.white.opacity(0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    }
+            }
+        }
+    }
+}
+
+extension View {
+    func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false) -> some View {
+        modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule))
+    }
+}
+
+// MARK: - Settings icon (old zc HomeSettingsArtwork)
+
+/// The iOS Settings icon, drawn as old zc draws it
+/// when it can't read the system one: a silver tile
+/// (near black in dark mode) with a finely toothed
+/// gear, a light ring and a three-spoke wheel.
+struct LCHomeSettingsArtwork: View {
+    let size: CGFloat
+    var isDark = false
+
+    private static let teeth = 36
+
+    var body: some View {
+        Canvas { context, canvasSize in
+            let side = canvasSize.width
+            let center = CGPoint(x: side / 2, y: side / 2)
+            let dark = isDark
+                ? Gradient(colors: [Color(white: 0.78), Color(white: 0.56)])
+                : Gradient(colors: [Color(white: 0.36), Color(white: 0.17)])
+            let light = isDark
+                ? Gradient(colors: [Color(white: 0.2), Color(white: 0.09)])
+                : Gradient(colors: [Color(white: 0.93), Color(white: 0.7)])
+            let top = CGPoint(x: side / 2, y: side * 0.08)
+            let bottom = CGPoint(x: side / 2, y: side * 0.92)
+
+            context.fill(
+                Self.gear(center: center, outerRadius: side * 0.43, innerRadius: side * 0.385),
+                with: .linearGradient(dark, startPoint: top, endPoint: bottom)
+            )
+            context.fill(Self.circle(center: center, radius: side * 0.335), with: .linearGradient(light, startPoint: top, endPoint: bottom))
+            context.fill(Self.circle(center: center, radius: side * 0.3), with: .linearGradient(dark, startPoint: top, endPoint: bottom))
+            context.fill(Self.circle(center: center, radius: side * 0.258), with: .linearGradient(light, startPoint: bottom, endPoint: top))
+            for angle in [-90.0, 30.0, 150.0] {
+                context.fill(
+                    Self.spoke(center: center, angle: angle, length: side * 0.27, width: side * 0.075),
+                    with: .linearGradient(dark, startPoint: top, endPoint: bottom)
+                )
+            }
+            context.fill(Self.circle(center: center, radius: side * 0.1), with: .linearGradient(dark, startPoint: top, endPoint: bottom))
+            context.fill(Self.circle(center: center, radius: side * 0.04), with: .color(Color(white: isDark ? 0.22 : 0.78)))
+        }
+        .background(
+            LinearGradient(
+                colors: isDark ? [Color(white: 0.17), Color(white: 0.05)] : [Color(white: 0.87), Color(white: 0.6)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
+        .accessibilityHidden(true)
+    }
+
+    private static func circle(center: CGPoint, radius: CGFloat) -> Path {
+        Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
+    }
+
+    private static func gear(center: CGPoint, outerRadius: CGFloat, innerRadius: CGFloat) -> Path {
+        let step = 2 * Double.pi / Double(teeth)
+        func point(_ angle: Double, _ radius: CGFloat) -> CGPoint {
+            CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
+        }
+        var path = Path()
+        for tooth in 0..<teeth {
+            let middle = Double(tooth) * step - Double.pi / 2
+            let corners = [
+                point(middle - step * 0.3, innerRadius),
+                point(middle - step * 0.18, outerRadius),
+                point(middle + step * 0.18, outerRadius),
+                point(middle + step * 0.3, innerRadius),
+            ]
+            if tooth == 0 {
+                path.move(to: corners[0])
+            } else {
+                path.addLine(to: corners[0])
+            }
+            for corner in corners.dropFirst() {
+                path.addLine(to: corner)
+            }
+        }
+        path.closeSubpath()
+        return path
+    }
+
+    private static func spoke(center: CGPoint, angle: Double, length: CGFloat, width: CGFloat) -> Path {
+        Path(roundedRect: CGRect(x: 0, y: -width / 2, width: length, height: width), cornerRadius: width / 2)
+            .applying(CGAffineTransform(rotationAngle: angle * .pi / 180))
+            .applying(CGAffineTransform(translationX: center.x, y: center.y))
+    }
+}
+
+// MARK: - Jiggle (old zc HomeJiggle)
+
+/// Edit-mode wobble as SpringBoard makes it: a tilt
+/// and two shifts at once, each at its own pace, each
+/// icon starting at its own point in the swing.
+struct LCHomeJiggle: ViewModifier {
+    let isActive: Bool
+    let seed: Int
+
+    func body(content: Content) -> some View {
+        TimelineView(.animation(minimumInterval: nil, paused: !isActive)) { timeline in
+            let time = timeline.date.timeIntervalSinceReferenceDate
+            let tilt = isActive ? -LCHomeDesign.jiggleTilt * swing(time + start(0), oneWay: LCHomeDesign.jiggleTiltDuration) : 0
+            let x = isActive ? LCHomeDesign.jiggleShift * swing(time + start(1), oneWay: LCHomeDesign.jiggleShiftXDuration) : 0
+            let y = isActive ? LCHomeDesign.jiggleShift * swing(time + start(2), oneWay: LCHomeDesign.jiggleShiftYDuration) : 0
+            content
+                .rotationEffect(.radians(tilt))
+                .offset(x: x, y: y)
+        }
+    }
+
+    private func swing(_ time: Double, oneWay: Double) -> Double {
+        let cycle = (time / oneWay).truncatingRemainder(dividingBy: 2)
+        // Ease in and out at each end (old zc's bezier
+        // 0.36,0 -> 0.63,1, approximated with cosine).
+        func ease(_ t: Double) -> Double { (1 - cos(t * .pi)) / 2 }
+        if cycle < 1 {
+            return 1 - 2 * ease(cycle)
+        }
+        return -1 + 2 * ease(cycle - 1)
+    }
+
+    private func start(_ motion: UInt64) -> Double {
+        var hash = UInt64(truncatingIfNeeded: seed) &* 0x9E37_79B9_7F4A_7C15 &+ (motion &+ 1) &* 0xBF58_476D_1CE4_E5B9
+        hash ^= hash >> 31
+        hash = hash &* 0x94D0_49BB_1331_11EB
+        hash ^= hash >> 29
+        return Double(hash % 100) / 100
+    }
+}
+
+extension View {
+    func lcHomeJiggle(isActive: Bool, seed: Int) -> some View {
+        modifier(LCHomeJiggle(isActive: isActive, seed: seed))
+    }
+}
+
+// MARK: - Wallpaper (old zc WallpaperStore / Picker)
+
+/// The home-screen wallpaper: a photo the user chose
+/// (kept as a JPEG in Documents, shown scaledToFill
+/// full screen), or the default drawn halo. One
+/// shared store so Settings and the home screen's
+/// edit-mode menu change the same wallpaper.
+final class LCHomeWallpaperStore: ObservableObject {
+    static let shared = LCHomeWallpaperStore()
+
+    @Published private(set) var image: UIImage?
+    @Published private(set) var isCustom = false
+
+    private var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("LCHomeWallpaper.jpg")
+    }
+
+    private init() {
+        load()
+    }
+
+    func load() {
+        let url = fileURL
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return }
+            DispatchQueue.main.async {
+                self?.image = image
+                self?.isCustom = true
+            }
+        }
+    }
+
+    /// Makes photo data the wallpaper: decoded,
+    /// downscaled to at most 1600pt on the long side
+    /// and saved as JPEG, as old zc keeps a file the
+    /// size of the largest screens.
+    func set(data: Data) {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            guard let self, let original = UIImage(data: data) else { return }
+            let maxSide: CGFloat = 1600
+            let scale = min(1, maxSide / max(original.size.width, original.size.height))
+            let size = CGSize(width: original.size.width * scale, height: original.size.height * scale)
+            let renderer = UIGraphicsImageRenderer(size: size)
+            let resized = renderer.image { _ in
+                original.draw(in: CGRect(origin: .zero, size: size))
+            }
+            if let jpeg = resized.jpegData(compressionQuality: 0.85) {
+                try? jpeg.write(to: self.fileURL, options: .atomic)
+            }
+            DispatchQueue.main.async {
+                self.image = resized
+                self.isCustom = true
+            }
+        }
+    }
+
+    func useDefault() {
+        try? FileManager.default.removeItem(at: fileURL)
+        image = nil
+        isCustom = false
+    }
+}
+
+/// Full-screen wallpaper behind the home screen: the
+/// chosen photo scaledToFill (dimmed a little in
+/// Dark Mode, HomeDesign.wallpaperDimming 0.22), or
+/// the default halo — a soft warm glow on near
+/// black, as zContainer ships — never a flat blue
+/// gradient.
+struct LCHomeWallpaperView: View {
+    @ObservedObject var store = LCHomeWallpaperStore.shared
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Color.black
+            .overlay {
+                if let image = store.image {
+                    ZStack {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                        Color.black
+                            .opacity(colorScheme == .dark ? 0.22 : 0)
+                    }
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.16, green: 0.12, blue: 0.20),
+                                Color(red: 0.05, green: 0.05, blue: 0.10),
+                                Color(red: 0.02, green: 0.02, blue: 0.04),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.85, green: 0.55, blue: 0.35).opacity(0.55),
+                                Color(red: 0.45, green: 0.30, blue: 0.55).opacity(0.25),
+                                Color.clear,
+                            ],
+                            center: UnitPoint(x: 0.5, y: 0.28),
+                            startRadius: 10,
+                            endRadius: 420
+                        )
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.25, green: 0.45, blue: 0.65).opacity(0.35),
+                                Color.clear,
+                            ],
+                            center: UnitPoint(x: 0.85, y: 0.85),
+                            startRadius: 10,
+                            endRadius: 380
+                        )
+                    }
+                }
+            }
+            .clipped()
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+}
+
+/// Photo picker that makes the chosen photo the
+/// wallpaper (old zc WallpaperPicker, via PHPicker
+/// so it also works before iOS 16).
+struct LCHomeWallpaperPicker: ViewModifier {
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            LCHomePhotoPickerView(isPresented: $isPresented)
+                .ignoresSafeArea()
+        }
+    }
+}
+
+private struct LCHomePhotoPickerView: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(isPresented: $isPresented)
+    }
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var config = PHPickerConfiguration()
+        config.filter = .images
+        config.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: config)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        @Binding var isPresented: Bool
+        init(isPresented: Binding<Bool>) {
+            _isPresented = isPresented
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            isPresented = false
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard let image = object as? UIImage,
+                      let data = image.jpegData(compressionQuality: 0.95) else { return }
+                LCHomeWallpaperStore.shared.set(data: data)
+            }
+        }
+    }
+}
+
+extension View {
+    func lcWallpaperPicker(isPresented: Binding<Bool>) -> some View {
+        modifier(LCHomeWallpaperPicker(isPresented: isPresented))
+    }
+}
+
+// MARK: - Search pill (old zc HomeSearchPill)
+
+/// The small glass "Search" pill above the dock
+/// (old zc HomeSearchPill): 30pt tall, magnifying
+/// glass + "搜索", clear glass. Tapping it opens
+/// Spotlight-style search (LCHomeSearchView), as on
+/// iOS — it does not expand into a field in place.
+struct LCHomeSearchPill: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: LCHomeDesign.pillSpacing) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: LCHomeDesign.pillGlyphSize, weight: .semibold))
+                Text("搜索")
+                    .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
+            }
+            .foregroundStyle(LCHomeDesign.pillTextColor)
+            .frame(height: LCHomeDesign.pillHeight)
+            .padding(.horizontal, LCHomeDesign.pillPadding)
+            .lcHomeGlass(cornerRadius: LCHomeDesign.pillHeight / 2, isCapsule: true)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("搜索"))
+    }
+}
+
+/// Spotlight-style search over the home screen (old
+/// zc HomeSearchView, iPhone layout): the wallpaper
+/// blurred (24) and dimmed (0.35) behind, sections
+/// from the top — recent apps as suggestions before
+/// anything is typed, then matching apps in a
+/// 4-column grid — and the glass field capsule
+/// (48pt) at the bottom above the keyboard. A tap
+/// beside the results, or the field's clear/close,
+/// returns to the desktop.
+struct LCHomeSearchView: View {
+    @Binding var query: String
+    /// Recent apps, most recent first (suggestions).
+    let suggestions: [LCAppModel]
+    /// Apps matching the query.
+    let results: [LCAppModel]
+    let darkModeIcon: Bool
+    let onLaunch: (LCAppModel) -> Void
+    let onClose: () -> Void
+    @FocusState private var fieldFocused: Bool
+
+    var body: some View {
+        ZStack {
+            LCHomeWallpaperView()
+                .blur(radius: 24)
+                .overlay(Color.black.opacity(0.35))
+                .ignoresSafeArea()
+                .onTapGesture(perform: close)
+
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 7) {
+                        if query.isEmpty {
+                            if !suggestions.isEmpty {
+                                searchHeader("建议")
+                                searchGrid(apps: Array(suggestions.prefix(8)))
+                            }
+                        } else if results.isEmpty {
+                            Text("无结果")
+                                .font(.system(size: 15, weight: .medium))
+                                .foregroundStyle(Color.white.opacity(0.64))
+                                .frame(maxWidth: .infinity)
+                                .padding(.top, 60)
+                        } else {
+                            searchGrid(apps: results)
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                fieldBar
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 3)
+            }
+        }
+        .transition(.opacity)
+        .onAppear {
+            // Old zc waits a beat for the keyboard.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                fieldFocused = true
+            }
+        }
+    }
+
+    private func close() {
+        query = ""
+        fieldFocused = false
+        onClose()
+    }
+
+    private func searchHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 15, weight: .medium))
+            .foregroundStyle(Color.white.opacity(0.64))
+            .frame(height: 36, alignment: .leading)
+    }
+
+    private func searchGrid(apps: [LCAppModel]) -> some View {
+        let iconSize = LCHomeDesign.iconSize(screenWidth: UIScreen.main.bounds.width)
+        return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 16) {
+            ForEach(apps, id: \.self) { app in
+                Button {
+                    close()
+                    onLaunch(app)
+                } label: {
+                    VStack(spacing: LCHomeDesign.labelSpacing) {
+                        Group {
+                            if let icon = app.appInfo.iconIsDarkIcon(darkModeIcon) {
+                                Image(uiImage: icon).resizable().scaledToFit()
+                            } else {
+                                RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
+                                    .fill(Color.white.opacity(0.25))
+                            }
+                        }
+                        .frame(width: iconSize, height: iconSize)
+                        .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
+                        Text(app.displayName)
+                            .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
+                            .foregroundStyle(.white)
+                            .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                            .lineLimit(1)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(16)
+        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 28))
+    }
+
+    /// The bottom glass field capsule (old zc
+    /// HomeSearchField): 48pt tall, magnifying glass
+    /// 12pt in, 17pt medium white text, placeholder
+    /// white at 25%, clear button while typing.
+    private var fieldBar: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+            TextField("", text: $query, prompt: Text("搜索").foregroundStyle(Color.white.opacity(0.25)))
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(.white)
+                .tint(.white)
+                .focused($fieldFocused)
+                .submitLabel(.search)
+                .onSubmit {
+                    if let first = results.first {
+                        close()
+                        onLaunch(first)
+                    }
+                }
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Button(action: close) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 17))
+                        .symbolRenderingMode(.monochrome)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(Text("取消"))
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, query.isEmpty ? 12 : 5.5)
+        .frame(height: 48)
+        .lcHomeGlass(cornerRadius: 24, isCapsule: true)
+    }
+}
+
+// MARK: - Launch zoom (old zc HomeLaunchZoomView)
+
+/// A tapped app opening: its icon grows from its
+/// place into a black screen over 0.26s, the way
+/// iOS zooms an app open, then the real launch
+/// happens behind the black.
+struct LCHomeLaunchZoomView: View {
+    let icon: UIImage?
+    let iconFrame: CGRect
+    let screenSize: CGSize
+    @State private var isOpen = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let frame = isOpen || reduceMotion
+            ? CGRect(origin: .zero, size: screenSize)
+            : iconFrame
+        ZStack {
+            Color.black
+            if let icon {
+                Image(uiImage: icon)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: iconFrame.width, height: iconFrame.height)
+                    .clipShape(RoundedRectangle(cornerRadius: iconFrame.width * LCHomeDesign.iconCornerFraction))
+                    .scaleEffect(reduceMotion ? 1 : max(1, frame.width / max(iconFrame.width, 1)))
+                    .opacity(isOpen || reduceMotion ? 0 : 1)
+            }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .clipShape(RoundedRectangle(cornerRadius: isOpen ? 0 : iconFrame.width * LCHomeDesign.iconCornerFraction))
+        .position(x: frame.midX, y: frame.midY)
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear {
+            withAnimation(LCHomeDesign.launchZoom) {
+                isOpen = true
+            }
+        }
+    }
+}
+
+// MARK: - Presentation helpers
+
+/// Hides the navigation bar on the home screen so
+/// the wallpaper runs through the status bar with no
+/// material strip (iOS 16+; before that the bar
+/// stays, inline and empty).
+struct LCHomeNavBarHidden: ViewModifier {
+    let hidden: Bool
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.toolbar(hidden ? .hidden : .visible, for: .navigationBar)
+        } else {
+            content
+        }
+    }
+}
+
+/// The system search field, list mode only; the home
+/// screen searches from its pill instead.
+struct LCHomeSearchable: ViewModifier {
+    let enabled: Bool
+    @Binding var query: String
+    func body(content: Content) -> some View {
+        if enabled {
+            content.searchable(text: $query)
+        } else {
+            content
+        }
+    }
+}
+
+/// Settings opening from its Dock icon (old zc
+/// HomeScreenPresentation): on iOS 18+ a full-screen
+/// cover zooming out of the icon
+/// (navigationTransition .zoom, source marked with
+/// matchedTransitionSource on the Dock icon); before
+/// that, a plain sheet.
+struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
+    @Binding var isPresented: Bool
+    let namespace: Namespace.ID
+    let onDismiss: () -> Void
+    @ViewBuilder let settingsContent: () -> SettingsContent
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
+                settingsContent()
+                    .navigationTransition(.zoom(sourceID: "lc.home.settings", in: namespace))
+            }
+        } else {
+            content.sheet(isPresented: $isPresented, onDismiss: onDismiss) {
+                settingsContent()
+            }
+        }
+    }
+}
+
+/// Marks a view as the icon Settings zooms out of.
+struct LCHomeSettingsZoomSource: ViewModifier {
+    let namespace: Namespace.ID
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.matchedTransitionSource(id: "lc.home.settings", in: namespace)
+        } else {
+            content
+        }
+    }
+}

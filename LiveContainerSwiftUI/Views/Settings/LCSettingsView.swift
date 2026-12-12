@@ -80,6 +80,8 @@ struct LCSettingsView: View {
     // inside this page's NavigationView (which would nest
     // navigation bars).
     @State private var showSources = false
+    @State private var wallpaperPickerPresent = false
+    @Environment(\.dismiss) private var dismissSettings
     @State private var showTweaks = false
     @State private var showHelp = false
     @AppStorage("LCSourceUpdateBadgeCount") private var sourceUpdateBadgeCount = 0
@@ -305,6 +307,28 @@ struct LCSettingsView: View {
                     Toggle(isOn: $frameShortIcon) {
                         Text("lc.settings.FrameIcon".loc)
                     }
+                    // Home-screen wallpaper (zContainer
+                    // style): pick a photo, or go back to
+                    // the default halo.
+                    Button {
+                        wallpaperPickerPresent = true
+                    } label: {
+                        HStack {
+                            Text("桌面壁纸")
+                                .foregroundStyle(.primary)
+                            Spacer()
+                            Text(LCHomeWallpaperStore.shared.isCustom ? "自定义照片" : "默认")
+                                .foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if LCHomeWallpaperStore.shared.isCustom {
+                        Button("恢复默认壁纸") {
+                            LCHomeWallpaperStore.shared.useDefault()
+                        }
+                    }
                 } header: {
                     Text("lc.settings.interface".loc)
                 }
@@ -462,6 +486,21 @@ struct LCSettingsView: View {
                 }
             }
             .navigationBarTitle("lc.tabView.settings".loc)
+            .toolbar {
+                // Settings now opens full-screen zooming
+                // out of its Dock icon (iOS 18+), so it
+                // needs an explicit close button as well
+                // as the swipe-down dismissal.
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        dismissSettings()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel(Text("lc.common.done".loc))
+                }
+            }
             .alert("lc.common.error".loc, isPresented: $errorShow){
             } message: {
                 Text(errorInfo)
@@ -528,6 +567,7 @@ struct LCSettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
         .sheet(isPresented: $showSources, onDismiss: {
             sharedModel.settingsDestination = nil
             if sharedModel.selectedTab == .sources {

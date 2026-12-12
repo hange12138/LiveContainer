@@ -50,7 +50,11 @@ struct LCAppGridView: View {
 
 
     private var gridColumns: [GridItem] {
-        Array(repeating: GridItem(.flexible(), spacing: 16), count: columns)
+        // iOS home screen: icons centered in equal
+        // columns with no extra inter-column spacing;
+        // the 16pt page padding puts the first column's
+        // center where HomePhoneLayout puts it.
+        Array(repeating: GridItem(.flexible(), spacing: 0), count: columns)
     }
 
     private var iconScale: CGFloat {
@@ -65,13 +69,14 @@ struct LCAppGridView: View {
     /// and 16pt inter-column spacing, so the cell width can be derived from
     /// the screen width without a GeometryReader (which misbehaves in grids).
     private var cellIconSize: CGFloat {
-        let screenWidth = UIScreen.main.bounds.width
-        let cellWidth = (screenWidth - 32 - CGFloat(columns - 1) * 16) / CGFloat(columns)
-        return max(min(cellWidth * iconScale, cellWidth), 44)
+        // Fixed iOS icon size for the screen
+        // (HomePhoneLayout: 64pt on iPhone 17), not
+        // stretched to fill the cell.
+        LCHomeDesign.iconSize(screenWidth: UIScreen.main.bounds.width)
     }
 
     var body: some View {
-        LazyVGrid(columns: gridColumns, spacing: 12) {
+        LazyVGrid(columns: gridColumns, spacing: LCHomeDesign.rowPitch(screenWidth: UIScreen.main.bounds.width) - (cellIconSize + LCHomeDesign.labelSpacing + LCHomeDesign.labelLineHeight)) {
             ForEach(apps, id: \.self) { app in
                 LCAppGridCell(
                     app: app,
@@ -313,7 +318,7 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     override func layoutSubviews() {
         super.layoutSubviews()
         iconContainer.frame = CGRect(x: 0, y: overhang, width: iconSize, height: iconSize)
-        iconContainer.layer.cornerRadius = iconSize * 0.2667
+        iconContainer.layer.cornerRadius = iconSize * LCHomeDesign.iconCornerFraction
         iconImageView.frame = iconContainer.bounds
         dimOverlay.frame = iconContainer.bounds
         ribbonView.frame = CGRect(x: 0, y: iconSize - ribbonHeight, width: iconSize, height: ribbonHeight)
@@ -537,7 +542,7 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
         // badge's circle — exactly what is on screen, so the
         // platter has nothing extra to show or clip.
         let params = UIPreviewParameters()
-        let path = UIBezierPath(roundedRect: iconContainer.frame, cornerRadius: iconSize * 0.2667)
+        let path = UIBezierPath(roundedRect: iconContainer.frame, cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
         if showBadge {
             path.append(UIBezierPath(ovalIn: badgeButton.frame))
         }
@@ -688,23 +693,40 @@ private struct LCAppGridCell: View {
                 .frame(width: hostSize, height: hostSize)
                 .offset(x: badgeSize * 0.125, y: -badgeSize * 0.125)
 
-            // White with a soft shadow, as on the iOS home
-            // screen: the grid sits on the wallpaper
-            // gradient in LCAppListView, in both appearances.
+            // White 12pt medium with a soft shadow, one
+            // line, as on the iOS home screen
+            // (HomeDesign label* values).
             Text(app.displayName)
-                .font(.footnote)
+                .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
                 .foregroundStyle(.white)
-                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
-                .lineLimit(2)
+                .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                .lineLimit(1)
                 .multilineTextAlignment(.center)
-                .frame(maxWidth: .infinity, minHeight: 34, alignment: .top)
+                .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        // Home-screen jiggle: small alternating rotation.
-        // Direction alternates by name hash so neighbouring
-        // icons do not move in lock-step.
-        .rotationEffect(.degrees(isEditMode ? (app.displayName.hashValue % 2 == 0 ? 1.2 : -1.2) : 0))
-        .animation(isEditMode ? .easeInOut(duration: 0.12).repeatForever(autoreverses: true) : .default, value: isEditMode)
+        // Edit-mode minus badge (old zc HomeMinusBadge:
+        // 22pt light-gray circle, black minus, on the
+        // icon's top-left corner), tapping it runs the
+        // same uninstall flow as the long-press menu.
+        .overlay(alignment: .topLeading) {
+            if isEditMode {
+                Button(action: onUninstall) {
+                    Image(systemName: "minus")
+                        .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
+                        .background(Color(white: 0.85), in: .circle)
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .offset(x: 6, y: -6)
+                .transition(.scale.combined(with: .opacity))
+            }
+        }
+        // Home-screen jiggle (old zc HomeJiggle): tilt
+        // plus two shifts, each icon out of step.
+        .lcHomeJiggle(isActive: isEditMode, seed: app.displayName.hashValue)
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
             if !isEditMode { onEnterEditMode?() }
         })

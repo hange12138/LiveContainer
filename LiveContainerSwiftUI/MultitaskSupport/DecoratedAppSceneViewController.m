@@ -153,7 +153,7 @@ static const CGFloat LCResizeHandleSize = 44;
     UIButton *menuButton = [UIButton buttonWithType:UIButtonTypeCustom];
     UIImageSymbolConfiguration *chevronConfig = [UIImageSymbolConfiguration configurationWithPointSize:20 weight:UIFontWeightSemibold];
     [menuButton setImage:[[UIImage systemImageNamed:@"chevron.down"] imageWithConfiguration:chevronConfig] forState:UIControlStateNormal];
-    menuButton.tintColor = UIColor.secondaryLabelColor;
+    menuButton.tintColor = [UIColor.whiteColor colorWithAlphaComponent:0.85];
     __weak typeof(self) weakSelf = self;
     UIDeferredMenuElement *deferredMenu = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^ _Nonnull completion)(NSArray<UIMenuElement *> * _Nonnull)) {
         completion(weakSelf ? [weakSelf windowMenuElements] : @[]);
@@ -166,16 +166,18 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.view addSubview:lightsView];
     lightsView.translatesAutoresizingMaskIntoConstraints = NO;
     self.lightsWidthConstraint = [lightsView.widthAnchor constraintEqualToConstant:85];
+    // zContainer-style window (2026-12-12): no title
+    // bar at all — the content is full-bleed and the
+    // traffic-light capsule floats over its top-left
+    // corner, as in zContainer's small window. The
+    // capsule sits 14pt in from the left and top.
     [NSLayoutConstraint activateConstraints:@[
-        [lightsView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:18],
-        [lightsView.centerYAnchor constraintEqualToAnchor:self.navigationBar.centerYAnchor],
+        [lightsView.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:14],
+        [lightsView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:8],
         self.lightsWidthConstraint,
         [lightsView.heightAnchor constraintEqualToConstant:36],
     ]];
     [self layoutTrafficLightsAnimated:NO];
-    if ([self shouldHideWindowBar]) {
-        lightsView.hidden = YES;
-    }
 
     return self;
 }
@@ -361,7 +363,8 @@ static const CGFloat LCResizeHandleSize = 44;
     // 窗口一起圆（masksToBounds 裁切），和新栏更协调。最大化时
     // 圆角归零：圆角会在屏幕顶边左右各留一块黑三角，看着像黑线
     // （Ann 2026-11-22 真机发现），归零后和屏幕无缝衔接。
-    self.view.layer.cornerRadius = _isMaximized ? 0 : 16;
+    self.view.layer.cornerRadius = _isMaximized ? 0 : 28;
+    self.view.layer.cornerCurve = kCACornerCurveContinuous;
     self.view.layer.masksToBounds = YES;
 
     self.navigationBar = navigationBar;
@@ -407,7 +410,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.view addSubview:self.resizeHandle];
     
     self.view.layer.borderWidth = _isMaximized ? 0.0 : 1.0;
-    self.view.layer.borderColor = UIColor.secondarySystemBackgroundColor.CGColor;
+    self.view.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.18].CGColor;
     
     [self addChildViewController:_appSceneVC];
     [self.view insertSubview:_appSceneVC.view atIndex:0];
@@ -542,7 +545,7 @@ static const CGFloat LCResizeHandleSize = 44;
         preview.backgroundColor = [UIColor.whiteColor colorWithAlphaComponent:0.18];
         preview.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
         preview.layer.borderWidth = 1;
-        preview.layer.cornerRadius = 16;
+        preview.layer.cornerRadius = 28;
         preview.layer.cornerCurve = kCACornerCurveContinuous;
         preview.userInteractionEnabled = NO;
         self.snapPreviewView = preview;
@@ -588,7 +591,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
-        self.view.layer.cornerRadius = 16;
+        self.view.layer.cornerRadius = 28;
         self.resizeHandle.alpha = 1;
         [self.view layoutIfNeeded];
     } completion:^(BOOL finished) {
@@ -625,7 +628,7 @@ static const CGFloat LCResizeHandleSize = 44;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
-        self.view.layer.cornerRadius = 16;
+        self.view.layer.cornerRadius = 28;
         self.resizeHandle.alpha = 1;
         [self.view layoutIfNeeded];
     } completion:^(BOOL finished) {
@@ -728,7 +731,7 @@ static const CGFloat LCResizeHandleSize = 44;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
-            self.view.layer.cornerRadius = 16;
+            self.view.layer.cornerRadius = 28;
             self.resizeHandle.alpha = 1;
             
             [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
@@ -916,14 +919,16 @@ static const CGFloat LCResizeHandleSize = 44;
 // 一致。其余手势一律放行。
 - (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
     if (gestureRecognizer != self.moveGesture) return YES;
-    if ([self shouldHideWindowBar]) return NO;
+    if (self.isMaximized) return NO;
+    // No title bar any more: the window drags from
+    // the top strip of the content, except where the
+    // traffic-light capsule and its menu sit (left
+    // 140pt), so taps there still reach the buttons
+    // and the rest of the app keeps its touches.
     CGPoint location = [gestureRecognizer locationInView:self.view];
     CGSize size = self.view.bounds.size;
-    BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-    CGRect barRect = bottomWindowBar
-        ? CGRectMake(0, size.height - LCWindowBarHeight, size.width, LCWindowBarHeight)
-        : CGRectMake(0, 0, size.width, LCWindowBarHeight);
-    if (!CGRectContainsPoint(barRect, location)) return NO;
+    CGRect stripRect = CGRectMake(140, 0, MAX(0, size.width - 140), LCWindowBarHeight);
+    if (!CGRectContainsPoint(stripRect, location)) return NO;
     if (self.resizeHandle && CGRectContainsPoint(self.resizeHandle.frame, location)) return NO;
     return YES;
 }
@@ -1078,7 +1083,10 @@ static const CGFloat LCResizeHandleSize = 44;
 }
 
 - (void)updateCornerHandles {
-    BOOL active = [self shouldHideWindowBar];
+    // The floating traffic-light capsule replaces the
+    // four corner wedges in the zContainer-style
+    // window; they never show now.
+    BOOL active = NO;
     if (active && !self.moveHandle) {
         CGFloat size = 44;
         CGRect bounds = self.view.bounds;
@@ -1140,13 +1148,18 @@ static const CGFloat LCResizeHandleSize = 44;
     [self.view layoutIfNeeded];
     void (^changes)(void) = ^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        BOOL hideWindowBar = [self shouldHideWindowBar];
-        CGFloat navBarHeight = hideWindowBar ? 0 : LCWindowBarHeight;
-        self.navigationBar.alpha = hideWindowBar ? 0 : 1;
-        self.navigationBar.hidden = hideWindowBar;
-        // 悬浮层的钮跟栏一起显隐（箭头钮在钮组里面，一起走）。
-        self.lightsView.alpha = hideWindowBar ? 0 : 1;
-        self.lightsView.hidden = hideWindowBar;
+        // zContainer-style: the bar is always gone and
+        // the content full-bleed, whatever the old
+        // hide-bar setting says; the traffic-light
+        // capsule floats over the content instead and
+        // is always visible so the window can always
+        // be closed/minimized/maximized.
+        BOOL hideWindowBar = YES;
+        CGFloat navBarHeight = 0;
+        self.navigationBar.alpha = 0;
+        self.navigationBar.hidden = YES;
+        self.lightsView.alpha = 1;
+        self.lightsView.hidden = NO;
         
         // Update safe area insets
         if(self.isMaximized) {

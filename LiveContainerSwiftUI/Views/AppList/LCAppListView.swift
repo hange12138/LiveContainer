@@ -106,38 +106,6 @@ enum InstallJob {
     }
 }
 
-/// The home-screen Dock's material, as in zContainer's
-/// old open-source HomeGlass (style .dock): clear Liquid
-/// Glass on iOS 26 and later — lit with a little white
-/// in Light Mode, plain clear in Dark Mode, so the
-/// wallpaper shows through it as SpringBoard's dock
-/// does — and before iOS 26 the translucent material
-/// this Dock used before, so older systems keep the
-/// same look they had. The deployment target is still
-/// iOS 15, hence the availability check, matching the
-/// glass code already in this fork (LCSourceToast,
-/// MultitaskDockView).
-private struct LCHomeDockGlassBackground: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
-
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-            content
-                .glassEffect(colorScheme == .dark ? .clear : .clear.tint(Color.white.opacity(0.12)),
-                             in: RoundedRectangle(cornerRadius: 30))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 30)
-                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 1)
-                }
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 4)
-        }
-    }
-}
-
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
     // ipa choosing stuff
@@ -207,6 +175,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var customSortViewPresent = false
 
     @State private var gridSettingsPresent = false
+    // zContainer 1:1 home (2026-12-12): wallpaper
+    // picker, launch-zoom overlay state, and the
+    // namespace Settings zooms out of its Dock icon
+    // in (old zc HomeScreenPresentation).
+    @State private var wallpaperPickerPresent = false
+    @State private var isSearching = false
+    @State private var dockIconFrames: [String: CGRect] = [:]
+    @State private var launchZoomIcon: UIImage? = nil
+    @State private var launchZoomFrame: CGRect? = nil
+    @Namespace private var settingsZoomNamespace
+    @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
     @State private var runningAppsTick = 0
 
     // Default to the home-screen grid (zContainer style);
@@ -276,7 +255,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .hidden()
                 
                 appCollection(apps: filteredApps)
-                .padding()
+                .padding(.horizontal, 16)
+                .padding(.top, gridMode ? 28 : 16)
                 .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
                     if !isHomeEditMode {
                         withAnimation { isHomeEditMode = true }
@@ -357,35 +337,67 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
 
             }
-            // Home-screen wallpaper (grid mode only): a
-            // gradient standing in for zContainer's
-            // wallpaper image, which fills the screen
-            // behind the icons (old zc HomeWallpaperImage
-            // is a scaledToFill image on black). No image
-            // asset is copied or added; list mode keeps
-            // the plain system background.
+            // Home-screen wallpaper (grid mode only):
+            // the user's photo scaledToFill full screen
+            // (through the status bar), or the default
+            // halo — old zc HomeWallpaperImage. The
+            // search pill and Dock float over it at the
+            // bottom, their clear glass showing the
+            // wallpaper through, as on iOS.
             .background {
                 if gridMode {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.08, green: 0.13, blue: 0.38),
-                            Color(red: 0.23, green: 0.10, blue: 0.42),
-                            Color(red: 0.02, green: 0.32, blue: 0.38)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    .ignoresSafeArea()
+                    LCHomeWallpaperView()
                 }
             }
-            // The Dock floats over the bottom of the home
-            // screen; safeAreaInset keeps the last grid
-            // row scrollable clear of it.
             .safeAreaInset(edge: .bottom) {
-                // Hidden while searching, as the dock fades
-                // out for search on iOS / in old zc.
-                if gridMode && searchContext.query.isEmpty {
-                    homeDock
+                if gridMode {
+                    VStack(spacing: 10) {
+                        if !isHomeEditMode && !isSearching {
+                            LCHomeSearchPill {
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    isSearching = true
+                                }
+                            }
+                        }
+                        if !isSearching {
+                            homeDock
+                        }
+                    }
+                    .padding(.bottom, 8)
+                }
+            }
+            // Edit-mode controls and the sort menu float
+            // as small glass buttons over the wallpaper;
+            // the navigation bar itself is hidden in
+            // grid mode so no material strip sits over
+            // the wallpaper (see toolbar modifier below).
+            .overlay(alignment: .top) {
+                if gridMode && !isSearching {
+                    homeTopControls
+                }
+            }
+            .overlay {
+                if gridMode && isSearching {
+                    LCHomeSearchView(
+                        query: $searchContext.query,
+                        suggestions: dockApps + sortedApps.filter { app in !dockApps.contains(app) },
+                        results: filteredApps,
+                        darkModeIcon: darkModeIcon,
+                        onLaunch: { app in gridLaunchApp(app) },
+                        onClose: {
+                            withAnimation(.easeInOut(duration: 0.25)) {
+                                isSearching = false
+                            }
+                        }
+                    )
+                }
+            }
+            .overlay {
+                if let launchZoomFrame {
+                    GeometryReader { geo in
+                        LCHomeLaunchZoomView(icon: launchZoomIcon, iconFrame: launchZoomFrame, screenSize: geo.size)
+                    }
+                    .ignoresSafeArea()
                 }
             }
             .coordinateSpace(name: "scroll")
@@ -395,86 +407,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
             }
 
-            // No tool-style large title on the home
-            // screen; the toolbar (edit-mode + / Done on
-            // the left, sort / layout on the right) and
-            // the search field below it stay as they were.
             .navigationTitle(gridMode ? "" : "lc.appList.myApps".loc)
             .navigationBarTitleDisplayMode(.inline)
+            .modifier(LCHomeNavBarHidden(hidden: gridMode))
             .toolbar {
-                // zContainer-style home (2026-12-12): the
-                // top-left + install menu only appears in
-                // long-press edit (jiggle) mode. The old
-                // question-mark / SideStore button and the
-                // top-right link button are gone from here;
-                // SideStore and Help moved into Settings,
-                // and the top-right keeps only the sort /
-                // grid-layout menu below.
-                ToolbarItem(placement: .topBarLeading) {
-                    if isHomeEditMode && sharedModel.multiLCStatus != 2 {
-                        if !installprogressVisible {
-                            Menu {
-                                Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
-                                    choosingIPA = true
-                                })
-                                Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
-                                    Task{ await startInstallFromUrl() }
-                                })
-                            } label: {
-                                Label("add", systemImage: "plus")
-                            }
-                        } else {
-                            ProgressView().progressViewStyle(.circular).padding(.horizontal, 8)
-                        }
-                    } else if installprogressVisible {
-                        ProgressView().progressViewStyle(.circular).padding(.horizontal, 8)
-                    }
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    if isHomeEditMode {
-                        Button("lc.common.done".loc) {
-                            withAnimation { isHomeEditMode = false }
-                        }
-                    }
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
-                            ForEach(AppSortType.allCases, id: \.self) { sortType in
-                                Label(sortType.displayName, systemImage: sortType.systemImage)
-                                    .tag(sortType)
-                            }
-                        }
-                        .onChange(of: sharedAppSortManager.appSortType) { newValue in
-                            if sharedAppSortManager.appSortType == .custom {
-                                customSortViewPresent = true
-                            }
-                        }
-                        if sharedAppSortManager.appSortType == .custom {
-                            Divider()
-
-                            Button {
-                                customSortViewPresent = true
-                            } label: {
-                                Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
-                            }
-                        }
-                        Divider()
-
-                        Button {
-                            gridMode.toggle()
+                // List mode keeps the old toolbar; grid
+                // (home screen) mode hides the bar and
+                // floats small glass controls over the
+                // wallpaper instead (homeTopControls).
+                if !gridMode {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            sortMenuContent
                         } label: {
-                            Label(gridMode ? "lc.appList.layout.list".loc : "lc.appList.layout.grid".loc, systemImage: gridMode ? "list.bullet" : "square.grid.2x2")
+                            Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
                         }
-                        if gridMode {
-                            Button {
-                                gridSettingsPresent = true
-                            } label: {
-                                Label("lc.appList.gridSettings".loc, systemImage: "square.grid.3x3.square")
-                            }
-                        }
-                    } label: {
-                        Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }
             }
@@ -705,7 +652,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Task { await launchAppWithBundleId(bundleId: bundleID, container: nil) }
             }
         }
-        .searchable(text: $searchContext.query)
+        .modifier(LCHomeSearchable(enabled: !gridMode, query: $searchContext.query))
+        .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
+        .modifier(LCSettingsZoomPresentation(isPresented: $sharedModel.showSettingsSheet, namespace: settingsZoomNamespace, onDismiss: {
+            sharedModel.settingsDestination = nil
+            if sharedModel.selectedTab != .apps {
+                sharedModel.selectedTab = .apps
+            }
+        }) {
+            LCSettingsView()
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+                .environmentObject(sourcesViewModel)
+        })
 
     }
     
@@ -794,15 +753,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// Apps shown in the Dock next to Settings: the most
     /// recently opened first (falling back to install
-    /// date for apps never opened), from the same
-    /// non-hidden app list the grid shows. Settings plus
-    /// three apps fills an iPhone dock's four places, as
-    /// in zContainer's old open-source HomeDock (icons
-    /// without names on a glass panel; its layout
-    /// defaults to [.settings] and iPad adds recents
-    /// after a divider — here recents are simply the
-    /// other dock icons, on both idioms, to keep one
-    /// conservative implementation).
+    /// date for apps never opened). Settings plus three
+    /// apps fills an iPhone dock's four places.
     var dockApps: [LCAppModel] {
         let sorted = sortedApps.sorted { first, second in
             let firstDate = first.appInfo.lastLaunched ?? first.appInfo.installationDate ?? .distantPast
@@ -812,40 +764,35 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         return Array(sorted.prefix(3))
     }
 
-    /// The Dock: a Liquid Glass rounded panel floating
-    /// above the bottom edge (old zc HomeDesign:
-    /// dockSideInset 14.4, dockBottomInset 13.5,
-    /// dockThickness 105; clear glass on iOS 26, see
-    /// LCHomeDockGlassBackground), holding Settings and the
-    /// recent apps, icons without names. Taps behave
-    /// as in the grid — in edit mode a tap only leaves
-    /// edit mode, otherwise Settings opens Settings
-    /// and an app launches through gridLaunchApp.
-    /// Long-pressing a dock icon enters edit mode, and
-    /// dock icons jiggle with the grid.
+    /// The Dock, Apple-original style as in zContainer:
+    /// nearly full width (17pt side inset on iPhone 17),
+    /// 103.33pt tall, 39pt corners, clear Liquid Glass
+    /// with the wallpaper showing through, four
+    /// label-less 64pt icons at 88pt pitch — metrics
+    /// from old zc HomePhoneLayout/HomeDesign, see
+    /// LCHomeDesign. Settings sits after the recent
+    /// apps, as in the reference screenshot.
     var homeDock: some View {
-        HStack(spacing: 22) {
-            dockSettingsIcon
+        let screenWidth = UIScreen.main.bounds.width
+        let iconSize = LCHomeDesign.iconSize(screenWidth: screenWidth)
+        let pitch = LCHomeDesign.dockPitch(screenWidth: screenWidth)
+        return HStack(spacing: pitch - iconSize) {
             ForEach(Array(dockApps.enumerated()), id: \.element) { index, app in
-                dockAppIcon(app, index: index)
+                dockAppIcon(app, index: index, size: iconSize)
             }
+            dockSettingsIcon(size: iconSize)
         }
-        .padding(.horizontal, 22)
-        .padding(.vertical, 14)
-        .modifier(LCHomeDockGlassBackground())
-        .padding(.horizontal, 14)
-        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
+        .frame(height: LCHomeDesign.dockHeight(screenWidth: screenWidth))
+        .lcHomeGlass(cornerRadius: LCHomeDesign.dockCornerRadius(screenWidth: screenWidth))
+        .padding(.horizontal, LCHomeDesign.dockInset(screenWidth: screenWidth))
     }
 
-    var dockSettingsIcon: some View {
-        Image(systemName: "gearshape.fill")
-            .font(.system(size: 30))
-            .foregroundStyle(.white)
-            .frame(width: 58, height: 58)
-            .background(LinearGradient(colors: [Color(white: 0.55), Color(white: 0.35)], startPoint: .top, endPoint: .bottom))
-            .clipShape(RoundedRectangle(cornerRadius: 58 * 0.2667))
-            .rotationEffect(.degrees(isHomeEditMode ? -1.2 : 0))
-            .animation(isHomeEditMode ? .easeInOut(duration: 0.12).repeatForever(autoreverses: true) : .default, value: isHomeEditMode)
+    func dockSettingsIcon(size: CGFloat) -> some View {
+        LCHomeSettingsArtwork(size: size, isDark: darkModeIcon)
+            .modifier(LCHomeSettingsZoomSource(namespace: settingsZoomNamespace))
+            .lcHomeJiggle(isActive: isHomeEditMode, seed: 7)
+            .contentShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
             .onTapGesture { openSettingsFromHomeIcon() }
             .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
                 if !isHomeEditMode {
@@ -856,7 +803,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .accessibilityAddTraits(.isButton)
     }
 
-    func dockAppIcon(_ app: LCAppModel, index: Int) -> some View {
+    func dockAppIcon(_ app: LCAppModel, index: Int, size: CGFloat) -> some View {
         let icon: UIImage? = app.appInfo.iconIsDarkIcon(darkModeIcon)
         return Group {
             if let icon {
@@ -864,19 +811,31 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .resizable()
                     .scaledToFit()
             } else {
-                RoundedRectangle(cornerRadius: 58 * 0.2667)
+                RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction)
                     .fill(Color.white.opacity(0.25))
             }
         }
-        .frame(width: 58, height: 58)
-        .clipShape(RoundedRectangle(cornerRadius: 58 * 0.2667))
-        .rotationEffect(.degrees(isHomeEditMode ? (index % 2 == 0 ? 1.2 : -1.2) : 0))
-        .animation(isHomeEditMode ? .easeInOut(duration: 0.12).repeatForever(autoreverses: true) : .default, value: isHomeEditMode)
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
+        .lcHomeJiggle(isActive: isHomeEditMode, seed: index * 31 + 3)
+        .background {
+            // Remember the icon's window frame so the
+            // launch zoom can grow out of it.
+            GeometryReader { geo in
+                Color.clear
+                    .onAppear {
+                        dockIconFrames[app.displayName] = geo.frame(in: .global)
+                    }
+                    .onChange(of: geo.frame(in: .global)) { frame in
+                        dockIconFrames[app.displayName] = frame
+                    }
+            }
+        }
         .onTapGesture {
             if isHomeEditMode {
                 withAnimation { isHomeEditMode = false }
             } else {
-                gridLaunchApp(app)
+                gridLaunchApp(app, from: dockIconFrames[app.displayName])
             }
         }
         .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
@@ -888,6 +847,133 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .accessibilityAddTraits(.isButton)
     }
 
+    // MARK: - Floating top controls (home screen)
+
+    /// Small glass buttons over the wallpaper: edit
+    /// mode's + install menu (top left, with wallpaper
+    /// change, as old zc's edit-mode add button) and
+    /// Done (top right); outside edit mode only a
+    /// discreet sort/layout button, top right.
+    var homeTopControls: some View {
+        HStack {
+            if isHomeEditMode && sharedModel.multiLCStatus != 2 {
+                // "编辑" glass capsule, top left, as iOS
+                // 26 / old zc HomeEditMenu: its menu edits
+                // the wallpaper and installs from Files
+                // or a link. (Old zc also has Add Widget
+                // and Customize there; this fork has no
+                // widgets or app themes, so those two are
+                // omitted rather than faked.)
+                Menu {
+                    Section {
+                        Button("编辑壁纸", systemImage: "camera.macro", action: {
+                            wallpaperPickerPresent = true
+                        })
+                        if LCHomeWallpaperStore.shared.isCustom {
+                            Button("恢复默认壁纸", systemImage: "photo.on.rectangle", action: {
+                                LCHomeWallpaperStore.shared.useDefault()
+                            })
+                        }
+                    }
+                    Section {
+                        Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
+                            choosingIPA = true
+                        })
+                        Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
+                            Task{ await startInstallFromUrl() }
+                        })
+                    }
+                } label: {
+                    editCapsule(title: "编辑")
+                }
+                .tint(.primary)
+            }
+            Spacer()
+            if isHomeEditMode {
+                Button {
+                    withAnimation { isHomeEditMode = false }
+                } label: {
+                    editCapsule(title: "lc.common.done".loc)
+                }
+                .buttonStyle(.plain)
+            } else {
+                Menu {
+                    sortMenuContent
+                } label: {
+                    Image(systemName: "line.3.horizontal.decrease")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.white.opacity(0.9))
+                        .frame(width: 32, height: 32)
+                        .lcHomeGlass(cornerRadius: 16, isCapsule: true)
+                }
+            }
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 8)
+    }
+
+    /// One of edit mode's glass capsules, Edit or
+    /// Done, same size (old zc HomeEditCapsule:
+    /// 66x28, 15pt semibold white).
+    func editCapsule(title: String) -> some View {
+        Text(title)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .padding(.horizontal, 12)
+            .frame(minWidth: 66, minHeight: 28, maxHeight: 28)
+            .lcHomeGlass(cornerRadius: 14, isCapsule: true)
+            .contentShape(Capsule())
+    }
+
+    @ViewBuilder
+    var installMenuContent: some View {
+        Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
+            choosingIPA = true
+        })
+        Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
+            Task{ await startInstallFromUrl() }
+        })
+        Divider()
+        Button("更换壁纸", systemImage: "photo", action: {
+            wallpaperPickerPresent = true
+        })
+        if LCHomeWallpaperStore.shared.isCustom {
+            Button("恢复默认壁纸", systemImage: "photo.on.rectangle", action: {
+                LCHomeWallpaperStore.shared.useDefault()
+            })
+        }
+    }
+
+    @ViewBuilder
+    var sortMenuContent: some View {
+        Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
+            ForEach(AppSortType.allCases, id: \.self) { sortType in
+                Label(sortType.displayName, systemImage: sortType.systemImage)
+                    .tag(sortType)
+            }
+        }
+        .onChange(of: sharedAppSortManager.appSortType) { newValue in
+            if sharedAppSortManager.appSortType == .custom {
+                customSortViewPresent = true
+            }
+        }
+        if sharedAppSortManager.appSortType == .custom {
+            Divider()
+            Button {
+                customSortViewPresent = true
+            } label: {
+                Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
+            }
+        }
+        Divider()
+        Button {
+            gridMode.toggle()
+        } label: {
+            Label(gridMode ? "lc.appList.layout.list".loc : "lc.appList.layout.grid".loc, systemImage: gridMode ? "list.bullet" : "square.grid.2x2")
+        }
+    }
+
     @ViewBuilder
     func appCollection(apps: [LCAppModel]) -> some View {
         if gridMode {
@@ -895,7 +981,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // lives in the Dock (see homeDock below), as
             // in zContainer's old open-source layout whose
             // dock defaults to [.settings].
-            LCAppGridView(apps: apps, columns: effectiveGridColumns, iconSize: gridIconSize, darkModeIcon: darkModeIcon, actions: gridActions,
+            LCAppGridView(apps: apps, columns: 4, iconSize: gridIconSize, darkModeIcon: darkModeIcon, actions: gridActions,
                           isEditMode: isHomeEditMode,
                           onEnterEditMode: { withAnimation { isHomeEditMode = true } })
         } else {
@@ -906,12 +992,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     openSettingsFromHomeIcon()
                 } label: {
                     HStack(spacing: 12) {
-                        Image(systemName: "gearshape.fill")
-                            .font(.system(size: 28))
-                            .foregroundStyle(.white)
-                            .frame(width: 60, height: 60)
-                            .background(LinearGradient(colors: [Color(white: 0.55), Color(white: 0.35)], startPoint: .top, endPoint: .bottom))
-                            .clipShape(RoundedRectangle(cornerRadius: 14))
+                        LCHomeSettingsArtwork(size: 60, isDark: darkModeIcon)
                         Text("lc.tabView.settings".loc)
                             .foregroundStyle(.primary)
                         Spacer()
@@ -989,7 +1070,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         )
     }
 
+    /// Launch with the iOS open animation: the icon
+    /// grows into a black screen over 0.26s (old zc
+    /// HomeLaunchZoomView), then the real launch runs
+    /// behind it. Small-window launches and launches
+    /// without an icon frame go straight through.
     func gridLaunchApp(_ app: LCAppModel, multitask: Bool? = nil, smallWindow: Bool = false, from iconRect: CGRect? = nil) {
+        guard let iconRect, !smallWindow, gridMode else {
+            gridLaunchAppNow(app, multitask: multitask, smallWindow: smallWindow, from: iconRect)
+            return
+        }
+        launchZoomIcon = app.appInfo.iconIsDarkIcon(darkModeIcon)
+        launchZoomFrame = iconRect
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28) {
+            gridLaunchAppNow(app, multitask: multitask, smallWindow: smallWindow, from: iconRect)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                launchZoomFrame = nil
+                launchZoomIcon = nil
+            }
+        }
+    }
+
+    func gridLaunchAppNow(_ app: LCAppModel, multitask: Bool? = nil, smallWindow: Bool = false, from iconRect: CGRect? = nil) {
         // Already running: bring it to the front, exactly like the banner's run button.
         if multitask == nil, #available(iOS 16.0, *),
            let folderName = app.uiSelectedContainer?.folderName,

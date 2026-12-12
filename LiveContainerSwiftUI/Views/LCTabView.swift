@@ -36,18 +36,13 @@ struct LCTabView: View {
         // into Settings, and Settings itself is opened from
         // its icon on the app page (see LCAppListView /
         // LCAppGridView) and presented here as a sheet.
+        // Settings is presented by LCAppListView
+        // itself now, so it can zoom out of its Dock
+        // icon (matched transition namespace lives
+        // there); showSettingsSheet still drives it,
+        // and the onChange below still closes it when
+        // an app launches from Sources.
         LCAppListView()
-        .sheet(isPresented: $sharedModel.showSettingsSheet, onDismiss: {
-            sharedModel.settingsDestination = nil
-            if sharedModel.selectedTab != .apps {
-                sharedModel.selectedTab = .apps
-            }
-        }) {
-            LCSettingsView()
-                .environmentObject(sharedModel)
-                .environmentObject(downloadHelper)
-                .environmentObject(sourcesViewModel)
-        }
         .onChange(of: sharedModel.selectedTab) { tab in
             // Launching an installed app from Sources sets
             // selectedTab back to .apps; close the Settings
