@@ -305,20 +305,6 @@ struct LCSettingsView: View {
                     Toggle(isOn: $frameShortIcon) {
                         Text("lc.settings.FrameIcon".loc)
                     }
-                    NavigationLink {
-                        LCAppIconPickerView()
-                    } label: {
-                        HStack {
-                            Text("lc.settings.appIcon".loc)
-                            Spacer()
-                            Text(LCAppIconPickerView.currentTitle)
-                                .foregroundStyle(.secondary)
-                            Image(LCAppIconPickerView.currentImage + "Preview")
-                                .resizable()
-                                .frame(width: 28, height: 28)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
-                        }
-                    }
                 } header: {
                     Text("lc.settings.interface".loc)
                 }
@@ -855,72 +841,5 @@ struct LCSettingsView: View {
                 
             }
         }
-    }
-}
-
-
-/// 换图标（Ann 2026-12-10）：同款图标换色，粉/紫/薄荷/
-/// 橙/蓝/灰，选了立刻换桌面图标。
-struct LCAppIconPickerView: View {
-    private let icons: [(name: String?, title: String, image: String)] = [
-        (nil, "lc.settings.appIcon.default".loc, "AppIcon"),
-        ("AppIconTerracotta", "lc.settings.appIcon.terracotta".loc, "AppIconTerracotta"),
-        ("AppIconPink", "lc.settings.appIcon.pink".loc, "AppIconPink"),
-        ("AppIconRose", "lc.settings.appIcon.rose".loc, "AppIconRose"),
-        ("AppIconGold", "lc.settings.appIcon.gold".loc, "AppIconGold"),
-        ("AppIconGrey", "lc.settings.appIcon.grey".loc, "AppIconGrey"),
-        ("AppIconLake", "lc.settings.appIcon.lake".loc, "AppIconLake"),
-        ("AppIconPurple", "lc.settings.appIcon.purple".loc, "AppIconPurple"),
-        ("AppIconMint", "lc.settings.appIcon.mint".loc, "AppIconMint"),
-        ("AppIconBlue", "lc.settings.appIcon.blue".loc, "AppIconBlue"),
-    ]
-    @State private var current = UIApplication.shared.alternateIconName
-
-    static var currentImage: String {
-        UIApplication.shared.alternateIconName ?? "AppIcon"
-    }
-
-    static var currentTitle: String {
-        switch UIApplication.shared.alternateIconName {
-        case nil: return "lc.settings.appIcon.default".loc
-        case "AppIconTerracotta": return "lc.settings.appIcon.terracotta".loc
-        case "AppIconPink": return "lc.settings.appIcon.pink".loc
-        case "AppIconPurple": return "lc.settings.appIcon.purple".loc
-        case "AppIconMint": return "lc.settings.appIcon.mint".loc
-        case "AppIconBlue": return "lc.settings.appIcon.blue".loc
-        case "AppIconRose": return "lc.settings.appIcon.rose".loc
-        case "AppIconGold": return "lc.settings.appIcon.gold".loc
-        case "AppIconLake": return "lc.settings.appIcon.lake".loc
-        case "AppIconGrey": return "lc.settings.appIcon.grey".loc
-        default: return ""
-        }
-    }
-
-    var body: some View {
-        List(icons, id: \.image) { icon in
-            Button {
-                UIApplication.shared.setAlternateIconName(icon.name) { error in
-                    if error == nil {
-                        current = icon.name
-                    }
-                }
-            } label: {
-                HStack(spacing: 14) {
-                    Image(icon.image + "Preview")
-                        .resizable()
-                        .frame(width: 56, height: 56)
-                        .clipShape(RoundedRectangle(cornerRadius: 13))
-                    Text(icon.title)
-                        .foregroundStyle(.primary)
-                    Spacer()
-                    if current == icon.name {
-                        Image(systemName: "checkmark")
-                            .foregroundStyle(.blue)
-                    }
-                }
-            }
-        }
-        .navigationTitle("lc.settings.appIcon".loc)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }
