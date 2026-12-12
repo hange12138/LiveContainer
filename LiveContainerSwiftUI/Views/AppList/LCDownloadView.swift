@@ -535,128 +535,6 @@ func lcConfirmCancelDownload(_ action: @escaping () -> Void) {
     }
 }
 
-// Floating download progress capsule (Ann 2026-11-24, plan A):
-// replaces the old full-screen DownloadAlert, whose dim layer
-// swallowed every touch and froze the whole app for the length of
-// a download. The capsule floats above the tab bar and is the
-// only touchable surface it adds — everything behind it stays
-// fully usable while a download runs.
-struct DownloadCapsule : View {
-    @ObservedObject var helper : DownloadHelper
-    var body: some View {
-        HStack(spacing: 10) {
-            Group {
-                if let iconURL = helper.downloadIconURL {
-                    SourceIconView(url: iconURL)
-                } else {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(Color(UIColor.tertiarySystemFill))
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            .frame(width: 34, height: 34)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(helper.downloadName ?? "")
-                        .font(.subheadline)
-                        .fontWeight(.semibold)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                    if helper.isDownloading {
-                        Text(sizeText)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if helper.isDownloading {
-                    // No progress bar here: the desktop
-                    // installing icon's pie is the
-                    // progress, as in zContainer. The
-                    // capsule keeps the name, state,
-                    // pause and cancel only.
-                    Text((helper.isPaused ? "lc.download.paused".loc : "lc.download.downloading".loc) + remainingSuffix)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                } else {
-                    // Install phase of the current job: the capsule
-                    // stays up with the real decompress/sign
-                    // progress instead of disappearing until the
-                    // next download starts.
-                    Text("lc.download.installing".loc + remainingSuffix)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            if helper.isDownloading {
-                // Pause / resume (Ann 2026-11-24): pauses the
-                // transfer where it stands; while paused the
-                // button becomes the start button.
-                Button(action: togglePause) {
-                    Image(systemName: helper.isPaused ? "play.fill" : "pause.fill")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color(UIColor.tertiarySystemFill)))
-                }
-                .buttonStyle(.plain)
-            }
-            if helper.isDownloading || helper.queuedInstallCount > 0 {
-                Button(action: cancelDownload) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Circle().fill(Color(UIColor.tertiarySystemFill)))
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .downloadCapsuleChrome()
-    }
-
-    /// " · 还剩 N 个" while more jobs are waiting behind this one.
-    private var remainingSuffix: String {
-        helper.queuedInstallCount > 0
-            ? " · " + "lc.download.queuedRemaining %lld".localizeWithFormat(helper.queuedInstallCount)
-            : ""
-    }
-
-    private var sizeText: String {
-        if helper.totalSize > 0 {
-            return "\(formatBytes(helper.downloadedSize)) / \(formatBytes(helper.totalSize))"
-        }
-        return formatBytes(helper.downloadedSize)
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.allowedUnits = [.useKB, .useMB, .useGB] // Allow KB, MB, and GB
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
-    }
-
-    func cancelDownload() {
-        lcConfirmCancelDownload {
-            helper.cancel()
-        }
-    }
-
-    func togglePause() {
-        if helper.isPaused {
-            helper.resumePausedDownload()
-        } else {
-            helper.pauseDownload()
-        }
-    }
-}
-
 /// Content of the capsule's success card. Fresh installs and
 /// updates deliberately look different (Ann 2026-11-24, as drawn):
 /// a green check for a new install, a blue up-arrow for an update,
@@ -845,12 +723,13 @@ public struct DownloadCapsuleModifier: ViewModifier {
         content
             .overlay(alignment: .bottom) {
                 if show {
-                    Group {
-                        if let completion = helper.installCompletion, !helper.isInstallSessionActive {
-                            CompletionCapsule(helper: helper, completion: completion)
-                        } else {
-                            DownloadCapsule(helper: helper)
-                        }
+                    // No progress capsule: the desktop
+                    // installing icon's pie is the only
+                    // progress, as in zContainer. This
+                    // overlay carries the completion
+                    // card alone.
+                    if let completion = helper.installCompletion, !helper.isInstallSessionActive {
+                        CompletionCapsule(helper: helper, completion: completion)
                     }
                     .padding(.horizontal, 12)
                     .offset(y: -capsuleBottomOffset)
@@ -888,22 +767,13 @@ public struct DownloadCapsuleModifier: ViewModifier {
             }
     }
 
-    // The capsule lives for the whole install session — downloads
-    // and the install phases in between — and then hands its
-    // place to the success card when the session report sets one.
-    // The progress form shows on EVERY tab, the sources tab
-    // included (Ann 2026-11-27, reversing the 2026-11-25 rule
-    // that hid it there): the capsule is the session's control
-    // panel — pause / cancel, queue count, the install phase —
-    // while a source row's ring is only that row's progress;
-    // the two are not duplicates, and a capsule that pops in
-    // and out as tabs change reads as a bug. Result cards
-    // (success / batch failures) show on every tab as before.
+    // Only the result card (success / batch failures)
+    // shows here, on every tab; progress lives on the
+    // desktop installing icon alone.
     private func refreshShow() {
         let resultCard = helper.installCompletion != nil && !helper.isInstallSessionActive
-        let progress = helper.isDownloading || helper.isInstallSessionActive
         withAnimation(.easeInOut(duration: 0.25)) {
-            show = resultCard || progress
+            show = resultCard
         }
     }
 

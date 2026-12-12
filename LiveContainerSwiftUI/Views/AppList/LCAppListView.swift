@@ -772,6 +772,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onChange(of: homePage) { _ in
             showPillDots()
         }
+        .onReceive(sharedModel.$apps) { apps in
+            // Model-level layout sync (old zc's
+            // syncApps): the desktop layout follows
+            // the app list even when an install
+            // finishes under Settings or a guest
+            // window, where the grid's own onChange
+            // can be coalesced away.
+            homeLayoutStore.reconcile(
+                visibleAppIDs: apps.compactMap {
+                    $0.appInfo.relativeBundlePath
+                },
+                prune: sharedModel.multiLCStatus != 2)
+        }
         .onChange(of: isHomeEditMode) { editing in
             if !editing {
                 // Wholly empty pages close up when edit
@@ -1842,7 +1855,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     visibleAppIDs: self.sharedModel.apps.compactMap {
                         $0.appInfo.relativeBundlePath
                     },
-                    prune: self.sharedModel.multiLCStatus != 2)
+                    prune: false)
             }
 
             self.installprogressVisible = false
