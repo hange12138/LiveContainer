@@ -167,6 +167,29 @@ struct LCHomePhoneLayout: Equatable {
         (screenWidth - sideInset * 2 - iconSize) / 3
     }
 
+    /// The Dock panel's frame on a screen of this
+    /// size: dockInset off the sides and the bottom.
+    func dockRect(screenSize: CGSize) -> CGRect {
+        CGRect(x: dockInset,
+               y: screenSize.height - dockInset - dockHeight,
+               width: screenSize.width - dockInset * 2,
+               height: dockHeight)
+    }
+
+    /// Centers of `count` Dock icons: one centered
+    /// group at dockPitch, as iOS and old zc's
+    /// HomeDock place them (three icons sit centered
+    /// in the full-width panel, not spread to its
+    /// edges). The Dock's rendering and a drag's
+    /// hover math share this, so the gap a drag opens
+    /// is the slot it lands in.
+    func dockSlotCenters(screenSize: CGSize, count: Int) -> [CGPoint] {
+        guard count > 0 else { return [] }
+        let rect = dockRect(screenSize: screenSize)
+        let firstX = screenSize.width / 2 - CGFloat(count - 1) / 2 * dockPitch
+        return (0..<count).map { CGPoint(x: firstX + CGFloat($0) * dockPitch, y: rect.midY) }
+    }
+
     static func portrait(_ size: CGSize) -> LCHomePhoneLayout {
         let width = min(size.width, size.height)
         let height = max(size.width, size.height)
@@ -232,20 +255,25 @@ struct LCHomePhoneLayout: Equatable {
 struct LCHomeGlassBackground: ViewModifier {
     let cornerRadius: CGFloat
     var isCapsule = false
+    /// Whether the glass reacts to touches, as a
+    /// button's does (old zc HomeGlass isInteractive:
+    /// clear glass made interactive, so a press
+    /// deforms and lights it like iOS's own pill).
+    /// Only works on a view that takes the touch
+    /// itself — the search pill is a Button for this.
+    var isInteractive = false
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+            let glass: Glass = colorScheme == .dark
+                ? .clear
+                : .clear.tint(LCHomeDesign.lightModeClearGlassTint)
+            let resolved = isInteractive ? glass.interactive() : glass
             if isCapsule {
-                content.glassEffect(
-                    colorScheme == .dark ? .clear : .clear.tint(LCHomeDesign.lightModeClearGlassTint),
-                    in: .capsule
-                )
+                content.glassEffect(resolved, in: Capsule())
             } else {
-                content.glassEffect(
-                    colorScheme == .dark ? .clear : .clear.tint(LCHomeDesign.lightModeClearGlassTint),
-                    in: RoundedRectangle(cornerRadius: cornerRadius)
-                )
+                content.glassEffect(resolved, in: RoundedRectangle(cornerRadius: cornerRadius))
             }
         } else {
             content.background {
@@ -268,8 +296,8 @@ struct LCHomeGlassBackground: ViewModifier {
 }
 
 extension View {
-    func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false) -> some View {
-        modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule))
+    func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false, isInteractive: Bool = false) -> some View {
+        modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule, isInteractive: isInteractive))
     }
 }
 
@@ -595,20 +623,36 @@ extension View {
 // MARK: - Search pill (old zc HomeSearchPill)
 
 /// The small glass "Search" pill above the dock
-/// (old zc HomeSearchPill): 30pt tall, magnifying
-/// glass + "搜索", clear glass. Tapping it opens
-/// Spotlight-style search (LCHomeSearchView), as on
-/// iOS — it does not expand into a field in place.
-/// Holding it grows it around the page dots, and
-/// dragging while holding scrubs the pages.
+/// (old zc HomeSearchPill + HomePillRow): 30pt tall,
+/// magnifying glass + "搜索", clear glass. It is a
+/// Button wearing interactive glass, as old zc makes
+/// it, so a press deforms and lights the glass the
+/// way iOS's own pill does — a plain view with a drag
+/// gesture on it never engages the interactive
+/// glass, which is why pressing it used to do
+/// nothing visible. Tapping opens Spotlight-style
+/// search (LCHomeSearchView). With more than one
+/// page, the page dots take its place while the
+/// pages move, in edit mode, and while it is held;
+/// dragging sideways while holding scrubs the pages
+/// (old zc HomePillRow's scrub, a high-priority drag
+/// over the button: a tap still reaches the button,
+/// once the finger moves the scrub takes over).
+/// Holding it still past a second is the hidden
+/// apps' unlock.
 struct LCHomeSearchPill: View {
     /// How many desktop pages there are, and which is
     /// showing — the dots a held pill displays.
     var pageCount: Int = 1
     var currentPage: Int = 0
-    /// Edit mode shows the dots in place of "搜索", as
-    /// on iOS, and a tap there does not open search.
+    /// The pages are moving or edit mode is on: the
+    /// dots show in place of "搜索", as on iOS.
     var showsDots: Bool = false
+    /// Whether a tap opens search: not in edit mode,
+    /// where the pill is only the page indicator. The
+    /// dots lingering after a page turn do not block
+    /// the tap.
+    var tapOpensSearch: Bool = true
     /// A quick tap: open search.
     let action: () -> Void
     /// Held past a second and released: the hidden
@@ -617,80 +661,110 @@ struct LCHomeSearchPill: View {
     /// so the hold still reads as the page indicator.
     var onLongHold: (() -> Void)? = nil
     /// Dragging sideways while holding scrubs through
-    /// the pages (old zc HomePillRow's scrub): the page
-    /// the finger has scrubbed to.
+    /// the pages: the page the finger has scrubbed to.
     var onScrubPage: ((Int) -> Void)? = nil
 
     @State private var isPressing = false
-    @State private var pressStartedAt: Date?
+    @State private var isScrubbing = false
     @State private var scrubStartPage = 0
+    @State private var suppressNextTap = false
 
     private var showsPageDots: Bool {
-        isPressing || showsDots
+        pageCount > 1 && (isPressing || isScrubbing || showsDots)
     }
 
     var body: some View {
-        Group {
-            if showsPageDots {
-                HStack(spacing: 7) {
-                    ForEach(0..<max(pageCount, 1), id: \.self) { page in
-                        Circle()
-                            .fill(page == currentPage ? Color.white : Color.white.opacity(0.4))
-                            .frame(width: 7, height: 7)
-                    }
-                }
-                .frame(height: LCHomeDesign.pillHeight)
-                .padding(.horizontal, 12)
-            } else {
-                HStack(spacing: LCHomeDesign.pillSpacing) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.system(size: LCHomeDesign.pillGlyphSize, weight: .semibold))
-                    Text("搜索")
-                        .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
-                }
-                .foregroundStyle(LCHomeDesign.pillTextColor)
-                .frame(height: LCHomeDesign.pillHeight)
-                .padding(.horizontal, LCHomeDesign.pillPadding)
+        Button {
+            if suppressNextTap {
+                suppressNextTap = false
+            } else if tapOpensSearch {
+                action()
             }
+        } label: {
+            Group {
+                if showsPageDots {
+                    HStack(spacing: 7) {
+                        ForEach(0..<pageCount, id: \.self) { page in
+                            Circle()
+                                .fill(page == currentPage ? Color.white : Color.white.opacity(0.4))
+                                .frame(width: 7, height: 7)
+                        }
+                    }
+                    .frame(height: LCHomeDesign.pillHeight)
+                    .padding(.horizontal, 12)
+                } else {
+                    HStack(spacing: LCHomeDesign.pillSpacing) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: LCHomeDesign.pillGlyphSize, weight: .semibold))
+                        Text("搜索")
+                            .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
+                    }
+                    .foregroundStyle(LCHomeDesign.pillTextColor)
+                    .frame(height: LCHomeDesign.pillHeight)
+                    .padding(.horizontal, LCHomeDesign.pillPadding)
+                }
+            }
+            .lcHomeGlass(cornerRadius: LCHomeDesign.pillHeight / 2, isCapsule: true, isInteractive: true)
+            // The press highlight over the glass: on
+            // iOS 26 the interactive glass lights
+            // itself; this keeps the same read on the
+            // fallback glass and under the dots.
+            .overlay {
+                Capsule()
+                    .fill(Color.white.opacity(isPressing || isScrubbing ? 0.16 : 0))
+                    .allowsHitTesting(false)
+            }
+            // A taller touch area than the pill, which
+            // is only 30 points high (old zc pads it to
+            // the minimum touch size the same way).
+            .padding(.vertical, 7)
+            .contentShape(Rectangle())
         }
-        .lcHomeGlass(cornerRadius: LCHomeDesign.pillHeight / 2, isCapsule: true)
-        .contentShape(Capsule())
-        // Held, the pill grows to about 1.6x around the
-        // page dots, as iOS's does; released, it settles
-        // back. The scale is visual only — the touch
-        // area stays the pill's own.
-        .scaleEffect(isPressing ? 1.6 : 1)
-        .animation(.spring(response: 0.32, dampingFraction: 0.72), value: isPressing)
+        .buttonStyle(.plain)
+        // The liquid press: the pill swells under the
+        // finger — wider than tall, springing a little
+        // past — and grows further around the dots
+        // while scrubbing, as iOS's does. The scale is
+        // visual only; the touch area stays put.
+        .scaleEffect(x: isScrubbing ? 1.55 : (isPressing ? 1.22 : 1),
+                     y: isScrubbing ? 1.55 : (isPressing ? 1.34 : 1))
+        .animation(.spring(response: 0.3, dampingFraction: 0.62), value: isPressing)
+        .animation(.spring(response: 0.32, dampingFraction: 0.72), value: isScrubbing)
         .animation(.easeInOut(duration: 0.2), value: showsPageDots)
-        // One drag gesture tells the three touches
-        // apart by time and travel, so none of them
-        // swallows another: a short still touch is the
-        // search tap, a held one shows (and scrubs) the
-        // dots, and a long hold is the hidden unlock.
-        .gesture(
-            DragGesture(minimumDistance: 0)
+        // Press state and the long hold, without
+        // stealing the tap: the pressing callback
+        // fires the moment the finger lands, and the
+        // hold completing suppresses the tap the
+        // button would otherwise fire on release.
+        .onLongPressGesture(minimumDuration: 1.2, maximumDistance: 24, pressing: { pressing in
+            isPressing = pressing
+            if pressing {
+                suppressNextTap = false
+            }
+        }, perform: {
+            suppressNextTap = true
+            onLongHold?()
+        })
+        // The scrub, over the button as in old zc: it
+        // needs 8 points of travel, so taps and holds
+        // are untouched, and it outranks the page
+        // swipe behind the pill.
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 8)
                 .onChanged { value in
-                    if pressStartedAt == nil {
-                        pressStartedAt = Date()
+                    if !isScrubbing {
+                        isScrubbing = true
                         scrubStartPage = currentPage
-                        isPressing = true
                     }
                     if pageCount > 1 {
-                        let scrubbed = scrubStartPage + Int((value.translation.width / 28).rounded())
+                        let scrubbed = scrubStartPage + Int((value.translation.width / 24).rounded())
                         onScrubPage?(min(max(scrubbed, 0), pageCount - 1))
                     }
                 }
-                .onEnded { value in
-                    let held = pressStartedAt.map { Date().timeIntervalSince($0) } ?? 0
-                    pressStartedAt = nil
-                    isPressing = false
-                    let travelled = max(abs(value.translation.width), abs(value.translation.height))
-                    if held >= 1.2, travelled < 24 {
-                        onLongHold?()
-                    } else if held < 0.35, travelled < 12, !showsDots {
-                        action()
-                    }
-                }
+                .onEnded { _ in
+                    isScrubbing = false
+                },
+            including: pageCount > 1 ? .all : .subviews
         )
         .accessibilityLabel(Text("搜索"))
         .accessibilityAddTraits(.isButton)
@@ -950,12 +1024,23 @@ struct LCHomeNavBarHidden: ViewModifier {
     }
 }
 
-/// Settings opening from its Dock icon (old zc
+/// Settings opening from its icon (old zc
 /// HomeScreenPresentation): on iOS 18+ a full-screen
 /// cover zooming out of the icon
 /// (navigationTransition .zoom, source marked with
-/// matchedTransitionSource on the Dock icon); before
-/// that, a plain sheet.
+/// matchedTransitionSource on the icon, in the Dock
+/// or on the desktop); before that, a plain sheet.
+///
+/// The presented screen is clipped to a continuous
+/// rounded rect with an opaque grouped background
+/// behind it. Unclipped, its square corners stuck
+/// out past the shrinking zoom on the way back —
+/// four obvious corners over the wallpaper. The
+/// clip's radius is in the screen's own coordinates,
+/// so it scales with the zoom: near full screen it
+/// matches the display's corners, and as the screen
+/// shrinks toward the icon the corners round in
+/// proportion, landing on the icon's own radius.
 struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     let namespace: Namespace.ID
@@ -966,6 +1051,9 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
         if #available(iOS 18.0, *) {
             content.fullScreenCover(isPresented: $isPresented, onDismiss: onDismiss) {
                 settingsContent()
+                    .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
+                    .clipShape(RoundedRectangle(cornerRadius: 44, style: .continuous))
+                    .shadow(color: .black.opacity(0.25), radius: 24, y: 8)
                     .navigationTransition(.zoom(sourceID: "lc.home.settings", in: namespace))
             }
         } else {

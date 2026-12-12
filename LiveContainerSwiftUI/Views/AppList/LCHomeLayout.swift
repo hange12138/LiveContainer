@@ -3,20 +3,27 @@
 //  LiveContainerSwiftUI
 //
 //  The home screen's own arrangement (2026-12-12, after
-//  zContainer / iOS): the order icons sit in and the
-//  folders they are grouped into, kept apart from the
-//  app sort order so dragging an icon around in edit
-//  mode sticks. An app is named by its
-//  relativeBundlePath — the folder its bundle lives in,
-//  stable across launches and unique per installed copy
-//  (the same bundle ID installed twice has two paths).
-//  The whole layout is one Codable value in the app
-//  group's defaults, so it survives relaunches and is
-//  shared with the extensions like the other home
-//  settings.
+//  zContainer / iOS): the order icons sit in, the
+//  folders they are grouped into, and what the Dock
+//  holds, kept apart from the app sort order so
+//  dragging an icon around in edit mode sticks. An app
+//  is named by its relativeBundlePath — the folder its
+//  bundle lives in, stable across launches and unique
+//  per installed copy (the same bundle ID installed
+//  twice has two paths). Settings is an item like any
+//  other, so it can be dragged out of the Dock onto
+//  the desktop and back without ever being lost; it
+//  starts in the Dock, as in old zc's HomeLayout
+//  (dock: [.settings]). Empty slots exist only to
+//  hold a page break the user made by dragging an
+//  icon to a new page past the last one. The whole
+//  layout is one Codable value in the app group's
+//  defaults, so it survives relaunches and is shared
+//  with the extensions like the other home settings.
 //
 
 import Combine
+import CoreGraphics
 import Foundation
 
 /// One folder on the home screen: its name and the apps
@@ -27,22 +34,30 @@ struct LCHomeFolder: Codable, Equatable, Identifiable {
     var appIDs: [String]
 }
 
-/// One place on the home screen: a single app, or a
-/// folder of apps. Pages are not stored — they fall out
-/// of the order and the screen's rows and columns, as
-/// on iOS, so a bigger screen simply packs more in.
+/// One place on the home screen or in the Dock: a
+/// single app, a folder of apps, Settings, or an empty
+/// slot holding a page break. Pages are not stored —
+/// they fall out of the order and the screen's rows
+/// and columns, as on iOS, so a bigger screen simply
+/// packs more in.
 enum LCHomeLayoutItem: Equatable, Identifiable {
     case app(String)
     case folder(LCHomeFolder)
+    case settings
+    case empty(String)
 
     /// Stable identity for SwiftUI and for drags: the
-    /// app's path, or the folder's own id.
+    /// app's path, or the folder's / slot's own id.
     var id: String {
         switch self {
         case .app(let appID):
             return "app:\(appID)"
         case .folder(let folder):
             return "folder:\(folder.id)"
+        case .settings:
+            return "settings"
+        case .empty(let slotID):
+            return "empty:\(slotID)"
         }
     }
 
@@ -56,6 +71,27 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
         return nil
     }
 
+    var isSettings: Bool {
+        if case .settings = self { return true }
+        return false
+    }
+
+    var isEmpty: Bool {
+        if case .empty = self { return true }
+        return false
+    }
+
+    /// Whether the Dock can hold this item: apps and
+    /// Settings, never a folder or an empty slot.
+    var isDockable: Bool {
+        switch self {
+        case .app, .settings:
+            return true
+        case .folder, .empty:
+            return false
+        }
+    }
+
     /// Every app this item stands for: itself, or the
     /// folder's contents.
     var allAppIDs: [String] {
@@ -64,6 +100,8 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
             return [appID]
         case .folder(let folder):
             return folder.appIDs
+        case .settings, .empty:
+            return []
         }
     }
 }
@@ -74,15 +112,20 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
 // without orphaning layouts already saved.
 extension LCHomeLayoutItem: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, appID, folder
+        case kind, appID, folder, slotID
     }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try container.decode(String.self, forKey: .kind)
-        if kind == "folder" {
+        switch kind {
+        case "folder":
             self = .folder(try container.decode(LCHomeFolder.self, forKey: .folder))
-        } else {
+        case "settings":
+            self = .settings
+        case "empty":
+            self = .empty(try container.decode(String.self, forKey: .slotID))
+        default:
             self = .app(try container.decode(String.self, forKey: .appID))
         }
     }
@@ -96,23 +139,126 @@ extension LCHomeLayoutItem: Codable {
         case .folder(let folder):
             try container.encode("folder", forKey: .kind)
             try container.encode(folder, forKey: .folder)
+        case .settings:
+            try container.encode("settings", forKey: .kind)
+        case .empty(let slotID):
+            try container.encode("empty", forKey: .kind)
+            try container.encode(slotID, forKey: .slotID)
         }
     }
 }
 
-/// The stored layout: just the items, in order.
+/// The stored layout: the desktop's items in order,
+/// and the Dock's. Layouts saved before the Dock was
+/// manual have no dock key; they decode with Settings
+/// alone in the Dock and every app left where it was
+/// on the desktop — the old automatic recent-apps
+/// Dock simply stops duplicating them.
 private struct LCHomeLayoutData: Codable {
     var items: [LCHomeLayoutItem]
+    var dock: [LCHomeLayoutItem]
+
+    private enum CodingKeys: String, CodingKey {
+        case items, dock
+    }
+
+    init(items: [LCHomeLayoutItem], dock: [LCHomeLayoutItem]) {
+        self.items = items
+        self.dock = dock
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        items = try container.decode([LCHomeLayoutItem].self, forKey: .items)
+        dock = try container.decodeIfPresent([LCHomeLayoutItem].self, forKey: .dock) ?? [.settings]
+    }
+}
+
+/// Where a dragged icon was picked up from.
+enum LCHomeDragSource {
+    case desktop
+    case dock
+}
+
+/// The one icon being dragged in edit mode, shared by
+/// the desktop pages and the Dock: whichever side
+/// picked the icon up feeds the finger's place here,
+/// the grid works out what it hovers (a slot, a folder
+/// target, the Dock, a screen edge), and a ghost of
+/// the icon follows the finger above everything, so
+/// it crosses pages and into the Dock without the
+/// cell it came from having to survive the trip.
+final class LCHomeDragCoordinator: ObservableObject {
+    @Published private(set) var draggingItemID: String?
+    @Published private(set) var source: LCHomeDragSource = .desktop
+    @Published private(set) var location: CGPoint = .zero
+    /// The Dock slot the drag hovers, worked out by
+    /// the grid (it owns the geometry): an insertion
+    /// index, or the slot a full Dock would swap with.
+    @Published var dockHoverIndex: Int?
+    /// The desktop item the drag is held over, in
+    /// stages: candidate (finger in its middle),
+    /// preview (held there a beat — the folder tile
+    /// shows), target (held longer — letting go makes
+    /// or joins the folder).
+    @Published var folderCandidateID: String?
+    @Published var folderPreviewID: String?
+    @Published var folderTargetID: String?
+    /// Bumped when a drag ends, with the finger's last
+    /// place: the grid watches this and resolves the
+    /// drop while the hover state above still stands,
+    /// then clears the drag.
+    @Published private(set) var dropGeneration = 0
+    private(set) var dropLocation: CGPoint = .zero
+
+    var isDragging: Bool { draggingItemID != nil }
+
+    func begin(itemID: String, source: LCHomeDragSource, location: CGPoint) {
+        draggingItemID = itemID
+        self.source = source
+        self.location = location
+        dockHoverIndex = nil
+        folderCandidateID = nil
+        folderPreviewID = nil
+        folderTargetID = nil
+    }
+
+    func update(location: CGPoint) {
+        self.location = location
+    }
+
+    func end(location: CGPoint) {
+        guard draggingItemID != nil else { return }
+        dropLocation = location
+        dropGeneration += 1
+    }
+
+    func clear() {
+        draggingItemID = nil
+        dockHoverIndex = nil
+        folderCandidateID = nil
+        folderPreviewID = nil
+        folderTargetID = nil
+    }
 }
 
 /// Owns the layout, saves every change, and keeps it
 /// in step with the apps that actually exist: a newly
-/// installed app joins the end (as on iOS), an
-/// uninstalled one leaves wherever it was, and a folder
-/// left with one app — or none — dissolves back into
-/// the desktop.
+/// installed app joins the end of the desktop (never
+/// the Dock, as on iOS), an uninstalled one leaves
+/// wherever it was — desktop, folder or Dock — and a
+/// folder left with one app, or none, dissolves back
+/// into the desktop. An app lives in exactly one
+/// place: the Dock's apps do not also sit on the
+/// desktop. Settings likewise lives in exactly one
+/// place, the Dock by default.
 final class LCHomeLayoutStore: ObservableObject {
     @Published private(set) var items: [LCHomeLayoutItem] = []
+    @Published private(set) var dockItems: [LCHomeLayoutItem] = [.settings]
+
+    /// An iPhone Dock's places, as on iOS and in old
+    /// zc's HomeLayout.dockCapacity.
+    static let dockCapacity = 4
 
     private static let storageKey = "LCHomeLayoutV1"
     private var defaults: UserDefaults { LCUtils.appGroupUserDefault }
@@ -121,20 +267,23 @@ final class LCHomeLayoutStore: ObservableObject {
         if let data = defaults.data(forKey: Self.storageKey),
            let decoded = try? JSONDecoder().decode(LCHomeLayoutData.self, from: data) {
             items = decoded.items
+            dockItems = decoded.dock
         }
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(LCHomeLayoutData(items: items)) {
+        if let data = try? JSONEncoder().encode(LCHomeLayoutData(items: items, dock: dockItems)) {
             defaults.set(data, forKey: Self.storageKey)
         }
     }
 
-    private func update(_ mutate: (inout [LCHomeLayoutItem]) -> Void) {
-        var next = items
-        mutate(&next)
-        guard next != items else { return }
-        items = next
+    private func update(_ mutate: (inout [LCHomeLayoutItem], inout [LCHomeLayoutItem]) -> Void) {
+        var nextItems = items
+        var nextDock = dockItems
+        mutate(&nextItems, &nextDock)
+        guard nextItems != items || nextDock != dockItems else { return }
+        items = nextItems
+        dockItems = nextDock
         save()
     }
 
@@ -143,9 +292,14 @@ final class LCHomeLayoutStore: ObservableObject {
     /// Reconciles the layout with the visible apps, in
     /// the order given (the sort order, which is also
     /// the order a first launch seeds the desktop in).
-    /// Apps already placed keep their place; new ones
-    /// append at the end; vanished ones are dropped,
-    /// dissolving any folder they leave too small.
+    /// Apps already placed keep their place — Dock
+    /// included; new ones append at the desktop's end;
+    /// vanished ones are dropped from wherever they
+    /// were, dissolving any folder they leave too
+    /// small. Settings is put back if it somehow went
+    /// missing: into the Dock while it has room, else
+    /// the desktop's end, so the way into Settings is
+    /// never lost.
     /// An empty list is ignored: the app list can be
     /// momentarily empty while it loads, and that must
     /// not wipe a saved arrangement.
@@ -156,15 +310,39 @@ final class LCHomeLayoutStore: ObservableObject {
     func reconcile(visibleAppIDs: [String], prune: Bool = true) {
         guard !visibleAppIDs.isEmpty else { return }
         let visible = Set(visibleAppIDs)
-        update { items in
+        update { items, dock in
             guard prune else {
-                let placed = Set(items.flatMap { $0.allAppIDs })
+                let placed = Set((items + dock).flatMap { $0.allAppIDs })
                 for appID in visibleAppIDs where !placed.contains(appID) {
                     items.append(.app(appID))
                 }
                 return
             }
             var placed = Set<String>()
+            var settingsPlaced = false
+
+            // The Dock first: it wins any duplicate, so
+            // an app (or Settings) dragged there is not
+            // also left standing on the desktop.
+            var nextDock: [LCHomeLayoutItem] = []
+            for item in dock {
+                switch item {
+                case .app(let appID):
+                    if visible.contains(appID), !placed.contains(appID),
+                       nextDock.count < Self.dockCapacity {
+                        placed.insert(appID)
+                        nextDock.append(item)
+                    }
+                case .settings:
+                    if !settingsPlaced, nextDock.count < Self.dockCapacity {
+                        settingsPlaced = true
+                        nextDock.append(item)
+                    }
+                case .folder, .empty:
+                    break
+                }
+            }
+
             var next: [LCHomeLayoutItem] = []
             for item in items {
                 switch item {
@@ -185,38 +363,60 @@ final class LCHomeLayoutStore: ObservableObject {
                         // and the app stands in its place.
                         next.append(.app(only))
                     }
+                case .settings:
+                    if !settingsPlaced {
+                        settingsPlaced = true
+                        next.append(item)
+                    }
+                case .empty:
+                    next.append(item)
                 }
             }
             for appID in visibleAppIDs where !placed.contains(appID) {
                 placed.insert(appID)
                 next.append(.app(appID))
             }
+            if !settingsPlaced {
+                if nextDock.count < Self.dockCapacity {
+                    nextDock.append(.settings)
+                } else {
+                    next.append(.settings)
+                }
+            }
             items = next
+            dock = nextDock
         }
     }
 
-    // MARK: Moving things around
+    // MARK: Moving things around the desktop
 
     /// Moves the item with `itemID` so it lands at
     /// `targetIndex` in the final order (clamped).
+    /// Landing on an empty slot swaps with it, so a
+    /// page break's gaps can be filled exactly.
     func move(itemID: String, toIndex targetIndex: Int) {
-        update { items in
+        update { items, _ in
             guard let from = items.firstIndex(where: { $0.id == itemID }) else { return }
+            let to = min(max(targetIndex, 0), items.count - 1)
+            if items[to].isEmpty, to != from {
+                items.swapAt(from, to)
+                return
+            }
             let item = items.remove(at: from)
-            let to = min(max(targetIndex, 0), items.count)
-            items.insert(item, at: to)
+            items.insert(item, at: min(max(targetIndex, 0), items.count))
         }
     }
 
-    /// Drops one app onto another item: onto an app it
-    /// makes a new folder in that app's place (the
-    /// target first, as on iOS), onto a folder it joins
-    /// the end of that folder. Returns the folder's id
-    /// when a folder was made or joined, else nil.
+    /// Drops one app onto another desktop item: onto
+    /// an app it makes a new folder in that app's
+    /// place (the target first, as on iOS), onto a
+    /// folder it joins the end of that folder. Returns
+    /// the folder's id when a folder was made or
+    /// joined, else nil.
     @discardableResult
     func dropApp(_ appID: String, ontoItemID targetID: String) -> String? {
         var result: String?
-        update { items in
+        update { items, _ in
             guard let from = items.firstIndex(where: { $0.appID == appID }),
                   let target = items.firstIndex(where: { $0.id == targetID }),
                   from != target else { return }
@@ -243,6 +443,8 @@ final class LCHomeLayoutStore: ObservableObject {
                     items.append(.folder(folder))
                 }
                 result = folder.id
+            case .settings, .empty:
+                break
             }
         }
         return result
@@ -256,7 +458,7 @@ final class LCHomeLayoutStore: ObservableObject {
     @discardableResult
     func removeFromFolder(appID: String, folderID: String) -> Bool {
         var folderSurvives = false
-        update { items in
+        update { items, _ in
             guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
                   var folder = items[place].folder,
                   folder.appIDs.contains(appID) else { return }
@@ -278,7 +480,7 @@ final class LCHomeLayoutStore: ObservableObject {
     /// Reorders inside a folder: the app lands at
     /// `targetIndex` within the folder (clamped).
     func moveInFolder(appID: String, folderID: String, toIndex targetIndex: Int) {
-        update { items in
+        update { items, _ in
             guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
                   var folder = items[place].folder,
                   let from = folder.appIDs.firstIndex(of: appID) else { return }
@@ -292,7 +494,7 @@ final class LCHomeLayoutStore: ObservableObject {
     func renameFolder(folderID: String, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        update { items in
+        update { items, _ in
             guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
                   var folder = items[place].folder else { return }
             folder.name = trimmed
@@ -303,7 +505,7 @@ final class LCHomeLayoutStore: ObservableObject {
     /// Dissolves a folder where it stands: its apps
     /// take its place on the desktop, in order.
     func dissolveFolder(folderID: String) {
-        update { items in
+        update { items, _ in
             guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
                   let folder = items[place].folder else { return }
             items.replaceSubrange(place...place, with: folder.appIDs.map { .app($0) })
@@ -312,5 +514,123 @@ final class LCHomeLayoutStore: ObservableObject {
 
     func folder(withID folderID: String) -> LCHomeFolder? {
         items.compactMap { $0.folder }.first { $0.id == folderID }
+    }
+
+    // MARK: The Dock
+
+    /// Whether an app sits in the Dock (and so not on
+    /// the desktop).
+    func isInDock(appID: String) -> Bool {
+        dockItems.contains { $0.appID == appID }
+    }
+
+    var settingsInDock: Bool {
+        dockItems.contains { $0.isSettings }
+    }
+
+    /// Moves a desktop app or Settings into the Dock
+    /// at `index`. A full Dock swaps: the icon at that
+    /// slot takes the dragged icon's desktop place, so
+    /// nothing is ever pushed off the home screen and
+    /// Settings dragged into a full Dock still lands
+    /// there. Folders and empty slots are refused.
+    @discardableResult
+    func moveToDock(itemID: String, at index: Int) -> Bool {
+        var moved = false
+        update { items, dock in
+            guard let from = items.firstIndex(where: { $0.id == itemID }),
+                  items[from].isDockable else { return }
+            let item = items[from]
+            if dock.count < Self.dockCapacity {
+                items.remove(at: from)
+                dock.insert(item, at: min(max(index, 0), dock.count))
+            } else {
+                let slot = min(max(index, 0), dock.count - 1)
+                items[from] = dock[slot]
+                dock[slot] = item
+            }
+            moved = true
+        }
+        return moved
+    }
+
+    /// Moves a Dock icon onto the desktop at
+    /// `targetIndex` (clamped; landing on an empty
+    /// slot fills it). Settings dragged out this way
+    /// stands on the desktop until dragged back.
+    @discardableResult
+    func moveFromDock(itemID: String, toIndex targetIndex: Int) -> Bool {
+        var moved = false
+        update { items, dock in
+            guard let from = dock.firstIndex(where: { $0.id == itemID }) else { return }
+            let item = dock.remove(at: from)
+            let to = min(max(targetIndex, 0), items.count)
+            if to < items.count, items[to].isEmpty {
+                items[to] = item
+            } else {
+                items.insert(item, at: to)
+            }
+            moved = true
+        }
+        return moved
+    }
+
+    /// Reorders inside the Dock: the icon lands at
+    /// `index` in the final order (clamped).
+    func moveWithinDock(itemID: String, toIndex index: Int) {
+        update { _, dock in
+            guard let from = dock.firstIndex(where: { $0.id == itemID }) else { return }
+            let item = dock.remove(at: from)
+            dock.insert(item, at: min(max(index, 0), dock.count))
+        }
+    }
+
+    /// Drops an icon — from the desktop or the Dock —
+    /// onto a fresh page past the last one: empty
+    /// slots pad the desktop out to the page's first
+    /// slot, and the icon stands there, as on iOS.
+    /// The gaps it leaves behind stay until the page
+    /// they are on is wholly empty and edit mode ends
+    /// (see removeEmptyPages).
+    func moveToNewPage(itemID: String, fromDock: Bool, perPage: Int) {
+        guard perPage > 0 else { return }
+        update { items, dock in
+            let item: LCHomeLayoutItem
+            if fromDock {
+                guard let from = dock.firstIndex(where: { $0.id == itemID }) else { return }
+                item = dock.remove(at: from)
+            } else {
+                guard let from = items.firstIndex(where: { $0.id == itemID }),
+                      !items[from].isEmpty else { return }
+                item = items.remove(at: from)
+            }
+            while items.count % perPage != 0 {
+                items.append(.empty(UUID().uuidString))
+            }
+            items.append(item)
+        }
+    }
+
+    /// Edit mode ending tidies wholly empty pages
+    /// away, as iOS does: their slots go and later
+    /// pages close up. A page with even one icon —
+    /// and the gaps around it — stays.
+    func removeEmptyPages(perPage: Int) {
+        guard perPage > 0 else { return }
+        update { items, _ in
+            var next: [LCHomeLayoutItem] = []
+            var index = 0
+            while index < items.count {
+                let page = Array(items[index..<min(index + perPage, items.count)])
+                if !page.allSatisfy({ $0.isEmpty }) {
+                    next.append(contentsOf: page)
+                }
+                index += perPage
+            }
+            while let last = next.last, last.isEmpty {
+                next.removeLast()
+            }
+            items = next
+        }
     }
 }

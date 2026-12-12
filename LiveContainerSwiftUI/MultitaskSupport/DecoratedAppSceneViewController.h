@@ -28,11 +28,29 @@ API_AVAILABLE(ios(16.0))
 /// half offers the installed apps to open beside it, unless another
 /// window already fills that half.
 - (void)snapToSlot:(NSInteger)slot showPicker:(BOOL)showPicker;
-/// A touch landed in the windows' host view at `point` (host
-/// coordinates), called from the host's hit test so touches on the
-/// guest app itself are seen too: expanded window controls collapse,
+/// The split screen shared by the two snapped windows: the first
+/// half's share of the screen along the split (0.5 when a pair
+/// starts), and the gap between the halves where the divider sits.
+@property(class, nonatomic, readonly) CGFloat splitRatio;
+@property(class, nonatomic, readonly) CGFloat splitGap;
+/// Whether a visible window fills each half of `hostView`, so the
+/// divider between them shows.
++ (BOOL)hasSplitPairInHostView:(UIView *)hostView;
+/// Moves the split to `ratio` (clamped so neither half gets too
+/// small), resizing both snapped windows with it. With
+/// `updateInsets`, the guests are told their new safe areas too —
+/// on the divider letting go, rather than on every move.
++ (void)setSplitRatio:(CGFloat)ratio inHostView:(UIView *)hostView animated:(BOOL)animated updateInsets:(BOOL)updateInsets;
+/// Swaps the two snapped windows between the halves, keeping each
+/// the size it had (the ratio flips with them).
++ (void)swapSplitWindowsInHostView:(UIView *)hostView;
+/// A touch landed at `point` (host coordinates), reported by the
+/// host's hit test and by its window-level touch observer, which
+/// never consumes the touch: expanded window controls collapse,
 /// revealed full-screen controls hide, and a touch on the clock area
 /// of the frontmost full-screen window reveals its controls.
+/// Touches inside the guest app itself never reach the host — the
+/// guest reports those separately (see the implementation).
 - (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost;
 /// A status bar tap, as UIStatusBarManager reports it. Returns YES
 /// when it showed or hid this window's controls (a tap on the clock

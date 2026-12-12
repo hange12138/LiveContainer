@@ -7,24 +7,53 @@
 #import "VirtualWindowsHostView.h"
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
+#include <notify.h>
 
-// The strip along the top of a floating window that drags it. There
-// is no window bar any more: the content is full-bleed and the
-// traffic-light capsule floats over its top-left corner, as in
-// zContainer. The capsule is the only window control.
-static const CGFloat LCWindowTopStripHeight = 36;
+// The strip along the top of a window that drags it, as in
+// zContainer: a transparent view over the content's top edge — the
+// app shows through it and is told to keep it clear (see
+// applyWindowedInsetsToSettings:) — with the traffic-light capsule
+// floating over its leading end. There is no window bar; the
+// capsule is the only window control. The strip is a real view
+// above the guest scene, not a gesture on the window: touches on
+// the scene go straight to the guest, past the window, so a
+// window-level gesture never sees a drag that starts on the app
+// (which is why the strip used to feel missing), while a view above
+// the scene provably receives its touches, as the tap-outside
+// scrim does. Full screen there is no strip and no drag.
+static const CGFloat LCWindowTopStripHeight = 44;
 static const CGFloat LCResizeHandleSize = 44;
 static const CGFloat LCWindowCornerRadius = 28;
 // The gap between the two halves of a split screen, where the
-// divider would go. As in zContainer's split-screen picker.
-static const CGFloat LCSplitGap = 10;
+// divider pill sits. Kept narrow; the divider's touch area reaches
+// into the windows around the pill instead.
+static const CGFloat LCSplitGap = 4;
+// The least room a half of a split screen gets along the split,
+// which bounds how far the divider slides.
+static const CGFloat LCSplitMinimumLength = 160;
+// How close to an edge the finger has to come for a dragged window
+// to snap there, as zContainer's snap manager has it. The bottom's
+// reaches furthest, since a finger holding a tall window's top
+// strip can't get near the bottom edge.
+static const CGFloat LCSnapTopZone = 44;
+static const CGFloat LCSnapBottomZone = 110;
+static const CGFloat LCSnapSideZone = 40;
 // How long the controls stay expanded when a window first opens,
-// before shrinking back to the small capsule on their own.
+// before shrinking back to the small capsule on their own. That is
+// the only timed collapse: controls opened by hand, and revealed
+// full-screen controls, stay until something else is touched.
 static const NSTimeInterval LCControlsFirstOpenDuration = 2.5;
-// How long revealed full-screen controls stay before hiding again
-// on their own (zContainer's reveal duration). A touch elsewhere
-// hides them sooner.
-static const NSTimeInterval LCControlsRevealDuration = 4.0;
+// A touch inside the guest app goes straight to it, past this
+// window, so the guest says so with a Darwin notification named
+// for its container, as zContainer's guest hook does
+// (UIApplication sendEvent: posting
+// "com.kdt.livecontainer.windowTouched.<dataUUID>"), and the
+// controls collapse for it without the touch being touched.
+static const char *LCWindowTouchedNotificationPrefix = "com.kdt.livecontainer.windowTouched.";
+// The first half's share of the screen along the split, shared by
+// the two snapped windows and the divider between them. A new pair
+// starts even; the divider moves it; swapping flips it.
+static CGFloat LCSplitRatio = 0.5;
 // The clock area of the status bar, from the leading safe area:
 // a touch there reveals a full-screen window's controls. Kept to
 // the time itself so it does not cover the app's own top-left UI.
@@ -64,7 +93,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 @end
 
-@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate>
+@interface DecoratedAppSceneViewController() <UIContextMenuInteractionDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) UIPanGestureRecognizer *moveGesture;
 @property(nonatomic, readwrite) NSString* dataUUID;
@@ -107,6 +136,17 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 @property(nonatomic) NSInteger splitPickerSlot;
 @property(nonatomic) bool isAppTerminationRequested;
 @property(nonatomic) BOOL isMinimizing;
+/// The transparent drag strip over the content's top edge.
+@property(nonatomic) UIView *topStripView;
+/// The half this window was dragged out of, while a drag runs, so
+/// letting go over the other half swaps with its window.
+@property(nonatomic) NSInteger dragOriginSlot;
+/// The Darwin-notification registration for guest-app touches.
+@property(nonatomic) int guestTouchNotifyToken;
+@property(nonatomic) BOOL isListeningForGuestTouches;
+/// Whether the capsule's long-press menu is up: touches on it
+/// must not collapse the controls under it.
+@property(nonatomic) BOOL lightsMenuUp;
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action;
 - (void)layoutTrafficLightsAnimated:(BOOL)animated;
 - (void)setLightsExpanded:(BOOL)expanded animated:(BOOL)animated;
@@ -124,6 +164,12 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 - (void)dismissSplitPicker;
 - (NSArray<UIMenuElement *> *)windowMenuElements;
 - (void)applyWindowedInsetsToSettings:(UIMutableApplicationSceneSettings *)settings;
+- (void)refreshSplitDivider;
+- (void)raiseWindowForTouch;
+- (DecoratedAppSceneViewController *)windowInSnapSlot:(NSInteger)slot;
+- (void)relayoutSplitFrameAnimated:(BOOL)animated updateInsets:(BOOL)updateInsets;
+- (void)listenForGuestTouches;
+- (void)guestAppWasTouched;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -160,6 +206,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         _snapSlot = pendingSplitSlot;
         _isMaximized = NO;
     }
+    [self listenForGuestTouches];
     _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
     self.title = windowName;
     [self setupDecoratedView];
@@ -261,12 +308,19 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             self.view.transform = CGAffineTransformIdentity;
         } completion:nil];
     }
+    // Opening straight into a half completes the pair: the divider
+    // between the halves shows from the start.
+    [self refreshSplitDivider];
 
     return self;
 }
 
 - (void)dealloc {
     self.lightsTimerGeneration++;
+    if (self.isListeningForGuestTouches) {
+        self.isListeningForGuestTouches = NO;
+        notify_cancel(self.guestTouchNotifyToken);
+    }
 }
 
 - (void)viewDidLayoutSubviews {
@@ -365,18 +419,16 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willDisplayMenuForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
     // Using the menu is interacting with the controls: no timed
-    // collapse or hide while it is up.
+    // first-open collapse while it is up.
     [self cancelLightsAutoDismiss];
+    self.lightsMenuUp = YES;
+    [self raiseWindowForTouch];
 }
 
 - (void)contextMenuInteraction:(UIContextMenuInteraction *)interaction willEndForConfiguration:(UIContextMenuConfiguration *)configuration animator:(id<UIContextMenuInteractionAnimating>)animator {
-    // Dismissed without picking anything, revealed full-screen
-    // controls go back to hiding on their own after a while. A
-    // picked item has already changed the state (and with it the
-    // controls), so this only re-arms while still full screen.
-    if (self.isMaximized && self.lightsRevealed) {
-        [self scheduleLightsAutoDismissAfter:LCControlsRevealDuration];
-    }
+    // Nothing to re-arm: revealed full-screen controls stay until
+    // something else is touched, menu or no menu.
+    self.lightsMenuUp = NO;
 }
 
 #pragma mark - Traffic-light capsule
@@ -407,12 +459,14 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     CGSize capsuleSize = expanded ? CGSizeMake(80, 32) : CGSizeMake(41, 22);
     CGPoint origin = expanded ? CGPointMake(12, 10) : CGPointMake(31.5, 15);
     BOOL fillsArea = self.isMaximized || self.snapSlot != 0;
+    CGFloat statusBarClearance = 0;
     if (fillsArea) {
         origin.x += self.view.safeAreaInsets.left;
         CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
         UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
         if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
-            origin.y += MAX(CGRectGetHeight(statusBar.statusBarFrame) - 2, 0);
+            statusBarClearance = MAX(CGRectGetHeight(statusBar.statusBarFrame) - 2, 0);
+            origin.y += statusBarClearance;
         }
     }
     CGFloat dotSide = expanded ? 18 : 6;
@@ -427,6 +481,15 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         [UIColor colorWithRed:0.933 green:0.761 blue:0.380 alpha:1],
         [UIColor colorWithRed:0.478 green:0.765 blue:0.380 alpha:1],
     ];
+    // The drag strip runs the window's whole top edge under the
+    // capsule, full screen nowhere.
+    if (self.topStripView) {
+        // In the top half the strip sits below the status bar with
+        // the capsule, where a finger can actually reach it; the
+        // guest's top inset covers both.
+        self.topStripView.frame = CGRectMake(0, statusBarClearance, self.view.bounds.size.width, LCWindowTopStripHeight);
+        self.topStripView.hidden = self.isMaximized;
+    }
     void (^changes)(void) = ^{
         self.lightsView.frame = CGRectMake(origin.x, origin.y, capsuleSize.width, capsuleSize.height);
         self.lightsGlassView.frame = self.lightsView.bounds;
@@ -480,6 +543,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     // near the capsule to a button). Expanding by hand cancels
     // the first-open timer: it stays open until something else
     // is touched or a button runs.
+    [self raiseWindowForTouch];
     if (!self.lightsExpanded) {
         [self cancelLightsAutoDismiss];
         [self setLightsExpanded:YES animated:YES];
@@ -487,8 +551,27 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 
 /// Whether the capsule shows at all: always over a small or split
-/// window, full screen only while revealed.
+/// window, full screen only while revealed. The drag strip and the
+/// guest's top inset follow the same state: both are there whenever
+/// the window is not full screen, so the app keeps the strip clear
+/// and the capsule floats in the clear space.
 - (void)updateLightsVisibility {
+    if (self.topStripView) {
+        self.topStripView.hidden = self.isMaximized;
+        [self.view bringSubviewToFront:self.topStripView];
+    }
+    if (self.appSceneVC) {
+        UIEdgeInsets insets = UIEdgeInsetsMake(self.isMaximized ? 0 : LCWindowTopStripHeight, 0, 0, 0);
+        if (!UIEdgeInsetsEqualToEdgeInsets(self.appSceneVC.additionalSafeAreaInsets, insets)) {
+            self.appSceneVC.additionalSafeAreaInsets = insets;
+        }
+    }
+    // The tap-outside scrim, while up, stays over the strip (its
+    // tap collapses the dock instead of dragging the window) and
+    // under the controls.
+    if (self.tapOutsideScrim) {
+        [self.view bringSubviewToFront:self.tapOutsideScrim];
+    }
     if (!self.lightsView) return;
     BOOL shows = !self.isMaximized || self.lightsRevealed;
     self.lightsView.hidden = !shows;
@@ -496,6 +579,23 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     [self.view bringSubviewToFront:self.lightsView];
     [self.view bringSubviewToFront:self.resizeHandle];
     [self layoutTrafficLightsAnimated:NO];
+}
+
+/// Brings the window to the front for a touch on it, keeping the
+/// split divider above both halves.
+- (void)raiseWindowForTouch {
+    if (self.view.hidden || !self.view.superview) return;
+    [self.view.superview bringSubviewToFront:self.view];
+    [self refreshSplitDivider];
+}
+
+/// Asks the host view to show, hide or reposition the divider
+/// between the snapped windows.
+- (void)refreshSplitDivider {
+    UIView *hostView = self.view.superview;
+    if ([hostView isKindOfClass:VirtualWindowsHostView.class]) {
+        [(VirtualWindowsHostView *)hostView refreshSplitDivider];
+    }
 }
 
 /// Something else was touched: expanded controls shrink back to
@@ -512,11 +612,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 }
 
 /// Shows the controls over a full-screen window, expanded so one
-/// tap acts — asking for them was the tap that opens them — then
-/// hides them again after a while unless touched elsewhere first
-/// or interacted with.
+/// tap acts — asking for them was the tap that opens them. They
+/// stay showing, with no timed hide, until something else is
+/// touched: the app, the desktop, another window, or the status
+/// bar again.
 - (void)revealLights {
     if (!self.isMaximized) return;
+    [self cancelLightsAutoDismiss];
     self.lightsRevealed = YES;
     self.lastLightsTransitionTime = NSDate.timeIntervalSinceReferenceDate;
     [self.view bringSubviewToFront:self.lightsView];
@@ -526,7 +628,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     [UIView animateWithDuration:0.2 animations:^{
         self.lightsView.alpha = 1;
     }];
-    [self scheduleLightsAutoDismissAfter:LCControlsRevealDuration];
 }
 
 - (void)hideRevealedLights {
@@ -550,11 +651,11 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf || generation != strongSelf.lightsTimerGeneration) return;
         if (strongSelf.view.hidden) return;
-        if (strongSelf.isMaximized) {
-            if (strongSelf.lightsRevealed) {
-                [strongSelf hideRevealedLights];
-            }
-        } else if (strongSelf.lightsExpanded) {
+        // Only a small or split window's first-open expansion is
+        // timed. Revealed full-screen controls never hide on a
+        // timer, and neither do controls opened by hand (opening
+        // them cancels the pending timer).
+        if (!strongSelf.isMaximized && strongSelf.lightsExpanded) {
             [strongSelf setLightsExpanded:NO animated:YES];
         }
     });
@@ -564,13 +665,57 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     self.lightsTimerGeneration++;
 }
 
-/// A touch anywhere in the windows' host view, reported by its
-/// hit test. This is how touches on the guest app itself — which
-/// go straight to its scene, past this window — still close the
-/// controls, and how a touch outside the window does. The touch
-/// itself is never consumed here.
+/// Listens for the guest app's touch notification (see the prefix
+/// above). A touch inside the app is the one touch the host can
+/// never see itself: it goes straight to the guest's scene, past
+/// the host view, its hit test and any window-level gesture. The
+/// guest posting this is what lets expanded controls collapse —
+/// and revealed full-screen controls hide — when the app itself is
+/// touched, with the touch reaching the app untouched.
+- (void)listenForGuestTouches {
+    if (!self.dataUUID.length) return;
+    NSString *name = [NSString stringWithFormat:@"%s%@", LCWindowTouchedNotificationPrefix, self.dataUUID];
+    __weak typeof(self) weakSelf = self;
+    int token = 0;
+    uint32_t status = notify_register_dispatch(name.UTF8String, &token, dispatch_get_main_queue(), ^(int receivedToken) {
+        [weakSelf guestAppWasTouched];
+    });
+    if (status == NOTIFY_STATUS_OK) {
+        self.guestTouchNotifyToken = token;
+        self.isListeningForGuestTouches = YES;
+    }
+}
+
+/// The guest app was touched: its window comes to the front and
+/// every window's controls close — this one's expanded capsule
+/// shrinks, revealed full-screen controls hide, and so do any other
+/// window's, since something else was touched for them. The touch
+/// itself already reached the app; nothing here consumes or moves
+/// it.
+- (void)guestAppWasTouched {
+    if (self.view.hidden || self.view.alpha < 0.1) return;
+    // The touch that revealed full-screen controls from the clock
+    // area may also reach the guest under it; it must not hide
+    // them again in the same instant.
+    if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) return;
+    for (UIView *subview in self.view.superview.subviews) {
+        DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
+        if ([other isKindOfClass:DecoratedAppSceneViewController.class] && other != self && !other.lightsMenuUp) {
+            [other dismissLights];
+        }
+    }
+    if (!self.lightsMenuUp) {
+        [self dismissLights];
+    }
+    [self raiseWindowForTouch];
+}
+
+/// A touch anywhere else, reported by the host view's hit test and
+/// by its window-level touch observer (which sees the desktop, the
+/// dock and other windows, and consumes nothing). Touches inside
+/// the guest app arrive through guestAppWasTouched instead.
 - (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost {
-    if (self.view.hidden || self.view.alpha < 0.1 || !self.lightsView) return;
+    if (self.view.hidden || self.view.alpha < 0.1 || !self.lightsView || self.lightsMenuUp) return;
     // One touch can be hit-tested more than once; the transition
     // it just caused must not be undone by its own second look.
     if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) return;
@@ -675,16 +820,6 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     [fixedPositionContentView addSubview:self.contentView];
 
-    // The drag gesture sits on the window view and its delegate
-    // only lets it begin in the top strip, clear of the capsule:
-    // touches elsewhere in the window belong to the app.
-    UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
-    moveGesture.minimumNumberOfTouches = 1;
-    moveGesture.maximumNumberOfTouches = 1;
-    moveGesture.delegate = self;
-    self.moveGesture = moveGesture;
-    [self.view addGestureRecognizer:moveGesture];
-
     // Resize handle (idea stolen from Notes debugging window).
     // Hidden full screen and in a half, where the frame is the
     // screen's or the split's to decide.
@@ -704,6 +839,29 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     [self.view insertSubview:_appSceneVC.view atIndex:0];
     _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
     _appSceneVC.view.backgroundColor = UIColor.systemBackgroundColor;
+
+    // The drag strip: a transparent view over the content's whole
+    // top edge, above the guest scene and below the capsule (added
+    // after setup) and the resize handle. It shows the app through
+    // it — the guest is told to keep this strip clear, so its own
+    // top UI sits below it — and takes the touches that drag the
+    // window, which a gesture on the window itself never sees
+    // because scene touches go straight to the guest. The faintest
+    // tint, not fully clear: fully clear views do not claim touches
+    // in this window stack (see the tap-outside scrim). Touches
+    // below the strip are the app's, untouched. Full screen the
+    // strip hides and the app has its whole top edge.
+    UIView *topStrip = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.bounds.size.width, LCWindowTopStripHeight)];
+    topStrip.backgroundColor = [UIColor colorWithWhite:1 alpha:0.01];
+    topStrip.hidden = _isMaximized;
+    UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
+    moveGesture.minimumNumberOfTouches = 1;
+    moveGesture.maximumNumberOfTouches = 1;
+    self.moveGesture = moveGesture;
+    [topStrip addGestureRecognizer:moveGesture];
+    [self.view addSubview:topStrip];
+    self.topStripView = topStrip;
+    [self.view bringSubviewToFront:self.resizeHandle];
 
     [self updateVerticalConstraintsAnimated:NO];
     [NSLayoutConstraint activateConstraints:@[
@@ -804,44 +962,152 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 #pragma mark - Split screen
 
-// The frame a snapped window fills: one half of the whole host
++ (CGFloat)splitRatio {
+    return LCSplitRatio;
+}
+
++ (CGFloat)splitGap {
+    return LCSplitGap;
+}
+
+/// The visible window filling `slot` in `hostView`, if any. A
+/// maximized window keeps its slot for the way back but does not
+/// fill the half meanwhile.
++ (DecoratedAppSceneViewController *)windowInSnapSlot:(NSInteger)slot hostView:(UIView *)hostView excluding:(DecoratedAppSceneViewController *)excluded {
+    for (UIView *subview in hostView.subviews) {
+        if (subview.hidden || subview.alpha < 0.1) continue;
+        DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
+        if ([other isKindOfClass:DecoratedAppSceneViewController.class]
+            && other != excluded && !other.isMaximized && other.snapSlot == slot) {
+            return other;
+        }
+    }
+    return nil;
+}
+
+- (DecoratedAppSceneViewController *)windowInSnapSlot:(NSInteger)slot {
+    return [DecoratedAppSceneViewController windowInSnapSlot:slot hostView:self.view.superview excluding:self];
+}
+
++ (BOOL)hasSplitPairInHostView:(UIView *)hostView {
+    return [self windowInSnapSlot:1 hostView:hostView excluding:nil] != nil
+        && [self windowInSnapSlot:2 hostView:hostView excluding:nil] != nil;
+}
+
+/// The ratio kept so both halves get at least the least room a
+/// half gets along the split.
++ (CGFloat)clampedSplitRatio:(CGFloat)ratio length:(CGFloat)length {
+    if (length <= 0) return 0.5;
+    CGFloat minimum = MIN(0.45, (LCSplitMinimumLength + LCSplitGap / 2) / length);
+    return MAX(minimum, MIN(1 - minimum, ratio));
+}
+
++ (void)setSplitRatio:(CGFloat)ratio inHostView:(UIView *)hostView animated:(BOOL)animated updateInsets:(BOOL)updateInsets {
+    if (!hostView) return;
+    BOOL stacksVertically = hostView.bounds.size.height >= hostView.bounds.size.width;
+    CGFloat length = stacksVertically ? hostView.bounds.size.height : hostView.bounds.size.width;
+    LCSplitRatio = [self clampedSplitRatio:ratio length:length];
+    for (NSInteger slot = 1; slot <= 2; slot++) {
+        DecoratedAppSceneViewController *window = [self windowInSnapSlot:slot hostView:hostView excluding:nil];
+        [window relayoutSplitFrameAnimated:animated updateInsets:updateInsets];
+    }
+    if ([hostView isKindOfClass:VirtualWindowsHostView.class]) {
+        [(VirtualWindowsHostView *)hostView refreshSplitDividerAnimated:animated];
+    }
+}
+
++ (void)swapSplitWindowsInHostView:(UIView *)hostView {
+    DecoratedAppSceneViewController *first = [self windowInSnapSlot:1 hostView:hostView excluding:nil];
+    DecoratedAppSceneViewController *second = [self windowInSnapSlot:2 hostView:hostView excluding:nil];
+    if (!first || !second) return;
+    [first dismissLights];
+    [second dismissLights];
+    first.snapSlot = 2;
+    second.snapSlot = 1;
+    // Each window keeps the size it had; the split flips with them.
+    LCSplitRatio = 1 - LCSplitRatio;
+    [first relayoutSplitFrameAnimated:YES updateInsets:YES];
+    [second relayoutSplitFrameAnimated:YES updateInsets:YES];
+    [[[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight] impactOccurred];
+    if ([hostView isKindOfClass:VirtualWindowsHostView.class]) {
+        [(VirtualWindowsHostView *)hostView refreshSplitDividerAnimated:YES];
+    }
+}
+
+/// Puts a snapped window in the frame its half now has — as the
+/// divider moves, the halves swap, or the screen rotates — and
+/// optionally tells the guest its new safe area.
+- (void)relayoutSplitFrameAnimated:(BOOL)animated updateInsets:(BOOL)updateInsets {
+    if (self.snapSlot == 0 || self.isMaximized) return;
+    CGRect frame = [self snapFrameForSlot:self.snapSlot];
+    void (^place)(void) = ^{
+        self.view.frame = frame;
+        [self updateWindowCornerMask];
+        [self.view layoutIfNeeded];
+        [self layoutTrafficLightsAnimated:NO];
+    };
+    void (^finish)(void) = ^{
+        [self updateLightsVisibility];
+        if (updateInsets) {
+            __weak typeof(self) weakSelf = self;
+            [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+                [weakSelf applyWindowedInsetsToSettings:settings];
+            }];
+        }
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:place completion:^(BOOL finished) {
+            finish();
+        }];
+    } else {
+        place();
+        finish();
+    }
+}
+
+// The frame a snapped window fills: its share of the whole host
 // view — edge to edge, status bar and Dynamic Island area
-// included, with the split gap between the halves. The guest is
-// told the safe area it covers (applyWindowedInsetsToSettings:),
-// so its own layout keeps clear of the status bar.
+// included, nothing avoided — with the narrow split gap between
+// the halves where the divider pill sits. The guest is told the
+// safe area it covers (applyWindowedInsetsToSettings:), so its
+// own layout keeps clear of the status bar.
 - (CGRect)snapFrameForSlot:(NSInteger)slot {
     UIView *hostView = self.view.superview;
     CGRect host = hostView ? hostView.bounds : self.view.window.bounds;
+    // Clamped for this length too, so a rotation into a shorter
+    // split never leaves a half below the least room.
+    CGFloat length = host.size.height >= host.size.width ? host.size.height : host.size.width;
+    CGFloat ratio = [DecoratedAppSceneViewController clampedSplitRatio:LCSplitRatio length:length];
     if (host.size.height >= host.size.width) {
-        CGFloat middle = round(host.size.height / 2);
+        CGFloat split = round(host.size.height * ratio);
         if (slot == 1) {
-            return CGRectMake(host.origin.x, host.origin.y, host.size.width, middle - LCSplitGap / 2);
+            return CGRectMake(host.origin.x, host.origin.y, host.size.width, split - LCSplitGap / 2);
         }
-        CGFloat y = host.origin.y + middle + LCSplitGap / 2;
+        CGFloat y = host.origin.y + split + LCSplitGap / 2;
         return CGRectMake(host.origin.x, y, host.size.width, CGRectGetMaxY(host) - y);
     }
-    CGFloat middle = round(host.size.width / 2);
+    CGFloat split = round(host.size.width * ratio);
     if (slot == 1) {
-        return CGRectMake(host.origin.x, host.origin.y, middle - LCSplitGap / 2, host.size.height);
+        return CGRectMake(host.origin.x, host.origin.y, split - LCSplitGap / 2, host.size.height);
     }
-    CGFloat x = host.origin.x + middle + LCSplitGap / 2;
+    CGFloat x = host.origin.x + split + LCSplitGap / 2;
     return CGRectMake(x, host.origin.y, CGRectGetMaxX(host) - x, host.size.height);
 }
 
 // Which half a finger at `location` (in the host view) would snap
-// to, or 0 away from the edges. The edge band is 24pt, so a drag
-// has to reach the edge itself rather than merely come near it.
+// to, or 0 away from the edges: the top 44pt, the bottom 110pt
+// (a finger holding the top strip of a tall window can't reach
+// the bottom edge), 40pt at the sides in landscape.
 - (NSInteger)snapSlotForFingerLocation:(CGPoint)location {
     UIView *hostView = self.view.superview;
     if (!hostView) return 0;
     CGRect host = hostView.bounds;
-    CGFloat edge = 24;
     if (host.size.height >= host.size.width) {
-        if (location.y <= host.origin.y + edge) return 1;
-        if (location.y >= CGRectGetMaxY(host) - edge) return 2;
+        if (location.y <= host.origin.y + LCSnapTopZone) return 1;
+        if (location.y >= CGRectGetMaxY(host) - LCSnapBottomZone) return 2;
     } else {
-        if (location.x <= host.origin.x + edge) return 1;
-        if (location.x >= CGRectGetMaxX(host) - edge) return 2;
+        if (location.x <= host.origin.x + LCSnapSideZone) return 1;
+        if (location.x >= CGRectGetMaxX(host) - LCSnapSideZone) return 2;
     }
     return 0;
 }
@@ -876,6 +1142,22 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 // window already fills it.
 - (void)snapToSlot:(NSInteger)slot showPicker:(BOOL)showPicker {
     if (slot != 1 && slot != 2) return;
+    // A half already filled: from the other half this swaps with
+    // its window; from a floating or full-screen window, that
+    // window floats again to make room, as zContainer's snap
+    // manager has it. Two windows never share a half.
+    DecoratedAppSceneViewController *occupant = [self windowInSnapSlot:slot];
+    if (occupant) {
+        if (self.snapSlot == 3 - slot && !self.isMaximized) {
+            [DecoratedAppSceneViewController swapSplitWindowsInHostView:self.view.superview];
+            return;
+        }
+        [occupant restoreSmallWindow];
+    } else if (![self windowInSnapSlot:3 - slot]) {
+        // No partner yet: a new split starts even, whatever share
+        // a previous pair ended on.
+        LCSplitRatio = 0.5;
+    }
     [self dismissLights];
     [self hideSnapPreview];
     [self dismissSplitPicker];
@@ -910,6 +1192,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             [weakSelf applyWindowedInsetsToSettings:settings];
         }];
     }];
+    [self refreshSplitDivider];
     if (showPicker) {
         [self showSplitPickerForOtherHalf];
     }
@@ -917,15 +1200,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 /// Whether another visible window already fills `slot`.
 - (BOOL)isSnapSlotOccupied:(NSInteger)slot {
-    for (UIView *subview in self.view.superview.subviews) {
-        if (subview == self.view || subview.hidden || subview.alpha < 0.1) continue;
-        DecoratedAppSceneViewController *other = (id)subview._viewDelegate;
-        if ([other isKindOfClass:DecoratedAppSceneViewController.class]
-            && !other.isMaximized && other.snapSlot == slot) {
-            return YES;
-        }
-    }
-    return NO;
+    return [self windowInSnapSlot:slot] != nil;
 }
 
 // The other half while it waits for its app: a home-screen-style
@@ -1028,6 +1303,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         frame = CGRectMake(center.x - size.width / 2, center.y - size.height / 2, size.width, size.height);
     }
     [self.view.superview bringSubviewToFront:self.view];
+    [self refreshSplitDivider];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
@@ -1052,6 +1328,9 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     [self cancelLightsAutoDismiss];
     [self hideSnapPreview];
     [self dismissSplitPicker];
+    // The divider goes with the pair; refresh once the window is
+    // actually gone too (appSceneVCAppDidExit:).
+    [self refreshSplitDivider];
     _isAppTerminationRequested = true;
     if ([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
@@ -1087,6 +1366,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             [self setTapOutsideScrimVisible:NO];
             self.view.transform = CGAffineTransformIdentity;
             [self.view.superview sendSubviewToBack:self.view];
+            [self refreshSplitDivider];
             [[MultitaskDockManager shared] updateStatusBarFix];
         }];
         return;
@@ -1112,12 +1392,14 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         self.view.layer.cornerRadius = origCornerRadius;
         self.view.transform = CGAffineTransformIdentity;
         [self.view.superview sendSubviewToBack:self.view];
+        [self refreshSplitDivider];
         [[MultitaskDockManager shared] updateStatusBarFix];
     }];
 }
 
 - (void)minimizeWindowPiP {
     [self dismissSplitPicker];
+    [self refreshSplitDivider];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.alpha = 0;
     } completion:^(BOOL finished) {
@@ -1130,7 +1412,9 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.hidden = NO;
         self.view.alpha = 1;
-    } completion:nil];
+    } completion:^(BOOL finished) {
+        [self refreshSplitDivider];
+    }];
 }
 
 // The green button and the menu's 全屏: full screen from a small
@@ -1154,6 +1438,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
         }
         [self updateVerticalConstraints];
+        [self refreshSplitDivider];
         __weak typeof(self) weakSelf = self;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
@@ -1168,6 +1453,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
             [self updateLightsVisibility];
+            [self refreshSplitDivider];
             [[MultitaskDockManager shared] updateStatusBarFix];
         }];
     } else {
@@ -1181,6 +1467,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             self.lightsRevealed = NO;
             [self setLightsExpanded:NO animated:NO];
             [self updateVerticalConstraints];
+            [self refreshSplitDivider];
 
             self.view.layer.borderWidth = 0;
             self.view.layer.cornerRadius = 0;
@@ -1196,6 +1483,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
             [self updateLightsVisibility];
+            [self refreshSplitDivider];
             [[MultitaskDockManager shared] updateStatusBarFix];
         }];
     }
@@ -1217,7 +1505,11 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         // No exit animation: whether the red dot closed it or the
         // app exited on its own, the window is simply removed.
         self.view.hidden = YES;
+        UIView *hostView = self.view.superview;
         [self.view removeFromSuperview];
+        if ([hostView isKindOfClass:VirtualWindowsHostView.class]) {
+            [(VirtualWindowsHostView *)hostView refreshSplitDivider];
+        }
 
         if (skipTerminationScreen) {
             [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
@@ -1333,21 +1625,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 #pragma mark - Drag and resize
 
-// The window drags from the top strip of its content, clear of
-// the capsule (expanded it ends 92pt in, plus touch slop), so
-// taps there still reach the buttons and the rest of the app
-// keeps its touches. Full screen there is no drag.
-- (BOOL)gestureRecognizerShouldBegin:(UIGestureRecognizer *)gestureRecognizer {
-    if (gestureRecognizer != self.moveGesture) return YES;
-    if (self.isMaximized) return NO;
-    CGPoint location = [gestureRecognizer locationInView:self.view];
-    CGSize size = self.view.bounds.size;
-    CGRect stripRect = CGRectMake(110, 0, MAX(0, size.width - 110), LCWindowTopStripHeight);
-    if (!CGRectContainsPoint(stripRect, location)) return NO;
-    if (self.resizeHandle && CGRectContainsPoint(self.resizeHandle.frame, location)) return NO;
-    return YES;
-}
-
+// The window drags by the transparent strip along its top edge
+// (topStripView, above the guest scene and below the capsule, so
+// capsule taps still reach the buttons and everything below the
+// strip is the app's). Dragging to the top or bottom of the
+// screen previews the half it would fill; letting go there snaps
+// it into that half and offers the apps for the other half.
+// Full screen the strip is hidden and there is no drag.
 - (void)moveWindow:(UIPanGestureRecognizer*)sender {
     if (_isMaximized) return;
 
@@ -1355,23 +1639,29 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     if (sender.state == UIGestureRecognizerStateBegan) {
         [self dismissLights];
         [self dismissSplitPicker];
+        [self raiseWindowForTouch];
+        self.dragOriginSlot = self.snapSlot;
         if (self.snapSlot == 0) {
             // The floating frame this drag started from, so a
             // snap at the end of it can return here.
             self.frameBeforeSnap = self.view.frame;
-        }
-        if (self.snapSlot != 0) {
+        } else {
             // Dragging a snapped window takes it out of its half,
-            // back at its small-window size under the finger;
-            // letting go at an edge snaps it again (below), so
-            // split and small window are both reachable by drag.
+            // back at its small-window size under the finger at
+            // the same point along its top strip; letting go at
+            // an edge snaps it again (below), so split and small
+            // window are both reachable by drag.
+            CGRect snapped = self.view.frame;
+            CGSize size = CGRectIsEmpty(self.frameBeforeSnap) ? snapped.size : self.frameBeforeSnap.size;
+            CGFloat along = snapped.size.width > 0 ? (finger.x - CGRectGetMinX(snapped)) / snapped.size.width : 0.5;
+            along = MAX(0, MIN(1, along));
             self.snapSlot = 0;
             self.resizeHandle.alpha = 1;
             [self updateWindowCornerMask];
-            if (!CGRectIsEmpty(self.frameBeforeSnap)) {
-                CGSize size = self.frameBeforeSnap.size;
-                self.view.frame = CGRectMake(finger.x - size.width / 2, finger.y - LCWindowTopStripHeight / 2, size.width, size.height);
-            }
+            self.view.frame = CGRectMake(finger.x - along * size.width,
+                                         finger.y - LCWindowTopStripHeight / 2,
+                                         size.width, size.height);
+            [self refreshSplitDivider];
             __weak typeof(self) weakSelf = self;
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
                 [weakSelf applyWindowedInsetsToSettings:settings];
@@ -1379,13 +1669,13 @@ static const CGFloat LCControlsHotZoneWidth = 120;
         }
     }
 
-    CGPoint point = [sender translationInView:self.view];
-    [sender setTranslation:CGPointZero inView:self.view];
+    CGPoint point = [sender translationInView:self.view.superview];
+    [sender setTranslation:CGPointZero inView:self.view.superview];
 
     self.view.center = CGPointMake(self.view.center.x + point.x, self.view.center.y + point.y);
     [self updateOriginalFrame];
 
-    if (sender.state == UIGestureRecognizerStateChanged) {
+    if (sender.state == UIGestureRecognizerStateBegan || sender.state == UIGestureRecognizerStateChanged) {
         NSInteger slot = [self snapSlotForFingerLocation:finger];
         if (slot != 0) {
             [self showSnapPreviewForSlot:slot];
@@ -1399,13 +1689,20 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             // frameBeforeSnap must stay the floating frame from
             // before this drag reached the edge.
             CGRect floatingFrame = self.frameBeforeSnap;
+            if (self.dragOriginSlot == 3 - slot && [self windowInSnapSlot:slot]) {
+                // Dragged from one half onto the other: the two
+                // windows swap halves instead of one floating.
+                self.snapSlot = self.dragOriginSlot;
+            }
             [self snapToSlot:slot showPicker:YES];
             if (!CGRectIsEmpty(floatingFrame)) {
                 self.frameBeforeSnap = floatingFrame;
             }
         }
+        self.dragOriginSlot = 0;
     } else if (sender.state == UIGestureRecognizerStateCancelled || sender.state == UIGestureRecognizerStateFailed) {
         [self hideSnapPreview];
+        self.dragOriginSlot = 0;
     }
 }
 
@@ -1414,6 +1711,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     if (sender.state == UIGestureRecognizerStateBegan) {
         [self dismissLights];
         [self hideSnapPreview];
+        [self raiseWindowForTouch];
     }
 
     CGPoint point = [sender translationInView:self.view];
@@ -1428,12 +1726,12 @@ static const CGFloat LCControlsHotZoneWidth = 120;
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     [super touchesBegan:touches withEvent:event];
-    // A touch on the window but not its controls closes them, as
-    // a touch on the app does (the host hit test covers those).
-    // The host hit test runs first for the same touch, so a
+    // A touch on the window but not its controls — the drag strip
+    // included — closes them, as a touch on the app does. The
+    // host's touch observer runs for the same touch too, so a
     // transition it just made is not undone here.
     if (NSDate.timeIntervalSinceReferenceDate - self.lastLightsTransitionTime < 0.35) {
-        [self.view.superview bringSubviewToFront:self.view];
+        [self raiseWindowForTouch];
         return;
     }
     for (UITouch *touch in touches) {
@@ -1444,7 +1742,7 @@ static const CGFloat LCControlsHotZoneWidth = 120;
             break;
         }
     }
-    [self.view.superview bringSubviewToFront:self.view];
+    [self raiseWindowForTouch];
 }
 
 #pragma mark - Layout and scene settings
@@ -1513,15 +1811,20 @@ static const CGFloat LCControlsHotZoneWidth = 120;
     self.view.frame = maxFrame;
 }
 
-/// What a windowed guest is told about the screen around it: a
-/// floating small window covers none of it, so no insets; a half
-/// of a split screen covers the status bar or home indicator on
-/// its side, so it gets the safe area it covers and its own
-/// layout keeps clear of them.
+/// What a windowed guest is told about the screen around it: the
+/// drag strip along the window's top, which its layout keeps
+/// clear so the capsule floats over empty space and the strip
+/// never covers its top UI; and, in a half of a split screen, the
+/// status bar or home indicator that half covers. The halves
+/// themselves still fill the screen edge to edge, Dynamic Island
+/// area included — only the guest's own layout keeps clear.
 - (void)applyWindowedInsetsToSettings:(UIMutableApplicationSceneSettings *)settings {
     UIEdgeInsets insets = UIEdgeInsetsZero;
     if (self.snapSlot != 0 && !self.isMaximized) {
         insets = self.view.safeAreaInsets;
+    }
+    if (!self.isMaximized) {
+        insets.top += LCWindowTopStripHeight;
     }
     insets = UIEdgeInsetsMake(insets.top/_scaleRatio, insets.left/_scaleRatio, insets.bottom/_scaleRatio, insets.right/_scaleRatio);
     settings.peripheryInsets = insets;
