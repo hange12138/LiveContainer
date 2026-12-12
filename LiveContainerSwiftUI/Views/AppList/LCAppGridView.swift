@@ -1048,8 +1048,8 @@ struct LCAppGridView: View {
            currentPage < normalPageCount {
             candidate = mergeCandidate(at: location, draggingID: draggingID)
         }
-        if let candidate,
-           items.first(where: { $0.id == candidate })?.folder?.id == blockedMergeFolderID {
+        if let candidateID = candidate,
+           items.first(where: { $0.id == candidateID })?.folder?.id == blockedMergeFolderID {
             candidate = nil
         } else if blockedMergeFolderID != nil {
             blockedMergeFolderID = nil
@@ -2009,7 +2009,7 @@ struct LCHomeFolderTile: View {
 /// from empty desktop — never from the press alone.
 /// (Running apps used to wear a red close badge here;
 /// the desktop no longer shows one.)
-private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDragInteractionDelegate {
+final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDragInteractionDelegate {
     struct RibbonSpec: Equatable {
         var shared = false
         var jit = false
