@@ -605,6 +605,21 @@ struct LCHomeJiggle: ViewModifier {
     }
 }
 
+/// A jiggle seed that is the same for the same icon
+/// every time: String.hashValue is salted per
+/// process and, worse, a slot-identified cell handed
+/// a new icon changed phase mid-swing — one of the
+/// reorder flickers. FNV-1a over the id, as old zc
+/// seeds from the item id.
+func lcHomeStableSeed(_ id: String) -> Int {
+    var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+    for byte in id.utf8 {
+        hash ^= UInt64(byte)
+        hash = hash &* 0x0000_0100_0000_01b3
+    }
+    return Int(truncatingIfNeeded: hash)
+}
+
 extension View {
     func lcHomeJiggle(isActive: Bool, seed: Int) -> some View {
         modifier(LCHomeJiggle(isActive: isActive, seed: seed))
@@ -1457,7 +1472,14 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     private func present() {
         let model = LCSettingsZoomModel(iconFrame: iconFrame(), isDarkIcon: isDarkIcon)
         model.onProgress = { progress in
-            backdropProgress = progress
+            // Gate the edge swipe's per-frame values:
+            // the desktop layer re-renders on each
+            // write, so only real movement lands.
+            // The endpoints always land.
+            if abs(progress - backdropProgress) > 0.0015
+                || progress == 0 || progress == 1 {
+                backdropProgress = progress
+            }
         }
         model.onClosed = {
             isPresented = false
@@ -1584,19 +1606,20 @@ private final class LCSettingsZoomModel: ObservableObject {
         edgeDragTranslation = 0
     }
 
-    /// The panel follows the finger 1:1 (never left
-    /// of rest) under the host's UIKit transform;
-    /// here the travel is only remembered, unpublished,
-    /// for the release decision. Nothing SwiftUI
-    /// observes changes while the finger moves — no
-    /// Settings list re-render, no desktop backdrop
-    /// update per frame — which is what makes the
-    /// swipe track smoothly. The icon layer un-sinks
-    /// when the release decides, in the same spring
-    /// as the panel, instead of easing per frame.
-    func updateEdgeDrag(translation: CGFloat, width: CGFloat) {
+    /// The panel follows the finger under the host's
+    /// UIKit transform; here the travel is remembered,
+    /// unpublished, for the release decision, and the
+    /// shrink's progress drives the desktop icon
+    /// layer's scale 1:1 with the finger, as the
+    /// system zoom's interactive return does in
+    /// zContainer. The Settings list itself never
+    /// re-renders per frame — that was the stutter —
+    /// and the backdrop write is gated where it lands.
+    func updateEdgeDrag(translation: CGFloat, width: CGFloat,
+                        shrinkProgress: Double) {
         guard isEdgeDragging else { return }
         edgeDragTranslation = max(translation, 0)
+        onProgress?(min(max(shrinkProgress, 0), 1))
     }
 
     /// Let go: past roughly a quarter of the screen
@@ -1688,8 +1711,9 @@ private final class LCSettingsZoomPresenter: ObservableObject {
         host.onEdgeDragBegan = { [weak model] in
             model?.beginEdgeDrag()
         }
-        host.onEdgeDragChanged = { [weak model] translation, width in
-            model?.updateEdgeDrag(translation: translation, width: width)
+        host.onEdgeDragChanged = { [weak model] translation, width, shrinkProgress in
+            model?.updateEdgeDrag(translation: translation, width: width,
+                                  shrinkProgress: shrinkProgress)
         }
         host.settingsIconFrame = model.iconFrame
         host.onEdgeDragEnded = { [weak model] translation, velocity, width, shrinkProgress, shrinkDragOffset in
@@ -1758,8 +1782,11 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
     var onDismissRequest: (() -> Void)?
     var onEdgeDragShouldBegin: (() -> Bool)?
     var onEdgeDragBegan: (() -> Void)?
-    /// Finger travel right and the host's width.
-    var onEdgeDragChanged: ((CGFloat, CGFloat) -> Void)?
+    /// Finger travel right, the host's width, and
+    /// the shrink progress the swipe has reached,
+    /// so the desktop icon layer un-sinks with the
+    /// finger.
+    var onEdgeDragChanged: ((CGFloat, CGFloat, Double) -> Void)?
     /// Finger travel right, its velocity right in
     /// points per second, the host's width, and the
     /// morph progress / drag offset the swipe's
@@ -1799,6 +1826,8 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
             view.layer.removeAllAnimations()
             onEdgeDragBegan?()
             applyEdgeDragTransform(translation)
+            onEdgeDragChanged?(translation, view.bounds.width,
+                               edgeDragShrinkState(max(translation, 0)).progress)
         case .changed:
             // The panel follows the finger by UIKit
             // transform alone. Publishing the offset
@@ -1808,7 +1837,8 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
             // stutter. The model only remembers the
             // travel for the release decision.
             applyEdgeDragTransform(translation)
-            onEdgeDragChanged?(translation, view.bounds.width)
+            onEdgeDragChanged?(translation, view.bounds.width,
+                               edgeDragShrinkState(max(translation, 0)).progress)
         case .ended:
             let shrink = edgeDragShrinkState(max(translation, 0))
             let closing = onEdgeDragEnded?(translation,

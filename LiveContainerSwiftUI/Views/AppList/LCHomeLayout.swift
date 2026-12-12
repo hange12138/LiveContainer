@@ -202,6 +202,12 @@ final class LCHomeDragCoordinator: ObservableObject {
     @Published private(set) var draggingItemID: String?
     @Published private(set) var source: LCHomeDragSource = .desktop
     @Published private(set) var location: CGPoint = .zero
+    /// Icon centre minus finger at pickup (old zc's
+    /// grabOffset): location is always the dragged
+    /// icon's centre, so grabbing an icon by its edge
+    /// does not make the ghost and every judgement
+    /// jump to the finger.
+    private var grabOffset: CGSize = .zero
     /// The Dock slot the drag hovers, worked out by
     /// the grid (it owns the geometry): an insertion
     /// index, or the slot a full Dock would swap with.
@@ -248,10 +254,15 @@ final class LCHomeDragCoordinator: ObservableObject {
         menuDragFolderID = nil
     }
 
-    func begin(itemID: String, source: LCHomeDragSource, location: CGPoint) {
+    func begin(itemID: String, source: LCHomeDragSource, location: CGPoint,
+               iconCenter: CGPoint? = nil) {
         draggingItemID = itemID
         self.source = source
-        self.location = location
+        grabOffset = iconCenter.map {
+            CGSize(width: $0.x - location.x, height: $0.y - location.y)
+        } ?? .zero
+        self.location = CGPoint(x: location.x + grabOffset.width,
+                                y: location.y + grabOffset.height)
         dockHoverIndex = nil
         folderCandidateID = nil
         folderPreviewID = nil
@@ -259,17 +270,20 @@ final class LCHomeDragCoordinator: ObservableObject {
     }
 
     func update(location: CGPoint) {
-        self.location = location
+        self.location = CGPoint(x: location.x + grabOffset.width,
+                                y: location.y + grabOffset.height)
     }
 
     func end(location: CGPoint) {
         guard draggingItemID != nil else { return }
-        dropLocation = location
+        dropLocation = CGPoint(x: location.x + grabOffset.width,
+                               y: location.y + grabOffset.height)
         dropGeneration += 1
     }
 
     func clear() {
         draggingItemID = nil
+        grabOffset = .zero
         dockHoverIndex = nil
         folderCandidateID = nil
         folderPreviewID = nil

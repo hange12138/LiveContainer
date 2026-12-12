@@ -58,8 +58,10 @@ API_AVAILABLE(ios(16.0))
 /// separately (see the implementation).
 - (void)hostViewDidReceiveTouchAtPoint:(CGPoint)point isFrontmost:(BOOL)isFrontmost;
 /// A status bar tap, as UIStatusBarManager reports it. Returns YES
-/// only while the controls are expanded, shrinking them back to
-/// the small capsule; otherwise the tap is the guest app's
+/// when consumed: expanded controls shrink back to the small
+/// capsule, and with the small capsule under the clock a tap in
+/// the left stretch expands it instead of scrolling the guest
+/// to the top. Otherwise the tap is the guest app's
 /// scroll-to-top, as in a plain full-screen app.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action;
 

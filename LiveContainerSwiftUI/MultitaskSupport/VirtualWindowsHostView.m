@@ -314,6 +314,33 @@ static const CGFloat LCSplitDetentReach = 0.05;
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
     DecoratedAppSceneViewController *decoratedVC = [self frontmostWindowVC];
     if (!decoratedVC) return NO;
+    // The frontmost window answers first: expanded controls
+    // shrink on any status bar tap, and a small capsule under
+    // the clock expands on a tap in its left stretch instead
+    // of scrolling the guest to the top (see Decorated).
+    if ([decoratedVC handleStatusBarTapAction:action]) {
+        return YES;
+    }
+    // In a split the bottom half can be frontmost while the
+    // capsule under the clock belongs to the top half: offer
+    // the tap there too, so aiming at that capsule still
+    // expands it rather than scrolling the bottom guest. A
+    // floating window in front keeps the tap for itself —
+    // the covered split window must not answer through it.
+    if (decoratedVC.snapSlot == 2 && !decoratedVC.isMaximized) {
+        for (UIView *subview in self.subviews.reverseObjectEnumerator) {
+            if (subview.hidden || subview.alpha < 0.1) continue;
+            DecoratedAppSceneViewController *candidate = (id)subview._viewDelegate;
+            if ([candidate isKindOfClass:DecoratedAppSceneViewController.class]
+                && candidate != decoratedVC
+                && (candidate.isMaximized || candidate.snapSlot == 1)) {
+                if ([candidate handleStatusBarTapAction:action]) {
+                    return YES;
+                }
+                break;
+            }
+        }
+    }
     // shouldForwardTapAction goes NO whenever a touch hit-tests
     // to this host view itself — which a touch on a full-screen
     // guest does, since scene touches go straight to the guest
@@ -323,15 +350,10 @@ static const CGFloat LCSplitDetentReach = 0.05;
     // had just been touched on its capsule and still forwarded.
     // A maximized frontmost window always answers the status
     // bar; the gate only keeps a desktop tap from scrolling a
-    // small or split guest to the top. The small capsule needs
-    // no tap of its own: it stays showing below the clock, so
-    // the tap is the guest's, as in a plain full-screen app —
-    // unless the controls are expanded, when the tap is a touch
-    // elsewhere and shrinks them instead.
+    // small or split guest to the top. Whatever neither window
+    // consumed — the right stretch of the band included — is
+    // the guest's scroll-to-top, as in a plain full-screen app.
     if (!self.shouldForwardTapAction && !decoratedVC.isMaximized) return NO;
-    if ([decoratedVC handleStatusBarTapAction:action]) {
-        return YES;
-    }
     [decoratedVC.appSceneVC handleStatusBarTapAction:action];
     return YES;
 }

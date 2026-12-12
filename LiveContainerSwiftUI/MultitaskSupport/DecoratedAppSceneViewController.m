@@ -539,7 +539,13 @@ static CGFloat LCSplitRatio = 0.5;
     BOOL fillsArea = self.isMaximized || self.snapSlot != 0;
     CGFloat statusBarClearance = 0;
     if (fillsArea) {
-        origin.x += self.view.safeAreaInsets.left;
+        // A window filling an area sits 6pt further
+        // left than a floating one: at the small
+        // window's x the capsule's centre landed
+        // under the clock's left end, and taps aimed
+        // at it kept hitting the time instead. The
+        // height is unchanged.
+        origin.x += self.view.safeAreaInsets.left - 6;
         CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
         UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
         if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
@@ -794,15 +800,51 @@ static CGFloat LCSplitRatio = 0.5;
     [self cancelLightsAutoDismiss];
 }
 
-/// A status bar tap is a touch elsewhere: while the controls are
-/// expanded it shrinks them back to the small capsule and is
-/// consumed, so the guest does not also scroll to the top. With
-/// the small capsule showing — full screen included, below the
-/// clock — the tap is not the controls' at all and passes to the
-/// guest as in a plain full-screen app.
+/// A status bar tap never reaches this window as a touch — the
+/// system intercepts the whole status bar band, which the
+/// capsule now overlaps (its top sits a few points inside the
+/// band, just under the clock). So the tap is sorted out here:
+/// while the controls are expanded, any status bar tap shrinks
+/// them and is consumed, as a touch elsewhere does. With the
+/// small capsule showing under the clock (full screen, or the
+/// top half of a split), a tap in the left stretch — the clock
+/// and the capsule's own ground — expands the controls and is
+/// consumed, the way tapping the clock revealed them before
+/// they became always-showing; without this, aiming at the
+/// capsule and landing a few points high scrolled the guest
+/// to the top instead. A tap further right stays the guest's
+/// scroll-to-top, as in a plain full-screen app.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
-    if (!self.lightsExpanded || self.view.hidden || self.lightsMenuUp) return NO;
-    [self dismissLights];
+    if (self.view.hidden) return NO;
+    if (self.lightsMenuUp) return YES;
+    if (self.lightsExpanded) {
+        [self dismissLights];
+        return YES;
+    }
+    // Only a capsule standing under the clock owns the left
+    // stretch: full screen, or the top half of a split.
+    if (!self.isMaximized && self.snapSlot != 1) return NO;
+    CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
+    UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
+    if (windowTop >= 1 || !statusBar || statusBar.isStatusBarHidden) return NO;
+    // The tap's x, when the action carries it (the private
+    // key the old tap-the-clock reveal read). Without it the
+    // whole band is consumed: never scrolling the guest from
+    // the capsule's ground matters more than keeping the
+    // right stretch's scroll-to-top on such a system.
+    NSNumber *tapX = nil;
+    @try {
+        id value = [action valueForKey:@"xPosition"];
+        if ([value isKindOfClass:NSNumber.class]) tapX = value;
+    } @catch (NSException *exception) {
+    }
+    CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
+    // The clock plus the expanded capsule's hit ground and a
+    // margin; follows the capsule when a landscape safe area
+    // pushes it right.
+    CGFloat threshold = MAX(110, CGRectGetMinX(capsule) - 9 + 80 + 12);
+    if (tapX && tapX.doubleValue > threshold) return NO;
+    [self lightsCapsuleTapped];
     return YES;
 }
 

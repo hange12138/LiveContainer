@@ -693,6 +693,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     currentPage: $homePage,
                     isEditMode: isHomeEditMode,
                     pruneLayout: sharedModel.multiLCStatus != 2,
+                    isSettingsIconHidden: sharedModel.showSettingsSheet,
                     onUnlockHidden: { Task { await authenticateUser() } },
                     onEnterEditMode: { enterHomeEditMode() },
                     onEnterEditModeAfterMenu: { enterHomeEditMode(afterMenu: true) },
@@ -1057,8 +1058,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     Color.clear
                         .frame(width: layout.iconSize, height: layout.iconSize)
                 case .item(let item):
+                    // Settings hides while its panel is
+                    // open, leaving its Dock place empty
+                    // as in old zc; opacity only, so the
+                    // slot and its frame stay put.
                     dockIcon(item, size: layout.iconSize)
-                        .opacity(homeDragCoordinator.draggingItemID == item.id ? 0 : 1)
+                        .opacity(homeDragCoordinator.draggingItemID == item.id
+                                 || (item.isSettings && sharedModel.showSettingsSheet)
+                                 ? 0 : 1)
+                        .animation(nil, value: sharedModel.showSettingsSheet)
+                        .allowsHitTesting(!(item.isSettings && sharedModel.showSettingsSheet))
                 }
             }
         }
@@ -1134,7 +1143,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .shadow(color: .black.opacity(isSwapTarget ? 0.35 : 0), radius: 10, y: 4)
         .animation(.spring(response: 0.3, dampingFraction: 0.72), value: isSwapTarget)
         .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
-                      seed: item.id.hashValue)
+                      seed: lcHomeStableSeed(item.id))
         .background {
             // Remember the icon's window frame: Settings
             // zooms out of its Dock slot, and a running
@@ -1153,7 +1162,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             DragGesture(minimumDistance: 4, coordinateSpace: .global)
                 .onChanged { value in
                     if homeDragCoordinator.draggingItemID != item.id {
-                        homeDragCoordinator.begin(itemID: item.id, source: .dock, location: value.location)
+                        homeDragCoordinator.begin(
+                            itemID: item.id, source: .dock, location: value.location,
+                            iconCenter: dockIconFrames[item.id].map {
+                                CGPoint(x: $0.midX, y: $0.midY)
+                            })
                     } else {
                         homeDragCoordinator.update(location: value.location)
                     }
