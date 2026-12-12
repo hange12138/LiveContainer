@@ -721,6 +721,23 @@ struct LCHomeProgressPie: View {
 /// window host uses; leaving edit mode clears only
 /// an override this probe itself set, so a guest
 /// window's own status-bar fix is never stomped.
+///
+/// The SwiftUI preference itself, for the outermost
+/// view: statusBarHidden is iOS 16+, so before that
+/// the older statusBar(hidden:) carries it (the
+/// deployment target is 15).
+struct LCHomeStatusBarHiddenPreference: ViewModifier {
+    let isHidden: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.statusBarHidden(isHidden)
+        } else {
+            content.statusBar(hidden: isHidden)
+        }
+    }
+}
+
 struct LCHomeStatusBarVisibility: UIViewRepresentable {
     let isHidden: Bool
 
@@ -1362,16 +1379,23 @@ struct LCHomeNavBarHidden: ViewModifier {
 /// at the icon, flattening only as it reaches the
 /// screen's edges, so at rest it fills the display
 /// with no corner slivers). The desktop behind is
-/// untouched by the morph: the caller blurs the
-/// wallpaper and scales only the icon layer a
-/// little, driven by `backdropProgress`, so the
-/// wallpaper itself never scales.
+/// untouched by the morph: the wallpaper stays
+/// completely still (no scale, blur or dimming —
+/// animating a full-screen blur stuttered on
+/// device) and the caller scales only the icon
+/// layer a little, driven by `backdropProgress`.
 ///
 /// Settings' own close button calls dismiss(); the
 /// host intercepts that and runs the shrink first,
-/// then actually dismisses. There is no swipe-down
-/// dismissal — the close button is the way out, as
-/// it already was alongside the zoom.
+/// then actually dismisses. A left-edge swipe on
+/// Settings' root page also goes back to the
+/// desktop, as in zContainer: the panel follows
+/// the finger right, and letting go past a
+/// threshold (or flicking) shrinks it back into
+/// its icon, while letting go short of it springs
+/// the panel back. On a pushed page the same edge
+/// swipe stays the navigation pop, and there is
+/// no swipe-down dismissal.
 struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     /// The Settings icon's frame in window
@@ -1382,8 +1406,9 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     /// the morph starts from the icon as drawn.
     let isDarkIcon: Bool
     /// 0 on the desktop, 1 with Settings fully open:
-    /// the caller blurs the wallpaper and scales the
-    /// icon layer by this, in step with the morph.
+    /// the caller scales the icon layer by this, in
+    /// step with the morph and with an edge swipe.
+    /// The wallpaper is not driven by it at all.
     @Binding var backdropProgress: Double
     let onDismiss: () -> Void
     @ViewBuilder let settingsContent: () -> SettingsContent
@@ -1420,6 +1445,15 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
 /// icon instead of vanishing mid-flight.
 private final class LCSettingsZoomModel: ObservableObject {
     @Published var progress: Double = 0
+    /// How far a left-edge swipe has pulled the open
+    /// panel right, in points, following the finger
+    /// 1:1. Kept apart from `progress` so the panel
+    /// tracks the finger sideways instead of
+    /// shrinking toward the icon under it; the
+    /// content view weights it by progress, so when
+    /// the shrink runs the offset melts away and
+    /// the panel still lands exactly in its icon.
+    @Published var dragOffset: CGFloat = 0
     let iconFrame: CGRect?
     let isDarkIcon: Bool
     var onProgress: ((Double) -> Void)?
@@ -1430,7 +1464,22 @@ private final class LCSettingsZoomModel: ObservableObject {
 
     private var wantsOpen = false
     private var isClosing = false
+    private var isEdgeDragging = false
+    /// The open spring has landed. An edge swipe
+    /// grabbed mid-growth would offset a panel that
+    /// is still flying out of its icon, so the
+    /// gesture only arms once Settings is at rest.
+    private var isSettledOpen = false
     private var finishWorkItem: DispatchWorkItem?
+    private var settleWorkItem: DispatchWorkItem?
+
+    /// Whether a left-edge swipe may start now:
+    /// Settings fully open and at rest, not already
+    /// shrinking away. The host also checks the
+    /// navigation depth before letting it begin.
+    var canEdgeDrag: Bool {
+        wantsOpen && isSettledOpen && !isClosing
+    }
 
     init(iconFrame: CGRect?, isDarkIcon: Bool) {
         self.iconFrame = iconFrame
@@ -1440,20 +1489,40 @@ private final class LCSettingsZoomModel: ObservableObject {
     func requestOpen() {
         wantsOpen = true
         isClosing = false
+        isEdgeDragging = false
+        isSettledOpen = false
         finishWorkItem?.cancel()
         finishWorkItem = nil
+        settleWorkItem?.cancel()
         withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
             progress = 1
+            dragOffset = 0
             onProgress?(1)
         }
+        let settle = DispatchWorkItem { [weak self] in
+            self?.isSettledOpen = true
+        }
+        settleWorkItem = settle
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: settle)
     }
 
     func close() {
         guard wantsOpen || progress > 0, !isClosing else { return }
         wantsOpen = false
         isClosing = true
+        isEdgeDragging = false
+        isSettledOpen = false
+        settleWorkItem?.cancel()
+        settleWorkItem = nil
         withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
             progress = 0
+            // An edge swipe that earned the close
+            // leaves the panel pulled right; the
+            // offset springs away with the shrink
+            // (the content weights it by progress),
+            // so the panel glides from under the
+            // finger back into its icon.
+            dragOffset = 0
             onProgress?(0)
         }
         let work = DispatchWorkItem { [weak self] in
@@ -1461,6 +1530,62 @@ private final class LCSettingsZoomModel: ObservableObject {
         }
         finishWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+    }
+
+    // MARK: Left-edge swipe back to the desktop
+
+    func beginEdgeDrag() {
+        guard canEdgeDrag else { return }
+        isEdgeDragging = true
+    }
+
+    /// The panel follows the finger 1:1 (never left
+    /// of rest), and the icon layer un-sinks in
+    /// step: backdropProgress eases from 1 toward 0
+    /// across a screenful of travel, so the desktop
+    /// is already partway back before the finger
+    /// lets go. The wallpaper is not involved.
+    func updateEdgeDrag(translation: CGFloat, width: CGFloat) {
+        guard isEdgeDragging else { return }
+        dragOffset = max(translation, 0)
+        let fraction = width > 0
+            ? min(max(dragOffset / width, 0), 1) : 0
+        onProgress?(1 - Double(fraction))
+    }
+
+    /// Let go: past roughly a quarter of the screen
+    /// (capped, so wide screens do not demand a
+    /// long pull), or flicked right, the swipe has
+    /// earned the close and the panel shrinks into
+    /// its icon from where the finger left it.
+    /// Short of that it springs back to full screen.
+    func endEdgeDrag(translation: CGFloat, velocity: CGFloat, width: CGFloat) {
+        guard isEdgeDragging else { return }
+        isEdgeDragging = false
+        let threshold = min(110, width * 0.28)
+        let flicked = translation > 36 && velocity > 650
+        if translation > threshold || flicked {
+            close()
+        } else {
+            springBackFromEdgeDrag()
+        }
+    }
+
+    /// The system took the gesture away (a call, a
+    /// sheet, another recognizer winning): the
+    /// panel springs back rather than sticking
+    /// pulled sideways.
+    func cancelEdgeDrag() {
+        guard isEdgeDragging else { return }
+        isEdgeDragging = false
+        springBackFromEdgeDrag()
+    }
+
+    private func springBackFromEdgeDrag() {
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
+            dragOffset = 0
+            onProgress?(1)
+        }
     }
 }
 
@@ -1491,6 +1616,21 @@ private final class LCSettingsZoomPresenter {
         host.view.backgroundColor = .clear
         host.onDismissRequest = { [weak model] in
             model?.close()
+        }
+        host.onEdgeDragShouldBegin = { [weak model] in
+            model?.canEdgeDrag ?? false
+        }
+        host.onEdgeDragBegan = { [weak model] in
+            model?.beginEdgeDrag()
+        }
+        host.onEdgeDragChanged = { [weak model] translation, width in
+            model?.updateEdgeDrag(translation: translation, width: width)
+        }
+        host.onEdgeDragEnded = { [weak model] translation, velocity, width in
+            model?.endEdgeDrag(translation: translation, velocity: velocity, width: width)
+        }
+        host.onEdgeDragCancelled = { [weak model] in
+            model?.cancelEdgeDrag()
         }
         model.onFinish = { [weak self] in
             self?.finish()
@@ -1525,9 +1665,94 @@ private final class LCSettingsZoomPresenter {
 /// turned into a request to shrink first, and only
 /// the presenter's own dismissal, after the shrink,
 /// goes through.
-private final class LCSettingsZoomHostController: UIHostingController<AnyView> {
+///
+/// It also owns the left-edge swipe back to the
+/// desktop. A UIScreenEdgePanGestureRecognizer
+/// (the system's ~20pt edge) rather than a SwiftUI
+/// DragGesture strip: it never blocks taps along
+/// the edge, it cancels the touches under it once
+/// it begins like the navigation pop does, and
+/// `gestureRecognizerShouldBegin` can look at
+/// Settings' navigation stack — on the root page
+/// the swipe is ours (back to the desktop), on a
+/// pushed page it refuses and the system's
+/// interactive pop keeps the edge, so returning
+/// to Settings' root works exactly as before.
+/// Sheets Settings presents (Sources, Tweaks, the
+/// wallpaper picker) cover this view, so their
+/// touches never reach the recognizer at all.
+private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
+    UIGestureRecognizerDelegate {
     var onDismissRequest: (() -> Void)?
+    var onEdgeDragShouldBegin: (() -> Bool)?
+    var onEdgeDragBegan: (() -> Void)?
+    /// Finger travel right and the host's width.
+    var onEdgeDragChanged: ((CGFloat, CGFloat) -> Void)?
+    /// Finger travel right, its velocity right in
+    /// points per second, and the host's width.
+    var onEdgeDragEnded: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    var onEdgeDragCancelled: (() -> Void)?
     private var bypassesRequest = false
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let edgePan = UIScreenEdgePanGestureRecognizer(
+            target: self, action: #selector(handleEdgePan(_:)))
+        edgePan.edges = .left
+        edgePan.delegate = self
+        view.addGestureRecognizer(edgePan)
+    }
+
+    @objc private func handleEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
+        let translation = recognizer.translation(in: view).x
+        switch recognizer.state {
+        case .began:
+            onEdgeDragBegan?()
+        case .changed:
+            onEdgeDragChanged?(translation, view.bounds.width)
+        case .ended:
+            onEdgeDragEnded?(translation,
+                             recognizer.velocity(in: view).x,
+                             view.bounds.width)
+        case .cancelled, .failed:
+            onEdgeDragCancelled?()
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizerShouldBegin(
+        _ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Something presented over Settings (a sheet
+        // or alert) owns the screen; and a pushed
+        // Settings page keeps the edge for the
+        // navigation pop back to the root.
+        guard presentedViewController == nil else { return false }
+        if let navigation = settingsNavigationController(),
+           navigation.viewControllers.count > 1 {
+            return false
+        }
+        return onEdgeDragShouldBegin?() ?? false
+    }
+
+    /// Settings' own navigation controller, found
+    /// under the hosting controller. If it cannot
+    /// be found the swipe is allowed as if on the
+    /// root page — the close button and the pop
+    /// gesture's own behaviour are unaffected
+    /// either way, but a pushed page would then
+    /// swipe all the way to the desktop.
+    private func settingsNavigationController() -> UINavigationController? {
+        var queue = children
+        while !queue.isEmpty {
+            let controller = queue.removeFirst()
+            if let navigation = controller as? UINavigationController {
+                return navigation
+            }
+            queue.append(contentsOf: controller.children)
+        }
+        return nil
+    }
 
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
         if bypassesRequest {
@@ -1579,15 +1804,28 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             let p = min(max(model.progress, 0), 1)
             let width = icon.width + (size.width - icon.width) * p
             let height = icon.height + (size.height - icon.height) * p
+            // A left-edge swipe pulls the open panel
+            // right under the finger. The offset is
+            // weighted by progress, so as the shrink
+            // back into the icon runs it melts to
+            // nothing and the panel lands in the icon
+            // instead of beside it.
+            let drag = max(model.dragOffset, 0) * p
+            let dragFraction: Double = size.width > 0
+                ? min(Double(drag / size.width), 1) : 0
             let center = CGPoint(
-                x: icon.midX + (size.width / 2 - icon.midX) * p,
+                x: icon.midX + (size.width / 2 - icon.midX) * p + drag,
                 y: icon.midY + (size.height / 2 - icon.midY) * p)
             // The icon's radius at the icon, rounder
             // as the panel grows, flattening only in
             // the last stretch so the open screen
-            // fills the display edge to edge.
+            // fills the display edge to edge. An edge
+            // swipe rounds the corners again as the
+            // panel lifts off the desktop, so the
+            // revealed edge is not a square slab.
             let flatten = smoothstep(from: 0.85, to: 1, p)
-            let radius = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
+            let morphRadius = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
+            let radius = max(morphRadius, min(drag / 3, 28))
             let scale = icon.width / size.width + (1 - icon.width / size.width) * p
 
             ZStack {
@@ -1599,8 +1837,12 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                     .fill(Color(UIColor.systemGroupedBackground))
                     .frame(width: width, height: height)
                     .position(center)
-                    .shadow(color: .black.opacity(0.3 * (1 - p) + 0.05),
-                            radius: 24 * (1 - p) + 4, y: 8 * (1 - p))
+                    // The shadow deepens as an edge
+                    // swipe lifts the panel off the
+                    // desktop, not only mid-morph.
+                    .shadow(color: .black.opacity(0.3 * (1 - p) + 0.05 + 0.2 * dragFraction),
+                            radius: 24 * (1 - p) + 4 + 16 * dragFraction,
+                            y: 8 * (1 - p))
 
                 ZStack {
                     Color(UIColor.systemGroupedBackground)

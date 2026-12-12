@@ -170,8 +170,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // picker, and Settings zooming out of its icon
     // wherever it stands — its frame in the Dock or
     // on the desktop, and how far that morph has
-    // come, so the wallpaper can blur and the icon
-    // layer sink back in step with it.
+    // come, so the icon layer can sink back in
+    // step with it. The wallpaper itself never
+    // moves, blurs or dims (the full-screen blur
+    // stuttered on device); only the icons scale.
     @State private var wallpaperPickerPresent = false
     @State private var isSearching = false
     @State private var dockIconFrames: [String: CGRect] = [:]
@@ -515,7 +517,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // A sheet over the desktop (Settings, the
         // wallpaper or IPA picker) keeps its status
         // bar; hiding resumes when it closes.
-        .statusBarHidden(homeStatusBarHidden)
+        .modifier(LCHomeStatusBarHiddenPreference(isHidden: homeStatusBarHidden))
         .background(LCHomeStatusBarVisibility(isHidden: homeStatusBarHidden))
 
     }
@@ -634,13 +636,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             screenSize: size
         )
         return ZStack {
-            // The wallpaper never scales. While
-            // Settings zooms out of its icon it only
-            // blurs and dims behind the panel; the
-            // scale feel is the icon layer's alone.
+            // The wallpaper is completely still while
+            // Settings zooms out of its icon: no
+            // scale, no blur, no dimming. Animating a
+            // full-screen blur radius stuttered badly
+            // on device, so the receding feel is the
+            // icon layer's scale alone (below).
             LCHomeWallpaperView()
-                .blur(radius: settingsBackdropProgress * 14)
-                .overlay(Color.black.opacity(settingsBackdropProgress * 0.25))
                 .ignoresSafeArea()
 
             NavigationLink(
