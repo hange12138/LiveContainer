@@ -1385,9 +1385,18 @@ struct LCHomeNavBarHidden: ViewModifier {
 /// device) and the caller scales only the icon
 /// layer a little, driven by `backdropProgress`.
 ///
-/// Settings' own close button calls dismiss(); the
-/// host intercepts that and runs the shrink first,
-/// then actually dismisses. A left-edge swipe on
+/// Settings' own close button calls the explicit
+/// close handed down through the environment
+/// (`lcSettingsClose`), which runs the same shrink
+/// back into the desktop Settings icon as every
+/// other way out, then actually dismisses. It must
+/// not call SwiftUI's dismiss(): that dismissal is
+/// performed by the presenting controller and
+/// bypasses the host's dismiss override entirely,
+/// so the panel vanished at once and only the
+/// desktop's un-sinking animated afterwards — the
+/// X felt laggier than the swipe and animated
+/// differently from it. A left-edge swipe on
 /// Settings' root page also goes back to the
 /// desktop, as in zContainer: the panel follows
 /// the finger right, and letting go past a
@@ -1396,6 +1405,23 @@ struct LCHomeNavBarHidden: ViewModifier {
 /// the panel back. On a pushed page the same edge
 /// swipe stays the navigation pop, and there is
 /// no swipe-down dismissal.
+/// The one way Settings closes: shrink back into
+/// its desktop icon, exactly as the left-edge swipe
+/// return does. Handed to Settings through the
+/// environment by the presentation below; nil
+/// anywhere Settings is not in the morph, where
+/// the close button falls back to dismiss().
+private struct LCSettingsCloseKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var lcSettingsClose: (() -> Void)? {
+        get { self[LCSettingsCloseKey.self] }
+        set { self[LCSettingsCloseKey.self] = newValue }
+    }
+}
+
 struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     @Binding var isPresented: Bool
     /// The Settings icon's frame in window
@@ -1437,7 +1463,12 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
             isPresented = false
             onDismiss()
         }
-        presenter.present(model: model, content: settingsContent())
+        presenter.present(
+            model: model,
+            content: settingsContent()
+                .environment(\.lcSettingsClose) { [weak model] in
+                    model?.close()
+                })
     }
 }
 
@@ -1449,14 +1480,24 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
 private final class LCSettingsZoomModel: ObservableObject {
     @Published var progress: Double = 0
     /// How far a left-edge swipe has pulled the open
-    /// panel right, in points, following the finger
-    /// 1:1. Kept apart from `progress` so the panel
-    /// tracks the finger sideways instead of
-    /// shrinking toward the icon under it; the
-    /// content view weights it by progress, so when
-    /// the shrink runs the offset melts away and
-    /// the panel still lands exactly in its icon.
+    /// panel right, in points. While the finger is
+    /// down the host moves the panel with a UIKit
+    /// transform and this stays 0: publishing it per
+    /// frame re-rendered the whole Settings list and
+    /// the desktop behind it on every move, which is
+    /// what made the swipe stutter. It is set once,
+    /// at the moment a swipe earns the close, to the
+    /// finger's travel — the host clears its
+    /// transform in the same turn — so the shrink
+    /// starts from under the finger; the content
+    /// view weights it by progress, so as the shrink
+    /// runs the offset melts away and the panel
+    /// still lands exactly in its icon.
     @Published var dragOffset: CGFloat = 0
+    /// The finger's current travel during an edge
+    /// swipe, kept unpublished for the reason above;
+    /// only the release decision reads it.
+    private var edgeDragTranslation: CGFloat = 0
     let iconFrame: CGRect?
     let isDarkIcon: Bool
     var onProgress: ((Double) -> Void)?
@@ -1540,20 +1581,22 @@ private final class LCSettingsZoomModel: ObservableObject {
     func beginEdgeDrag() {
         guard canEdgeDrag else { return }
         isEdgeDragging = true
+        edgeDragTranslation = 0
     }
 
     /// The panel follows the finger 1:1 (never left
-    /// of rest), and the icon layer un-sinks in
-    /// step: backdropProgress eases from 1 toward 0
-    /// across a screenful of travel, so the desktop
-    /// is already partway back before the finger
-    /// lets go. The wallpaper is not involved.
+    /// of rest) under the host's UIKit transform;
+    /// here the travel is only remembered, unpublished,
+    /// for the release decision. Nothing SwiftUI
+    /// observes changes while the finger moves — no
+    /// Settings list re-render, no desktop backdrop
+    /// update per frame — which is what makes the
+    /// swipe track smoothly. The icon layer un-sinks
+    /// when the release decides, in the same spring
+    /// as the panel, instead of easing per frame.
     func updateEdgeDrag(translation: CGFloat, width: CGFloat) {
         guard isEdgeDragging else { return }
-        dragOffset = max(translation, 0)
-        let fraction = width > 0
-            ? min(max(dragOffset / width, 0), 1) : 0
-        onProgress?(1 - Double(fraction))
+        edgeDragTranslation = max(translation, 0)
     }
 
     /// Let go: past roughly a quarter of the screen
@@ -1562,16 +1605,28 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// earned the close and the panel shrinks into
     /// its icon from where the finger left it.
     /// Short of that it springs back to full screen.
-    func endEdgeDrag(translation: CGFloat, velocity: CGFloat, width: CGFloat) {
-        guard isEdgeDragging else { return }
+    /// Returns whether it is closing, so the host
+    /// knows to hand its transform over to the
+    /// shrink (closing) or spring it back itself.
+    func endEdgeDrag(translation: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
+        guard isEdgeDragging else { return false }
         isEdgeDragging = false
+        let travel = max(translation, 0)
+        edgeDragTranslation = 0
         let threshold = min(110, width * 0.28)
-        let flicked = translation > 36 && velocity > 650
-        if translation > threshold || flicked {
+        let flicked = travel > 36 && velocity > 650
+        if travel > threshold || flicked {
+            // Hand the finger's travel to the shrink:
+            // dragOffset takes it in this same turn the
+            // host clears its transform, so the panel
+            // does not jump, and close() springs it
+            // away with the progress (see close()).
+            dragOffset = travel
             close()
-        } else {
-            springBackFromEdgeDrag()
+            return true
         }
+        springBackFromEdgeDrag()
+        return false
     }
 
     /// The system took the gesture away (a call, a
@@ -1581,10 +1636,13 @@ private final class LCSettingsZoomModel: ObservableObject {
     func cancelEdgeDrag() {
         guard isEdgeDragging else { return }
         isEdgeDragging = false
+        edgeDragTranslation = 0
         springBackFromEdgeDrag()
     }
 
     private func springBackFromEdgeDrag() {
+        // The host springs its transform back; here
+        // only the icon layer returns, in step.
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             dragOffset = 0
             onProgress?(1)
@@ -1630,7 +1688,7 @@ private final class LCSettingsZoomPresenter: ObservableObject {
             model?.updateEdgeDrag(translation: translation, width: width)
         }
         host.onEdgeDragEnded = { [weak model] translation, velocity, width in
-            model?.endEdgeDrag(translation: translation, velocity: velocity, width: width)
+            model?.endEdgeDrag(translation: translation, velocity: velocity, width: width) ?? false
         }
         host.onEdgeDragCancelled = { [weak model] in
             model?.cancelEdgeDrag()
@@ -1664,10 +1722,14 @@ private final class LCSettingsZoomPresenter: ObservableObject {
 }
 
 /// The clear host. Settings' close button calls
-/// SwiftUI's dismiss(), which lands here: it is
-/// turned into a request to shrink first, and only
-/// the presenter's own dismissal, after the shrink,
-/// goes through.
+/// the explicit environment close, which shrinks
+/// the panel into its icon first; only the
+/// presenter's own dismissal, after the shrink,
+/// goes through here. (SwiftUI's dismiss() would
+/// bypass this override via the presenting
+/// controller, vanishing the panel at once — that
+/// was the X button's different, laggier
+/// animation.)
 ///
 /// It also owns the left-edge swipe back to the
 /// desktop. A UIScreenEdgePanGestureRecognizer
@@ -1692,8 +1754,9 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
     /// Finger travel right and the host's width.
     var onEdgeDragChanged: ((CGFloat, CGFloat) -> Void)?
     /// Finger travel right, its velocity right in
-    /// points per second, and the host's width.
-    var onEdgeDragEnded: ((CGFloat, CGFloat, CGFloat) -> Void)?
+    /// points per second, and the host's width;
+    /// returns whether the release earned the close.
+    var onEdgeDragEnded: ((CGFloat, CGFloat, CGFloat) -> Bool)?
     var onEdgeDragCancelled: (() -> Void)?
     private var bypassesRequest = false
 
@@ -1711,17 +1774,74 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         switch recognizer.state {
         case .began:
             onEdgeDragBegan?()
+            applyEdgeDragTransform(translation)
         case .changed:
+            // The panel follows the finger by UIKit
+            // transform alone. Publishing the offset
+            // to SwiftUI per frame re-rendered the
+            // whole Settings list and the desktop
+            // behind it on every move — the swipe's
+            // stutter. The model only remembers the
+            // travel for the release decision.
+            applyEdgeDragTransform(translation)
             onEdgeDragChanged?(translation, view.bounds.width)
         case .ended:
-            onEdgeDragEnded?(translation,
-                             recognizer.velocity(in: view).x,
-                             view.bounds.width)
+            let closing = onEdgeDragEnded?(translation,
+                                           recognizer.velocity(in: view).x,
+                                           view.bounds.width) ?? false
+            if closing {
+                // The model took the travel into its
+                // dragOffset in this same turn; clear
+                // the transform before the next render
+                // so the shrink starts exactly where
+                // the finger left the panel, with the
+                // morph's own rounded mask back in
+                // charge of the corners.
+                clearEdgeDragTransform()
+            } else {
+                springBackEdgeDragTransform()
+            }
         case .cancelled, .failed:
             onEdgeDragCancelled?()
+            springBackEdgeDragTransform()
         default:
             break
         }
+    }
+
+    /// Slides the whole host right under the finger,
+    /// its leading corners rounded as the panel lifts
+    /// off the desktop (the morph's mask rounds them
+    /// the same way once the shrink takes over). The
+    /// host is clear and full-screen, so translating
+    /// it reveals the desktop exactly as offsetting
+    /// the panel inside it did — without a single
+    /// SwiftUI update.
+    private func applyEdgeDragTransform(_ translation: CGFloat) {
+        let travel = max(translation, 0)
+        view.transform = CGAffineTransform(translationX: travel, y: 0)
+        view.layer.cornerRadius = min(travel / 3, 28)
+        view.layer.masksToBounds = travel > 0
+    }
+
+    private func clearEdgeDragTransform() {
+        view.transform = .identity
+        view.layer.cornerRadius = 0
+        view.layer.masksToBounds = false
+    }
+
+    /// Let go short of the threshold: the panel
+    /// springs back to full screen, corners
+    /// flattening as it lands, in step with the icon
+    /// layer's return (the model animates that).
+    private func springBackEdgeDragTransform() {
+        UIView.animate(withDuration: 0.34, delay: 0,
+                       usingSpringWithDamping: 0.86,
+                       initialSpringVelocity: 0,
+                       options: [.beginFromCurrentState, .allowUserInteraction],
+                       animations: {
+                           self.clearEdgeDragTransform()
+                       })
     }
 
     func gestureRecognizerShouldBegin(

@@ -366,9 +366,41 @@ class AppInfoProvider {
         keyWindow!.bounds.height - safeAreaInsets.top - safeAreaInsets.bottom
     }
     
+    /// Puts the virtual-window host back on stage, above
+    /// the desktop, every time a window opens or comes
+    /// forward. The host used to be added once, inside
+    /// the root view's first subview — a SwiftUI-internal
+    /// container whose place in the hierarchy the desktop
+    /// reshuffles as it re-renders (the status-bar probe's
+    /// background layer and the extracted Dock/pill views
+    /// changed that tree in the fourth round), so a guest
+    /// window could be created, running and frontmost
+    /// inside its host while the host itself sat under
+    /// the wallpaper: tapping the app opened it and
+    /// nothing showed. The host now lives directly on
+    /// the root view controller's view — the dock surface
+    /// and handle are in the key window above that, and
+    /// presented sheets above both, so nothing that
+    /// should cover a guest window stops covering it —
+    /// and this re-asserts attachment, frame and order
+    /// on every open/bring-forward, so no desktop
+    /// re-render can bury it again.
+    @objc public func ensureWindowHostingViewOnStage() {
+        guard let rootView = keyWindow?.rootViewController?.view else { return }
+        if windowHostingView.superview !== rootView {
+            windowHostingView.removeFromSuperview()
+            rootView.addSubview(windowHostingView)
+        }
+        windowHostingView.frame = rootView.bounds
+        windowHostingView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        windowHostingView.isHidden = false
+        windowHostingView.alpha = 1
+        rootView.bringSubviewToFront(windowHostingView)
+    }
+
     override init() {
         super.init()
-        keyWindow!.rootViewController!.view.subviews.first!.addSubview(self.windowHostingView)
+        ensureWindowHostingViewOnStage()
         setupDockView()
         NotificationCenter.default.addObserver(
             self,
@@ -1827,6 +1859,14 @@ class AppInfoProvider {
     }
     
     @objc public func addRunningApp(_ appName: String, appUUID: String, view: UIView?) {
+        // A window was just created in the host (or is
+        // about to be registered): make sure the host is
+        // on stage above the desktop before anything
+        // else, or the new window opens invisibly.
+        ensureWindowHostingViewOnStage()
+        if let view, view.superview === windowHostingView {
+            windowHostingView.bringSubviewToFront(view)
+        }
         let appInfo = AppInfoProvider.shared.findAppInfo(appName: appName, dataUUID: appUUID)
         addRunningAppWithInfo(appInfo, appUUID: appUUID, view: view)
     }
@@ -2102,6 +2142,13 @@ class AppInfoProvider {
 
         for window in windowScene.windows {
             if let targetView = findMultitaskView(in: window, withUUID: uuid) {
+                // The window may already be frontmost
+                // inside its host while the host itself
+                // has been buried under the desktop by a
+                // re-render; bringing the window forward
+                // must bring its host forward too, or the
+                // tap opens the app and nothing shows.
+                ensureWindowHostingViewOnStage()
                 passURLSchemeToView(targetView)
                 animateViewAppearance(targetView, from: sourceRect, in: window)
                 // Every reopen path funnels through here (home

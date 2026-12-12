@@ -340,11 +340,38 @@ static CGFloat LCSplitRatio = 0.5;
     if (!UIAccessibilityIsReduceMotionEnabled()) {
         self.view.alpha = 0;
         self.view.transform = CGAffineTransformMakeScale(0.92, 0.92);
+        __weak typeof(self) weakSelf = self;
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionAllowUserInteraction animations:^{
             self.view.alpha = 1;
             self.view.transform = CGAffineTransformIdentity;
-        } completion:nil];
+        } completion:^(BOOL finished) {
+            // However the entrance ended — interrupted by a
+            // layout pass, a divider refresh, a bring-forward
+            // — a window that just opened is visible: never
+            // leave it at the entrance's alpha or scale.
+            typeof(self) strongSelf = weakSelf;
+            if (!strongSelf || strongSelf.isMinimizing) return;
+            if (!strongSelf.view.hidden) {
+                strongSelf.view.alpha = 1;
+                strongSelf.view.transform = CGAffineTransformIdentity;
+            }
+        }];
     }
+    // A window that just opened is on stage: in its host,
+    // frontmost there (the host re-raises the split
+    // divider above it), with a real frame. The host
+    // itself is re-asserted above the desktop by
+    // addRunningApp above; this covers the window's own
+    // state, so no entrance or layout path can leave a
+    // running guest invisible.
+    self.view.hidden = NO;
+    if (CGRectIsEmpty(self.view.frame)) {
+        CGRect hostBounds = self.view.superview.bounds;
+        self.view.frame = CGRectIsEmpty(hostBounds)
+            ? CGRectMake(0, 0, 320, 480 + LCWindowTopStripHeight)
+            : hostBounds;
+    }
+    [self.view.superview bringSubviewToFront:self.view];
     // Opening straight into a half completes the pair: the divider
     // between the halves shows from the start.
     [self refreshSplitDivider];

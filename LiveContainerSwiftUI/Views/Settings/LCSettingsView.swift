@@ -82,6 +82,14 @@ struct LCSettingsView: View {
     @State private var showSources = false
     @State private var wallpaperPickerPresent = false
     @Environment(\.dismiss) private var dismissSettings
+    // The morph's explicit close (shrink back into
+    // the desktop Settings icon, as the left-edge
+    // swipe return does). dismiss() must not be
+    // used while this is set: it bypasses the morph
+    // host and vanishes the panel at once, which
+    // animated differently from — and laggier
+    // than — the swipe return.
+    @Environment(\.lcSettingsClose) private var lcSettingsClose
     @State private var showTweaks = false
     @State private var showHelp = false
     @AppStorage("LCSourceUpdateBadgeCount") private var sourceUpdateBadgeCount = 0
@@ -487,13 +495,17 @@ struct LCSettingsView: View {
             }
             .navigationBarTitle("lc.tabView.settings".loc)
             .toolbar {
-                // Settings now opens full-screen zooming
-                // out of its Dock icon (iOS 18+), so it
-                // needs an explicit close button as well
-                // as the swipe-down dismissal.
+                // Settings opens full-screen zooming out
+                // of its Dock/desktop icon; this button
+                // shrinks it back into that icon, the
+                // same return as the left-edge swipe.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
-                        dismissSettings()
+                        if let lcSettingsClose {
+                            lcSettingsClose()
+                        } else {
+                            dismissSettings()
+                        }
                     } label: {
                         Image(systemName: "xmark.circle.fill")
                             .foregroundStyle(.secondary)

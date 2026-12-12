@@ -437,7 +437,20 @@ static const CGFloat LCSplitDetentReach = 0.05;
     }
     UIView *backdrop = self.splitBackdrop;
     backdrop.frame = self.bounds;
+    // Below the lower half — and below every other window
+    // too, whichever order they opened in: the black
+    // covers the desktop behind the pair, never a guest.
+    // A window opened while a pair stands (maximized over
+    // it, say) must not end up under a backdrop that was
+    // re-inserted for the pair afterwards.
     UIView *lower = pair.firstObject;
+    for (UIView *subview in self.subviews) {
+        DecoratedAppSceneViewController *window = (id)subview._viewDelegate;
+        if ([window isKindOfClass:DecoratedAppSceneViewController.class]
+            && [self.subviews indexOfObject:subview] < [self.subviews indexOfObject:lower]) {
+            lower = subview;
+        }
+    }
     if (backdrop.superview != self
         || [self.subviews indexOfObject:backdrop] > [self.subviews indexOfObject:lower]) {
         [backdrop removeFromSuperview];
@@ -452,8 +465,13 @@ static const CGFloat LCSplitDetentReach = 0.05;
 
 - (void)refreshSplitDividerAnimated:(BOOL)animated {
     if (self.isRefreshingDivider) return;
-    self.isRefreshingDivider = YES;
     NSArray<UIView *> *pair = [self splitPairWindowViews];
+    // No pair, no divider, no backdrop: nothing to do.
+    // layoutSubviews calls this on every pass, and a
+    // single window opening must not churn animations
+    // in the host while its entrance runs.
+    if (!pair && !self.splitDivider.superview && !self.splitBackdrop.superview) return;
+    self.isRefreshingDivider = YES;
     [self refreshSplitBackdropForPair:pair];
     if (!pair) {
         LCSplitDividerView *divider = self.splitDivider;
