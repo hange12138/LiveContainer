@@ -54,6 +54,13 @@
 }
 @end
 
+// The private class UIKit asks for the status bar manager
+// class; declared here so the category implementation below
+// matches a visible prototype.
+@interface UIApplication (LiveContainerStatusBarManagerClass)
++ (Class)_statusBarManagerClass;
+@end
+
 @implementation UIApplication(LiveContainer)
 + (Class)_statusBarManagerClass {
     if (@available(iOS 16.0, *)) {

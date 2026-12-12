@@ -6,6 +6,10 @@
 //
 #import "DecoratedAppSceneViewController.h"
 #import "VirtualWindowsHostView.h"
+// For UIView's private _viewDelegate, used to find a window
+// view's controller; until now it only arrived transitively
+// through DecoratedAppSceneViewController.h's imports.
+#import "UIKitPrivate+MultitaskSupport.h"
 
 /// How far the divider's view reaches into the windows on either
 /// side of the gap, for touches around its pill.
@@ -46,6 +50,11 @@ static const CGFloat LCSplitDetentReach = 0.05;
 /// The width of the gap between the windows, inside the divider's bounds.
 @property(nonatomic) CGFloat gapWidth;
 @property(nonatomic, weak) id<LCSplitDividerViewDelegate> delegate;
+// Declared so call sites above the definitions (the
+// accessibility action in init, the pan handler) see prototypes.
+- (void)dividerDoubleTapped;
+- (void)dividerPanned:(UIPanGestureRecognizer *)pan;
+- (void)setMoving:(BOOL)moving;
 @end
 
 @implementation LCSplitDividerView {
@@ -188,6 +197,14 @@ static const CGFloat LCSplitDetentReach = 0.05;
 @property(nonatomic) UIGestureRecognizer *touchObserver;
 @property(nonatomic, weak) UIWindow *touchObserverWindow;
 @property(nonatomic) BOOL isRefreshingDivider;
+// Declared so call sites above the definitions see prototypes.
+- (void)windowTouchObserved:(UIGestureRecognizer *)observer;
+- (void)reportTouchAtPoint:(CGPoint)point;
+- (DecoratedAppSceneViewController *)frontmostWindowVC;
+- (BOOL)splitStacksVertically;
+- (CGRect)splitDividerFrame;
+- (NSArray<UIView *> *)splitPairWindowViews;
+- (void)refreshSplitBackdropForPair:(NSArray<UIView *> *)pair;
 @end
 
 @implementation VirtualWindowsHostView

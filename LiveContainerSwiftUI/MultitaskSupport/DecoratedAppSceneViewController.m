@@ -188,6 +188,27 @@ static CGFloat LCSplitRatio = 0.5;
 - (void)clearSplitLinkageMarkersForPartnerUUID:(NSString *)partnerUUID;
 - (void)listenForGuestTouches;
 - (void)guestAppWasTouched;
+// Declared here so every call site sees a prototype, including
+// the ones above these methods' definitions further down the
+// file (an undeclared method on a typed receiver only warns,
+// with the return type defaulting to id).
+- (void)setupDecoratedView;
+- (void)updateWindowCornerMask;
+- (void)lightsCapsuleTapped;
+- (UIView *)scaleSliderViewWithTitle:(NSString *)title min:(CGFloat)minValue max:(CGFloat)maxValue value:(CGFloat)initialValue stepInterval:(CGFloat)step;
+- (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider;
+- (void)showSnapPreviewForSlot:(NSInteger)slot;
+- (BOOL)isSnapSlotOccupied:(NSInteger)slot;
+- (void)splitPickerPickedContainer:(NSString *)container bundlePath:(NSString *)bundlePath slot:(NSInteger)slot;
+- (void)tapOutsideScrimTapped;
+- (void)moveWindow:(UIPanGestureRecognizer *)sender;
+- (void)resizeWindow:(UIPanGestureRecognizer *)sender;
+- (void)updateOriginalFrame;
+- (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings;
+- (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings;
+- (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings;
++ (DecoratedAppSceneViewController *)windowInSnapSlot:(NSInteger)slot hostView:(UIView *)hostView excluding:(DecoratedAppSceneViewController *)excluded;
++ (CGFloat)clampedSplitRatio:(CGFloat)ratio length:(CGFloat)length;
 @end
 
 @implementation DecoratedAppSceneViewController
@@ -531,7 +552,7 @@ static CGFloat LCSplitRatio = 0.5;
         } else {
             self.lightsGlassView.layer.cornerRadius = capsuleSize.height / 2;
         }
-        for (NSInteger index = 0; index < self.trafficButtons.count; index++) {
+        for (NSInteger index = 0; index < (NSInteger)self.trafficButtons.count; index++) {
             UIButton *button = self.trafficButtons[index];
             UIView *dot = self.trafficDots[index];
             CGFloat dotX = inset + index * pitch;
@@ -1741,7 +1762,7 @@ static CGFloat LCSplitRatio = 0.5;
         [scrim addGestureRecognizer:tap];
         // Above the scene view, below the window controls and the
         // resize handle, which must stay interactive.
-        NSInteger targetIndex = self.view.subviews.count;
+        NSInteger targetIndex = (NSInteger)self.view.subviews.count;
         for (UIView *above in @[self.lightsView ?: [NSNull null], self.resizeHandle ?: [NSNull null]]) {
             if ([above isKindOfClass:UIView.class]) {
                 NSInteger index = [self.view.subviews indexOfObject:above];

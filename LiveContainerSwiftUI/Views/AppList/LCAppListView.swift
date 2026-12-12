@@ -234,7 +234,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    var body: some View {
+    // The navigation shell on its own, so `body`
+    // below is only the presentation modifiers hung
+    // off it: one expression carrying both was
+    // needlessly hard for the type checker.
+    private var homeNavigationView: some View {
         NavigationView {
             GeometryReader { geo in
                 // The window's own top inset, in case the
@@ -243,7 +247,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // edge to edge) reports none. The keyboard
                 // region is not ignored, so search's field
                 // still rides above the keyboard.
-                let windowTop = UIApplication.shared.connectedScenes
+                let windowTop: CGFloat = UIApplication.shared.connectedScenes
                     .compactMap { $0 as? UIWindowScene }
                     .flatMap { $0.windows }
                     .first { $0.isKeyWindow }?.safeAreaInsets.top ?? 0
@@ -259,6 +263,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LCHomeNavBarHidden(hidden: true))
         }
+    }
+
+    var body: some View {
+        homeNavigationView
         .navigationViewStyle(StackNavigationViewStyle())
         .alert("lc.common.error".loc, isPresented: Binding(
             // While the install queue is running, error alerts are
@@ -626,10 +634,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // no queue) is not an install and gets none.
         let isInstalling = downloadHelper.isInstallSessionActive
             || downloadHelper.queuedInstallCount > 0
-        let installingProgress = downloadHelper.isDownloading
+        let installingProgress: Double = downloadHelper.isDownloading
             ? Double(downloadHelper.downloadProgress)
             : Double(downloadHelper.installProgressPercentage)
-        let pageCount = LCAppGridView.pageCount(
+        let pageCount: Int = LCAppGridView.pageCount(
             itemCount: resolvableItems.count + (isInstalling ? 1 : 0),
             hiddenCount: sharedModel.hiddenApps.count,
             hiddenVisible: hiddenVisible,
@@ -702,56 +710,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
 
-                // Dock and pill, pinned to the screen's
-                // bottom edge. Their places do not move
-                // in edit mode; the pill just shows the
-                // page dots there instead of "搜索".
                 // An open folder takes the screen: both
                 // step aside, as in the screenshots,
                 // while edit mode's top controls stay.
                 if !isSearching, !isFolderOpen {
-                    VStack {
-                        Spacer()
-                        homeDock(layout: layout)
-                    }
-                    .padding(.bottom, layout.dockInset)
-                    .transition(.opacity)
-
-                    LCHomeSearchPill(
-                        pageCount: pageCount,
-                        currentPage: min(homePage, max(pageCount - 1, 0)),
-                        showsDots: isHomeEditMode || pillDotsVisible,
-                        tapOpensSearch: !isHomeEditMode,
-                        action: {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                isSearching = true
-                            }
-                        },
-                        onLongHold: {
-                            // The hidden-apps unlock, moved
-                            // from the old triple tap on the
-                            // app counter to a long hold on
-                            // the pill.
-                            Task { await authenticateUser() }
-                        },
-                        onScrubPage: { page in
-                            if page != homePage {
-                                // A tick per page scrubbed
-                                // past, and the pages glide
-                                // to the new one instead of
-                                // jumping a screenful.
-                                UISelectionFeedbackGenerator().selectionChanged()
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                                    homePage = page
-                                }
-                            }
-                        }
-                    )
-                    .position(
-                        x: size.width / 2,
-                        y: size.height - layout.dockInset - layout.dockHeight - layout.pillAboveDock
-                    )
-                    .transition(.opacity)
+                    homeDockAndPill(layout: layout, size: size, pageCount: pageCount)
                 }
 
                 if isHomeEditMode && !isSearching {
@@ -817,6 +780,59 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     perPage: 4 * LCHomeDesign.rows(screenSize: size))
             }
         }
+    }
+
+    /// Dock and pill over the icon layer, split
+    /// out of homeScreen so neither expression
+    /// carries the whole desktop at once.
+    @ViewBuilder
+    func homeDockAndPill(layout: LCHomePhoneLayout, size: CGSize, pageCount: Int) -> some View {
+        // Dock and pill, pinned to the screen's
+        // bottom edge. Their places do not move
+        // in edit mode; the pill just shows the
+        // page dots there instead of "搜索".
+        VStack {
+            Spacer()
+            homeDock(layout: layout)
+        }
+        .padding(.bottom, layout.dockInset)
+        .transition(.opacity)
+
+        LCHomeSearchPill(
+            pageCount: pageCount,
+            currentPage: min(homePage, max(pageCount - 1, 0)),
+            showsDots: isHomeEditMode || pillDotsVisible,
+            tapOpensSearch: !isHomeEditMode,
+            action: {
+                withAnimation(.easeInOut(duration: 0.25)) {
+                    isSearching = true
+                }
+            },
+            onLongHold: {
+                // The hidden-apps unlock, moved
+                // from the old triple tap on the
+                // app counter to a long hold on
+                // the pill.
+                Task { await authenticateUser() }
+            },
+            onScrubPage: { page in
+                if page != homePage {
+                    // A tick per page scrubbed
+                    // past, and the pages glide
+                    // to the new one instead of
+                    // jumping a screenful.
+                    UISelectionFeedbackGenerator().selectionChanged()
+                    withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                        homePage = page
+                    }
+                }
+            }
+        )
+        .position(
+            x: size.width / 2,
+            y: size.height - layout.dockInset - layout.dockHeight - layout.pillAboveDock
+        )
+        .transition(.opacity)
     }
 
     /// The drop target for an icon dragged out of its

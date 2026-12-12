@@ -1413,7 +1413,10 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     let onDismiss: () -> Void
     @ViewBuilder let settingsContent: () -> SettingsContent
 
-    @State private var presenter = LCSettingsZoomPresenter()
+    // StateObject, not State: the presenter is a
+    // reference type whose identity must survive
+    // this modifier being recreated.
+    @StateObject private var presenter = LCSettingsZoomPresenter()
 
     func body(content: Content) -> some View {
         content.onChange(of: isPresented) { presented in
@@ -1593,7 +1596,7 @@ private final class LCSettingsZoomModel: ObservableObject {
 /// any system transition of its own: the panel's
 /// growth is the whole animation, and the desktop
 /// behind the clear host is never transformed.
-private final class LCSettingsZoomPresenter {
+private final class LCSettingsZoomPresenter: ObservableObject {
     private var host: LCSettingsZoomHostController?
     private var model: LCSettingsZoomModel?
 
@@ -1801,16 +1804,16 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y,
                        width: $0.width, height: $0.height)
             } ?? CGRect(x: size.width / 2 - 32, y: size.height - 140, width: 64, height: 64)
-            let p = min(max(model.progress, 0), 1)
-            let width = icon.width + (size.width - icon.width) * p
-            let height = icon.height + (size.height - icon.height) * p
+            let p: Double = min(max(model.progress, 0), 1)
+            let width: CGFloat = icon.width + (size.width - icon.width) * p
+            let height: CGFloat = icon.height + (size.height - icon.height) * p
             // A left-edge swipe pulls the open panel
             // right under the finger. The offset is
             // weighted by progress, so as the shrink
             // back into the icon runs it melts to
             // nothing and the panel lands in the icon
             // instead of beside it.
-            let drag = max(model.dragOffset, 0) * p
+            let drag: CGFloat = max(model.dragOffset, 0) * p
             let dragFraction: Double = size.width > 0
                 ? min(Double(drag / size.width), 1) : 0
             let center = CGPoint(
@@ -1823,10 +1826,10 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // swipe rounds the corners again as the
             // panel lifts off the desktop, so the
             // revealed edge is not a square slab.
-            let flatten = smoothstep(from: 0.85, to: 1, p)
-            let morphRadius = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
-            let radius = max(morphRadius, min(drag / 3, 28))
-            let scale = icon.width / size.width + (1 - icon.width / size.width) * p
+            let flatten: Double = smoothstep(from: 0.85, to: 1, p)
+            let morphRadius: CGFloat = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
+            let radius: CGFloat = max(morphRadius, min(drag / 3, 28))
+            let scale: CGFloat = icon.width / size.width + (1 - icon.width / size.width) * p
 
             ZStack {
                 // The panel's shadow, on a plate the

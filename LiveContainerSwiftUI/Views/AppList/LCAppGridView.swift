@@ -626,33 +626,7 @@ struct LCAppGridView: View {
         let isOpenFolderTile = item.folder?.id == openFolderID
             && openFolderID != nil
             && (folderZoomedOut || !dragCoordinator.isDragging)
-        Group {
-            switch item {
-            case .app(let id):
-                if let app = appByID[id] {
-                    LCAppGridCell(
-                        app: app,
-                        iconSize: layout.iconSize,
-                        darkModeIcon: darkModeIcon,
-                        actions: actions,
-                        isEditMode: isEditMode,
-                        isJiggling: isEditMode && !isDragging && !isFolderCandidate,
-                        minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
-                        onMenuDragOffer: { itemID in
-                            dragCoordinator.offerMenuDrag(itemID: itemID)
-                        },
-                        onUninstall: { runUninstallFlow(app) }
-                    )
-                }
-            case .folder(let folder):
-                folderCell(folder, isDragging: isDragging, isFolderCandidate: isFolderCandidate)
-            case .settings:
-                settingsCell(isDragging: isDragging, isFolderCandidate: isFolderCandidate)
-            case .empty:
-                Color.clear
-                    .allowsHitTesting(false)
-            }
-        }
+        itemCellContent(item: item, isDragging: isDragging, isFolderCandidate: isFolderCandidate)
         // Held over long enough to fold together, the
         // target shrinks into the glass of the folder
         // the two would make — a folder target grows
@@ -703,6 +677,40 @@ struct LCAppGridView: View {
     /// to take it, an app shrinks into the glass of
     /// the folder the two would make (old zc's
     /// HomeIconCell.mergeScale).
+    /// The cell's content by item kind, split out
+    /// of itemCell so its modifier chain is not
+    /// type-checked as one expression with it.
+    @ViewBuilder
+    private func itemCellContent(item: LCHomeLayoutItem, isDragging: Bool, isFolderCandidate: Bool) -> some View {
+        Group {
+            switch item {
+            case .app(let id):
+                if let app = appByID[id] {
+                    LCAppGridCell(
+                        app: app,
+                        iconSize: layout.iconSize,
+                        darkModeIcon: darkModeIcon,
+                        actions: actions,
+                        isEditMode: isEditMode,
+                        isJiggling: isEditMode && !isDragging && !isFolderCandidate,
+                        minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
+                        onMenuDragOffer: { itemID in
+                            dragCoordinator.offerMenuDrag(itemID: itemID)
+                        },
+                        onUninstall: { runUninstallFlow(app) }
+                    )
+                }
+            case .folder(let folder):
+                folderCell(folder, isDragging: isDragging, isFolderCandidate: isFolderCandidate)
+            case .settings:
+                settingsCell(isDragging: isDragging, isFolderCandidate: isFolderCandidate)
+            case .empty:
+                Color.clear
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
     private func mergeScale(item: LCHomeLayoutItem, isMergeTarget: Bool) -> CGFloat {
         guard isMergeTarget else { return 1 }
         return item.folder != nil
@@ -1578,12 +1586,12 @@ struct LCAppGridView: View {
     /// edit mode the desktop's top controls show over
     /// it and the name becomes a glass field.
     private func folderPanel(_ folder: LCHomeFolder) -> some View {
-        let folderApps = folder.appIDs.compactMap { appByID[$0] }
-        let panel = folderPanelRect
-        let tile = folderTileFrame(folder)
-        let glass = folderZoomedOut ? panel : tile
-        let cornerRadius = layout.iconSize * LCHomeDesign.folderCornerRatio
-        let showsPanel = folderSettled && folderZoomedOut
+        let folderApps: [LCAppModel] = folder.appIDs.compactMap { appByID[$0] }
+        let panel: CGRect = folderPanelRect
+        let tile: CGRect = folderTileFrame(folder)
+        let glass: CGRect = folderZoomedOut ? panel : tile
+        let cornerRadius: CGFloat = layout.iconSize * LCHomeDesign.folderCornerRatio
+        let showsPanel: Bool = folderSettled && folderZoomedOut
         return ZStack(alignment: .topLeading) {
             Rectangle()
                 .fill(.ultraThinMaterial)
@@ -1620,37 +1628,47 @@ struct LCAppGridView: View {
                 .opacity(folderLetOutHidden ? 0 : 1)
                 .allowsHitTesting(false)
 
-            ScrollView {
-                LazyVGrid(
-                    columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 0), count: 3),
-                    spacing: layout.rowPitch - cellHeight
-                ) {
-                    ForEach(Array(folderApps.enumerated()), id: \.element) { index, app in
-                        folderAppCell(app, folder: folder, index: index,
-                                      cellWidth: cellWidth)
-                    }
-                }
-                .padding(.horizontal, folderPanelInset)
-                .padding(.top, folderPanelVerticalInset)
-                .padding(.bottom, folderPanelVerticalInset + 12)
-            }
-            .frame(width: panel.width, height: panel.height)
-            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
-            .position(x: panel.midX, y: panel.midY)
-            .opacity(showsPanel ? 1 : 0)
-            .animation(nil, value: showsPanel)
-            // Not while it zooms, but always while an
-            // icon from it is dragged: the drag gesture
-            // lives in these cells and must keep the
-            // finger as the folder shrinks home.
-            .allowsHitTesting(showsPanel
-                || dragCoordinator.source.folderID == folder.id)
+            folderPanelGrid(folderApps, folder: folder, panel: panel,
+                            cornerRadius: cornerRadius, showsPanel: showsPanel)
 
             folderZoomIcons(folderApps, tile: tile, panel: panel,
                             showsPanel: showsPanel)
         }
         .frame(width: screenSize.width, height: screenSize.height,
                alignment: .topLeading)
+    }
+
+    /// The open folder's scrolling icon grid,
+    /// split out of folderPanel so the panel
+    /// expression stays small.
+    private func folderPanelGrid(_ folderApps: [LCAppModel], folder: LCHomeFolder,
+                                 panel: CGRect, cornerRadius: CGFloat,
+                                 showsPanel: Bool) -> some View {
+        ScrollView {
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 0), count: 3),
+                spacing: layout.rowPitch - cellHeight
+            ) {
+                ForEach(Array(folderApps.enumerated()), id: \.element) { index, app in
+                    folderAppCell(app, folder: folder, index: index,
+                                  cellWidth: cellWidth)
+                }
+            }
+            .padding(.horizontal, folderPanelInset)
+            .padding(.top, folderPanelVerticalInset)
+            .padding(.bottom, folderPanelVerticalInset + 12)
+        }
+        .frame(width: panel.width, height: panel.height)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+        .position(x: panel.midX, y: panel.midY)
+        .opacity(showsPanel ? 1 : 0)
+        .animation(nil, value: showsPanel)
+        // Not while it zooms, but always while an
+        // icon from it is dragged: the drag gesture
+        // lives in these cells and must keep the
+        // finger as the folder shrinks home.
+        .allowsHitTesting(showsPanel
+            || dragCoordinator.source.folderID == folder.id)
     }
 
     /// The folder's first nine icons while it zooms,
