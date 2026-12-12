@@ -271,7 +271,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 HStack {
                                     Text("lc.appList.hiddenApps".loc)
                                         .font(.system(.title2).bold())
-                                        .foregroundStyle(gridMode ? .white : .primary)
+                                        .foregroundStyle(gridMode ? Color.white : Color.primary)
                                     Spacer()
                                 }
 
@@ -292,7 +292,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                             HStack {
                                 Text("lc.appList.hiddenApps".loc)
                                     .font(.system(.title2).bold())
-                                    .foregroundStyle(gridMode ? .white : .primary)
+                                    .foregroundStyle(gridMode ? Color.white : Color.primary)
                                 Spacer()
                             }
                             if sharedModel.isHiddenAppUnlocked {

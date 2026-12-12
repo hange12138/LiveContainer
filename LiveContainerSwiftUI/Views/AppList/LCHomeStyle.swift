@@ -14,6 +14,7 @@
 //  search pill is 30pt tall above the dock.
 //
 
+import Combine
 import PhotosUI
 import SwiftUI
 import UIKit
@@ -621,7 +622,10 @@ struct LCHomeSearchView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.white)
-            TextField("", text: $query, prompt: Text("搜索").foregroundStyle(Color.white.opacity(0.25)))
+            // foregroundColor, not foregroundStyle: the
+            // Text-returning foregroundStyle is iOS 17+,
+            // and prompt needs a Text (deployment is 15).
+            TextField("", text: $query, prompt: Text("搜索").foregroundColor(Color.white.opacity(0.25)))
                 .font(.system(size: 17, weight: .medium))
                 .foregroundStyle(.white)
                 .tint(.white)

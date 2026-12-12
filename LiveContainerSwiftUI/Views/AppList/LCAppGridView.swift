@@ -716,7 +716,10 @@ private struct LCAppGridCell: View {
                         .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
                         .foregroundStyle(.black)
                         .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
-                        .background(Color(white: 0.85), in: .circle)
+                        // Circle(), not .circle: the Shape
+                        // static members are iOS 16+ and the
+                        // deployment target is 15.
+                        .background(Color(white: 0.85), in: Circle())
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
