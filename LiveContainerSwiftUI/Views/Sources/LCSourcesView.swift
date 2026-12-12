@@ -13,6 +13,10 @@ import UIKit
 import CryptoKit
 
 struct LCSourcesView: View {
+    /// Pushed inside Settings' navigation stack:
+    /// drop the page's own NavigationView so the
+    /// left-edge swipe pops back to Settings.
+    var embedded: Bool = false
     // Owned by LCTabView and shared with the settings
     // page's source-management entry (Ann 2026-11-27), so
     // both places always see the same source list.
@@ -88,8 +92,8 @@ struct LCSourcesView: View {
 
     @State private var isViewAppeared = false
 
-    var body: some View {
-        NavigationView {
+    @ViewBuilder
+    private var sourcesPage: some View {
             // Instant switching, no paging (Ann
             // 2026-11-29, on device): a paging tab view
             // was tried for a day — each page carries its
@@ -118,7 +122,11 @@ struct LCSourcesView: View {
             .navigationTitle("lc.tabView.sources".loc)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if viewModel.isRefreshingAll || (refreshTargetItem?.isLoading ?? false) {
+                    if embedded {
+                        // The back button owns the
+                        // leading slot when pushed.
+                        EmptyView()
+                    } else if viewModel.isRefreshingAll || (refreshTargetItem?.isLoading ?? false) {
                         ProgressView()
                     } else if let item = refreshTargetItem {
                         Button("lc.sources.refresh".loc, systemImage: "arrow.clockwise") {
@@ -172,8 +180,19 @@ struct LCSourcesView: View {
             // between the navigation view and the scroll view
             // (a VStack, a fixed picker) breaks the link the
             // drawer's hide mechanism needs and pins the bar.
+    }
+
+    var body: some View {
+        Group {
+            if embedded {
+                sourcesPage
+            } else {
+                NavigationView {
+                    sourcesPage
+                }
+                .navigationViewStyle(StackNavigationViewStyle())
+            }
         }
-        .navigationViewStyle(StackNavigationViewStyle())
         .alert("lc.common.error".loc, isPresented: Binding<Bool>(
             get: { errorMessage != nil },
             set: { if !$0 { errorMessage = nil } })

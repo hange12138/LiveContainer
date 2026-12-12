@@ -451,10 +451,15 @@ final class LCHomeLayoutStore: ObservableObject {
     @discardableResult
     func dropApp(_ appID: String, ontoItemID targetID: String) -> String? {
         var result: String?
-        update { items, _ in
-            guard let from = items.firstIndex(where: { $0.appID == appID }),
+        update { items, dock in
+            // The dragged app may come from the Dock:
+            // it leaves there and folds into the
+            // desktop target like any desktop icon.
+            let fromDesktop = items.firstIndex(where: { $0.appID == appID })
+            let fromDock = dock.firstIndex(where: { $0.appID == appID })
+            guard fromDesktop != nil || fromDock != nil,
                   let target = items.firstIndex(where: { $0.id == targetID }),
-                  from != target else { return }
+                  fromDesktop != target else { return }
             let targetItem = items[target]
             // Settings and empty slots hold no folder
             // (this layout's folders hold apps only, so
@@ -462,7 +467,11 @@ final class LCHomeLayoutStore: ObservableObject {
             // refuse before removing anything, or the
             // dragged app would simply vanish.
             guard targetItem.appID != nil || targetItem.folder != nil else { return }
-            items.remove(at: from)
+            if let fromDesktop {
+                items.remove(at: fromDesktop)
+            } else if let fromDock {
+                dock.remove(at: fromDock)
+            }
             // The target's place after the removal.
             let targetPlace = items.firstIndex(where: { $0.id == targetID }) ?? items.count
             switch targetItem {

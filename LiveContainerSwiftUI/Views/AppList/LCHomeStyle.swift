@@ -1608,7 +1608,8 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// Returns whether it is closing, so the host
     /// knows to hand its transform over to the
     /// shrink (closing) or spring it back itself.
-    func endEdgeDrag(translation: CGFloat, velocity: CGFloat, width: CGFloat) -> Bool {
+    func endEdgeDrag(translation: CGFloat, velocity: CGFloat, width: CGFloat,
+                     shrinkProgress: Double, shrinkDragOffset: CGFloat) -> Bool {
         guard isEdgeDragging else { return false }
         isEdgeDragging = false
         let travel = max(translation, 0)
@@ -1616,12 +1617,15 @@ private final class LCSettingsZoomModel: ObservableObject {
         let threshold = min(110, width * 0.28)
         let flicked = travel > 36 && velocity > 650
         if travel > threshold || flicked {
-            // Hand the finger's travel to the shrink:
-            // dragOffset takes it in this same turn the
-            // host clears its transform, so the panel
-            // does not jump, and close() springs it
-            // away with the progress (see close()).
-            dragOffset = travel
+            // Hand the swipe's shrink to the morph:
+            // progress and dragOffset take the values
+            // the host's transform had reached, in
+            // this same turn the host clears that
+            // transform, so the panel does not jump
+            // and close() springs it the rest of the
+            // way into its icon (see close()).
+            progress = min(max(shrinkProgress, 0), 1)
+            dragOffset = shrinkDragOffset
             close()
             return true
         }
@@ -1687,8 +1691,11 @@ private final class LCSettingsZoomPresenter: ObservableObject {
         host.onEdgeDragChanged = { [weak model] translation, width in
             model?.updateEdgeDrag(translation: translation, width: width)
         }
-        host.onEdgeDragEnded = { [weak model] translation, velocity, width in
-            model?.endEdgeDrag(translation: translation, velocity: velocity, width: width) ?? false
+        host.settingsIconFrame = model.iconFrame
+        host.onEdgeDragEnded = { [weak model] translation, velocity, width, shrinkProgress, shrinkDragOffset in
+            model?.endEdgeDrag(translation: translation, velocity: velocity, width: width,
+                               shrinkProgress: shrinkProgress,
+                               shrinkDragOffset: shrinkDragOffset) ?? false
         }
         host.onEdgeDragCancelled = { [weak model] in
             model?.cancelEdgeDrag()
@@ -1754,9 +1761,17 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
     /// Finger travel right and the host's width.
     var onEdgeDragChanged: ((CGFloat, CGFloat) -> Void)?
     /// Finger travel right, its velocity right in
-    /// points per second, and the host's width;
-    /// returns whether the release earned the close.
-    var onEdgeDragEnded: ((CGFloat, CGFloat, CGFloat) -> Bool)?
+    /// points per second, the host's width, and the
+    /// morph progress / drag offset the swipe's
+    /// shrink had reached; returns whether the
+    /// release earned the close.
+    var onEdgeDragEnded: ((CGFloat, CGFloat, CGFloat, Double, CGFloat) -> Bool)?
+    /// The desktop Settings icon's frame in window
+    /// coordinates: the swipe shrinks the panel
+    /// toward it, top edge coming down, as the
+    /// system zoom's interactive return does in
+    /// zContainer.
+    var settingsIconFrame: CGRect?
     var onEdgeDragCancelled: (() -> Void)?
     private var bypassesRequest = false
 
@@ -1770,9 +1785,18 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
     }
 
     @objc private func handleEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
-        let translation = recognizer.translation(in: view).x
+        // Window coordinates, not the view's: once
+        // the shrink transform scales the view, its
+        // own coordinates divide the travel by the
+        // scale and the release threshold would
+        // trigger early.
+        let translation = recognizer.translation(in: view.window).x
         switch recognizer.state {
         case .began:
+            // Re-grabbing mid spring-back: stop that
+            // animation so the transform follows the
+            // finger from where it is.
+            view.layer.removeAllAnimations()
             onEdgeDragBegan?()
             applyEdgeDragTransform(translation)
         case .changed:
@@ -1786,9 +1810,12 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
             applyEdgeDragTransform(translation)
             onEdgeDragChanged?(translation, view.bounds.width)
         case .ended:
+            let shrink = edgeDragShrinkState(max(translation, 0))
             let closing = onEdgeDragEnded?(translation,
-                                           recognizer.velocity(in: view).x,
-                                           view.bounds.width) ?? false
+                                           recognizer.velocity(in: view.window).x,
+                                           view.bounds.width,
+                                           shrink.progress,
+                                           shrink.dragOffset) ?? false
             if closing {
                 // The model took the travel into its
                 // dragOffset in this same turn; clear
@@ -1809,18 +1836,85 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         }
     }
 
-    /// Slides the whole host right under the finger,
-    /// its leading corners rounded as the panel lifts
-    /// off the desktop (the morph's mask rounds them
-    /// the same way once the shrink takes over). The
-    /// host is clear and full-screen, so translating
-    /// it reveals the desktop exactly as offsetting
-    /// the panel inside it did — without a single
-    /// SwiftUI update.
+    /// The swipe's shrink, as values the morph can
+    /// take over: how far the panel has shrunk
+    /// toward its icon (progress 1 = full screen),
+    /// the uniform scale that shows, and the drag
+    /// offset that puts the morph's panel centre
+    /// where the transform left it.
+    private func edgeDragShrinkState(_ travel: CGFloat)
+        -> (progress: Double, scale: CGFloat, dragOffset: CGFloat) {
+        let width = view.bounds.width
+        let height = view.bounds.height
+        guard width > 0, height > 0 else { return (1, 1, 0) }
+        let icon = settingsIconFrame
+            ?? CGRect(x: width / 2 - 32, y: height - 140, width: 64, height: 64)
+        // The panel shrinks as the finger travels:
+        // at the 110pt release threshold on a phone
+        // it is at about 0.90 scale, its top edge
+        // some 90pt down — the zContainer zoom
+        // return's feel, without publishing a single
+        // SwiftUI update per frame.
+        let scale = 1 - 0.38 * min(travel / width, 1)
+        let progress = Double(min(max((scale * width - icon.width)
+                                      / max(width - icon.width, 1), 0), 1))
+        // The transform's centre shift (see
+        // applyEdgeDragTransform), expressed as the
+        // morph's drag offset so the handover at
+        // release lands the panel in the same place.
+        // The morph centre formula makes the
+        // handover drag offset exactly beta * travel
+        // (see applyEdgeDragTransform); beta adapts
+        // to where the icon stands so the panel's
+        // leading edge tracks the finger about 1:1
+        // wherever Settings sits.
+        let beta = min(max(1 - (icon.midX - 32) * 0.55 / width, 0.35), 1)
+        return (progress, scale, beta * travel)
+    }
+
+    /// Shrinks the whole host toward the Settings
+    /// icon under the finger — top edge coming
+    /// down, centre gathering toward the icon, a
+    /// little of the finger's rightward travel kept
+    /// — by UIKit transform alone. Publishing the
+    /// offset to SwiftUI per frame re-rendered the
+    /// whole Settings list and the desktop behind
+    /// it on every move, which is what made the
+    /// swipe stutter; the plain sideways slide that
+    /// replaced it tracked smoothly but read as a
+    /// page sliding off, not the panel shrinking
+    /// back into its icon as in zContainer. The
+    /// host is clear and full-screen, so shrinking
+    /// it reveals the desktop around the panel
+    /// exactly as the morph's own shrink does.
     private func applyEdgeDragTransform(_ translation: CGFloat) {
         let travel = max(translation, 0)
-        view.transform = CGAffineTransform(translationX: travel, y: 0)
-        view.layer.cornerRadius = min(travel / 3, 28)
+        let width = view.bounds.width
+        let height = view.bounds.height
+        guard width > 0, height > 0 else { return }
+        let icon = settingsIconFrame
+            ?? CGRect(x: width / 2 - 32, y: height - 140, width: 64, height: 64)
+        let shrink = edgeDragShrinkState(travel)
+        let progress = CGFloat(shrink.progress)
+        let beta = min(max(1 - (icon.midX - 32) * 0.55 / width, 0.35), 1)
+        let shiftX = (icon.midX - width / 2) * (1 - progress)
+            + travel * progress * beta
+        let shiftY = (icon.midY - height / 2) * (1 - progress)
+        view.transform = CGAffineTransform(a: shrink.scale, b: 0, c: 0,
+                                           d: shrink.scale,
+                                           tx: shiftX, ty: shiftY)
+        // The morph's own radius at this progress,
+        // divided by the scale so the visible radius
+        // matches what the shrink takes over with.
+        let flattenT = min(max((shrink.progress - 0.85) / 0.15, 0), 1)
+        let flatten = flattenT * flattenT * (3 - 2 * flattenT)
+        let panelWidth = icon.width + (width - icon.width) * progress
+        let morphRadius = max(
+            min(panelWidth * LCHomeDesign.iconCornerFraction, 44)
+                * CGFloat(1 - flatten),
+            min(shrink.dragOffset / 3, 28))
+        view.layer.cornerRadius = morphRadius / shrink.scale
+        view.layer.cornerCurve = .continuous
         view.layer.masksToBounds = travel > 0
     }
 
@@ -1850,7 +1944,7 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         // or alert) owns the screen; and a pushed
         // Settings page keeps the edge for the
         // navigation pop back to the root.
-        guard presentedViewController == nil else { return false }
+        guard !hasPresentedViewController else { return false }
         if let navigation = settingsNavigationController(),
            navigation.viewControllers.count > 1 {
             return false
@@ -1877,6 +1971,25 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         return nil
     }
 
+    /// Whether anything is presented over Settings,
+    /// by this host or by a child of it (a sheet
+    /// SwiftUI presents from inside the settings
+    /// content reports on the child, not here, so
+    /// checking only this controller's
+    /// presentedViewController missed it and the
+    /// edge swipe could start over a sheet).
+    private var hasPresentedViewController: Bool {
+        var queue: [UIViewController] = [self]
+        while !queue.isEmpty {
+            let controller = queue.removeFirst()
+            if controller.presentedViewController != nil {
+                return true
+            }
+            queue.append(contentsOf: controller.children)
+        }
+        return false
+    }
+
     override func dismiss(animated flag: Bool, completion: (() -> Void)? = nil) {
         if bypassesRequest {
             super.dismiss(animated: flag, completion: completion)
@@ -1888,7 +2001,31 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
 
     func dismissBypassingRequest(animated: Bool, completion: @escaping () -> Void) {
         bypassesRequest = true
-        dismiss(animated: animated, completion: completion)
+        // Dismissing a controller that itself
+        // presents something only dismisses that
+        // something, leaving this clear host on
+        // screen over the desktop swallowing every
+        // touch — the freeze after swiping inside a
+        // sheet. Clear anything presented over
+        // Settings first, then dismiss the host
+        // through its presenter.
+        if presentedViewController != nil {
+            dismiss(animated: false) { [weak self] in
+                guard let self else {
+                    completion()
+                    return
+                }
+                self.dismissBypassingRequest(animated: animated,
+                                             completion: completion)
+            }
+            return
+        }
+        if let presentingViewController {
+            presentingViewController.dismiss(animated: animated,
+                                             completion: completion)
+        } else {
+            dismiss(animated: animated, completion: completion)
+        }
     }
 
     override func viewDidDisappear(_ animated: Bool) {

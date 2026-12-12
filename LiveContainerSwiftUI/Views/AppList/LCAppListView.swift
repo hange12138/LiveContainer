@@ -734,8 +734,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
             }
             .frame(width: size.width, height: size.height)
-            .scaleEffect(1 - settingsBackdropProgress * 0.06)
-            .opacity(1 - settingsBackdropProgress * 0.15)
+            .scaleEffect(1 - settingsBackdropProgress * 0.10)
+            .opacity(1 - settingsBackdropProgress * 0.12)
 
             if isSearching {
                 LCHomeSearchView(
@@ -1826,6 +1826,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
                         .addObjects(from: urlSchemes as! [Any])
                 }
+            }
+
+            // Put the finished app on the desktop in
+            // this same beat, explicitly: relying on
+            // the grid's onChange of the visible ids
+            // alone left the placeholder's slot empty
+            // until the next launch whenever that
+            // change was coalesced with the install
+            // session ending (placeholder leaving in
+            // the same update). Reconcile is idempotent
+            // for an update replacing an existing app.
+            if !finalNewApp.isHidden {
+                self.homeLayoutStore.reconcile(
+                    visibleAppIDs: self.sharedModel.apps.compactMap {
+                        $0.appInfo.relativeBundlePath
+                    },
+                    prune: self.sharedModel.multiLCStatus != 2)
             }
 
             self.installprogressVisible = false

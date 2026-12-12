@@ -574,12 +574,20 @@ struct LCTweakFolderView : View {
 }
 
 struct LCTweaksView: View {
-    var body: some View {
-        NavigationView {
-            LCTweakFolderView(baseUrl: LCPath.tweakPath, isRoot: true)
-        }
-        .navigationViewStyle(StackNavigationViewStyle())
+    /// Pushed inside Settings' navigation stack:
+    /// drop the page's own NavigationView so the
+    /// left-edge swipe pops back to Settings.
+    var embedded: Bool = false
 
+    var body: some View {
+        if embedded {
+            LCTweakFolderView(baseUrl: LCPath.tweakPath, isRoot: true)
+        } else {
+            NavigationView {
+                LCTweakFolderView(baseUrl: LCPath.tweakPath, isRoot: true)
+            }
+            .navigationViewStyle(StackNavigationViewStyle())
+        }
     }
 }
 

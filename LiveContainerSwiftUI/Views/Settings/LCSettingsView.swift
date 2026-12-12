@@ -74,11 +74,12 @@ struct LCSettingsView: View {
     @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
     @EnvironmentObject private var downloadHelper: DownloadHelper
     // zContainer-style home (2026-12-12): Sources and
-    // Tweaks moved here from the old tab bar. They keep
-    // their own NavigationView, so they are presented as
-    // sheets from these entries instead of being pushed
-    // inside this page's NavigationView (which would nest
-    // navigation bars).
+    // Tweaks moved here from the old tab bar. They are
+    // pushed inside this page's NavigationView (their
+    // embedded form drops their own), so a left-edge
+    // swipe in them pops back to Settings like any
+    // pushed page. As sheets that swipe reached the
+    // morph host's edge gesture instead and froze.
     @State private var showSources = false
     @State private var wallpaperPickerPresent = false
     @Environment(\.dismiss) private var dismissSettings
@@ -116,9 +117,11 @@ struct LCSettingsView: View {
             Form {
                 if sharedModel.multiLCStatus != 2 {
                     Section {
-                        Button {
-                            sharedModel.selectedTab = .sources
-                            showSources = true
+                        NavigationLink(isActive: $showSources) {
+                            LCSourcesView(embedded: true)
+                                .environmentObject(sharedModel)
+                                .environmentObject(downloadHelper)
+                                .environmentObject(sourcesViewModel)
                         } label: {
                             HStack {
                                 Label("lc.tabView.sources".loc, systemImage: "books.vertical")
@@ -127,22 +130,13 @@ struct LCSettingsView: View {
                                     Text("\(sourceUpdateBadgeCount)")
                                         .foregroundStyle(.secondary)
                                 }
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
                             }
                         }
-                        Button {
-                            sharedModel.selectedTab = .tweaks
-                            showTweaks = true
+                        NavigationLink(isActive: $showTweaks) {
+                            LCTweaksView(embedded: true)
+                                .environmentObject(sharedModel)
                         } label: {
-                            HStack {
-                                Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
+                            Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
                         }
                         if UserDefaults.sideStoreExist() {
                             Button {
@@ -580,25 +574,25 @@ struct LCSettingsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
-        .sheet(isPresented: $showSources, onDismiss: {
-            sharedModel.settingsDestination = nil
-            if sharedModel.selectedTab == .sources {
-                sharedModel.selectedTab = .settings
+        .onChange(of: showSources) { shown in
+            if shown {
+                sharedModel.selectedTab = .sources
+            } else {
+                sharedModel.settingsDestination = nil
+                if sharedModel.selectedTab == .sources {
+                    sharedModel.selectedTab = .settings
+                }
             }
-        }) {
-            LCSourcesView()
-                .environmentObject(sharedModel)
-                .environmentObject(downloadHelper)
-                .environmentObject(sourcesViewModel)
         }
-        .sheet(isPresented: $showTweaks, onDismiss: {
-            sharedModel.settingsDestination = nil
-            if sharedModel.selectedTab == .tweaks {
-                sharedModel.selectedTab = .settings
+        .onChange(of: showTweaks) { shown in
+            if shown {
+                sharedModel.selectedTab = .tweaks
+            } else {
+                sharedModel.settingsDestination = nil
+                if sharedModel.selectedTab == .tweaks {
+                    sharedModel.selectedTab = .settings
+                }
             }
-        }) {
-            LCTweaksView()
-                .environmentObject(sharedModel)
         }
         .sheet(isPresented: $showHelp) {
             LCHelpView(isPresent: $showHelp)

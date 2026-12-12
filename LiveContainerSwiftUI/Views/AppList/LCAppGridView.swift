@@ -334,8 +334,18 @@ struct LCAppGridView: View {
             layoutStore.reconcile(visibleAppIDs: visibleAppIDs, prune: pruneLayout)
             clampPage()
         }
-        .onChange(of: visibleAppIDs.joined(separator: "\n")) { _ in
+        .onChange(of: visibleAppIDs) { _ in
             layoutStore.reconcile(visibleAppIDs: visibleAppIDs, prune: pruneLayout)
+        }
+        .onChange(of: installingProgress == nil) { finished in
+            // The installing placeholder just left:
+            // make sure the finished app stands in
+            // its slot even if its arrival and the
+            // session's end landed in one update.
+            if finished {
+                layoutStore.reconcile(visibleAppIDs: visibleAppIDs,
+                                      prune: pruneLayout)
+            }
         }
         .onChange(of: pageCount) { _ in clampPage() }
         .onChange(of: isEditMode) { editing in
@@ -1044,7 +1054,8 @@ struct LCAppGridView: View {
         // it is blocked until the finger moves off it.
         var candidate: String?
         if draggingAppID != nil,
-           dragCoordinator.source == .desktop || folderLetOut,
+           dragCoordinator.source == .desktop
+               || dragCoordinator.source == .dock || folderLetOut,
            currentPage < normalPageCount {
             candidate = mergeCandidate(at: location, draggingID: draggingID)
         }
@@ -1067,13 +1078,16 @@ struct LCAppGridView: View {
     /// The icon a dragged one is held over closely
     /// enough to fold into: within mergeZone of an
     /// icon's size of its center, across and down
-    /// (old zc's isOverIcon), measured to where the
-    /// icon actually shows — neighbors that already
-    /// slid aside are aimed at where they stand, not
-    /// where their slot is. The candidate already
-    /// held keeps a wider exit zone, so a resting
-    /// finger's small wander does not drop and
-    /// restart the hold.
+    /// (old zc's isOverIcon), measured to the
+    /// icon's slot centre — not where the reflow
+    /// preview has slid it. Measured to the slid
+    /// position, the target dodged one slot as the
+    /// finger approached, the candidate never took
+    /// hold, and following the icon only made it
+    /// dodge back: no folder ever formed. The
+    /// candidate already held keeps a wider exit
+    /// zone, so a resting finger's small wander
+    /// does not drop and restart the hold.
     private func mergeCandidate(at location: CGPoint, draggingID: String) -> String? {
         let entryReach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
         let exitReach = layout.iconSize * 0.55
@@ -1083,10 +1097,9 @@ struct LCAppGridView: View {
             let item = items[index]
             guard item.id != draggingID,
                   item.appID != nil || item.folder != nil else { continue }
-            let offset = previewOffset(index: index, page: currentPage)
             let center = slotCenter(index: index, page: currentPage)
-            let dx = abs(location.x - (center.x + offset.width))
-            let dy = abs(location.y - (center.y + offset.height))
+            let dx = abs(location.x - center.x)
+            let dy = abs(location.y - center.y)
             let reach = dragCoordinator.folderCandidateID == item.id
                 ? exitReach : entryReach
             guard dx <= reach, dy <= reach else { continue }
@@ -1212,7 +1225,15 @@ struct LCAppGridView: View {
         guard candidate != dragCoordinator.folderCandidateID else { return }
         if candidate != nil {
             if dragCoordinator.folderCandidateID == nil {
-                folderFreezeHoverIndex = hoverIndex
+                // Freeze the reflow at the dragged
+                // icon's own place (or nowhere, for a
+                // Dock/folder source): neighbors slide
+                // back to their slots, so the target
+                // stands under the ghost instead of
+                // staying shifted a slot away.
+                folderFreezeHoverIndex = dragCoordinator.source == .desktop
+                    ? items.firstIndex { $0.id == dragCoordinator.draggingItemID }
+                    : nil
             }
             pendingHoverIndex = nil
             reflowWorkItem?.cancel()
@@ -1296,7 +1317,8 @@ struct LCAppGridView: View {
         let onExtraPage = showsExtraPage && currentPage == normalPageCount
         let dockTop = layout.dockRect(screenSize: screenSize).minY
         let sourceFolderID = source.folderID
-        let draggedAppID = items.first(where: { $0.id == draggingID })?.appID
+        let draggedAppID = (items + layoutStore.dockItems)
+            .first(where: { $0.id == draggingID })?.appID
             ?? (sourceFolderID != nil
                 ? String(draggingID.dropFirst("app:".count))
                 : nil)

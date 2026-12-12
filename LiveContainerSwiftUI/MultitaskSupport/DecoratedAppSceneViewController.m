@@ -543,9 +543,22 @@ static CGFloat LCSplitRatio = 0.5;
         CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
         UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
         if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
-            CGFloat capsuleTop = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 8 : 1);
-            statusBarClearance = MAX(capsuleTop - origin.y, 0);
-            origin.y += statusBarClearance;
+            // Full screen / top half: the capsule sits
+            // 6pt higher than before (expanded top =
+            // status-bar height - 14, closed = height
+            // - 7), just under the clock without
+            // touching it. The drag strip keeps its
+            // old clearance so its touch band does
+            // not slide up under the status bar.
+            CGFloat stripTop = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 8 : 1);
+            statusBarClearance = MAX(stripTop - origin.y, 0);
+            origin.y = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 14 : 7);
+        } else if (self.snapSlot != 0 && windowTop >= 1) {
+            // Bottom half of a split: no status bar
+            // above it, so lift the capsule 4pt
+            // toward the divider instead. A floating
+            // small window keeps its origin untouched.
+            origin.y -= 4;
         }
     }
     CGFloat dotSide = expanded ? 18 : 6;
