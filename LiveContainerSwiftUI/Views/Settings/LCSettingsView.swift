@@ -71,6 +71,18 @@ struct LCSettingsView: View {
     @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
     
     @EnvironmentObject private var sharedModel : SharedModel
+    @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
+    @EnvironmentObject private var downloadHelper: DownloadHelper
+    // zContainer-style home (2026-12-12): Sources and
+    // Tweaks moved here from the old tab bar. They keep
+    // their own NavigationView, so they are presented as
+    // sheets from these entries instead of being pushed
+    // inside this page's NavigationView (which would nest
+    // navigation bars).
+    @State private var showSources = false
+    @State private var showTweaks = false
+    @State private var showHelp = false
+    @AppStorage("LCSourceUpdateBadgeCount") private var sourceUpdateBadgeCount = 0
 
     // Downloads-library switches (Ann 2026-11-27): the
     // downloads page itself (on by default; turning it
@@ -92,6 +104,50 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
+                if sharedModel.multiLCStatus != 2 {
+                    Section {
+                        Button {
+                            sharedModel.selectedTab = .sources
+                            showSources = true
+                        } label: {
+                            HStack {
+                                Label("lc.tabView.sources".loc, systemImage: "books.vertical")
+                                Spacer()
+                                if sourceUpdateBadgeCount > 0 {
+                                    Text("\(sourceUpdateBadgeCount)")
+                                        .foregroundStyle(.secondary)
+                                }
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        Button {
+                            sharedModel.selectedTab = .tweaks
+                            showTweaks = true
+                        } label: {
+                            HStack {
+                                Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        if UserDefaults.sideStoreExist() {
+                            Button {
+                                LCUtils.openSideStore()
+                            } label: {
+                                Label("SideStore", systemImage: "bag")
+                            }
+                        }
+                        Button {
+                            showHelp = true
+                        } label: {
+                            Label("Help", systemImage: "questionmark.circle")
+                        }
+                    }
+                }
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
@@ -486,6 +542,38 @@ struct LCSettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .sheet(isPresented: $showSources, onDismiss: {
+            sharedModel.settingsDestination = nil
+            if sharedModel.selectedTab == .sources {
+                sharedModel.selectedTab = .settings
+            }
+        }) {
+            LCSourcesView()
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+                .environmentObject(sourcesViewModel)
+        }
+        .sheet(isPresented: $showTweaks, onDismiss: {
+            sharedModel.settingsDestination = nil
+            if sharedModel.selectedTab == .tweaks {
+                sharedModel.selectedTab = .settings
+            }
+        }) {
+            LCTweaksView()
+                .environmentObject(sharedModel)
+        }
+        .sheet(isPresented: $showHelp) {
+            LCHelpView(isPresent: $showHelp)
+        }
+        .onAppear {
+            // Deep link to Sources: Settings was opened
+            // with a destination, present it once this
+            // sheet's own presentation has settled.
+            presentSettingsDestination()
+        }
+        .onChange(of: sharedModel.settingsDestination) { _ in
+            presentSettingsDestination()
+        }
         .onAppear() {
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
@@ -501,6 +589,18 @@ struct LCSettingsView: View {
         }
     }
     
+    func presentSettingsDestination() {
+        let destination = sharedModel.settingsDestination
+        guard destination == .sources || destination == .tweaks else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            if destination == .sources {
+                showSources = true
+            } else if destination == .tweaks {
+                showTweaks = true
+            }
+        }
+    }
+
     func openGitHub() {
         UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
     }

@@ -38,6 +38,14 @@ struct LCAppGridView: View {
     let iconSize: Int
     let darkModeIcon: Bool
     let actions: LCAppGridActions
+    // zContainer-style home (2026-12-12): long-press edit
+    // (jiggle) mode. Settings used to be the first grid
+    // cell; it now lives in the Dock at the bottom of
+    // LCAppListView, as in zContainer's old open-source
+    // HomeLayout (dock defaults to [.settings]), so the
+    // grid itself holds apps only.
+    var isEditMode: Bool = false
+    var onEnterEditMode: (() -> Void)? = nil
 
 
 
@@ -70,6 +78,8 @@ struct LCAppGridView: View {
                     iconSize: cellIconSize,
                     darkModeIcon: darkModeIcon,
                     actions: actions,
+                    isEditMode: isEditMode,
+                    onEnterEditMode: onEnterEditMode,
                     onUninstall: { runUninstallFlow(app) }
                 )
             }
@@ -182,6 +192,12 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     private var onLaunch: ((CGRect?) -> Void)?
     private var onClose: (() -> Void)?
     private var menuProvider: (() -> UIMenu)?
+    // In home edit (jiggle) mode taps must not launch and
+    // the long-press context menu must not appear; the
+    // SwiftUI long-press that entered edit mode may still
+    // race the first context menu, which is a known,
+    // documented trade-off (see REPORT.md).
+    var isEditMode = false
 
     private var badgeSize: CGFloat { min(max(iconSize * 0.4, 18), 34) }
     private var overhang: CGFloat { badgeSize * 0.25 }
@@ -473,6 +489,7 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
     }
 
     @objc private func handleSingleTap() {
+        guard !isEditMode else { return }
         latchLaunchDim()
         // The tapped icon's frame in window coordinates: a running
         // app's window grows out of it (iOS-style entrance).
@@ -488,7 +505,8 @@ private final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
+        guard !isEditMode else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             self?.menuProvider?()
         }
     }
@@ -538,6 +556,7 @@ private struct LCGridIconHost: UIViewRepresentable {
     let darkModeIcon: Bool
     let isRunning: Bool
     let actions: LCAppGridActions
+    var isEditMode: Bool = false
     let onUninstall: () -> Void
 
     func makeUIView(context: Context) -> LCGridIconHostView {
@@ -551,6 +570,7 @@ private struct LCGridIconHost: UIViewRepresentable {
     }
 
     private func configure(_ view: LCGridIconHostView) {
+        view.isEditMode = isEditMode
         view.configure(
             icon: app.appInfo.iconIsDarkIcon(darkModeIcon),
             iconSize: iconSize,
@@ -641,6 +661,8 @@ private struct LCAppGridCell: View {
     let iconSize: CGFloat
     let darkModeIcon: Bool
     let actions: LCAppGridActions
+    var isEditMode: Bool = false
+    var onEnterEditMode: (() -> Void)? = nil
     let onUninstall: () -> Void
 
     // Close-badge diameter, scaled with the icon (0.4x, clamped).
@@ -661,17 +683,31 @@ private struct LCAppGridCell: View {
                            darkModeIcon: darkModeIcon,
                            isRunning: actions.isRunning(app),
                            actions: actions,
+                           isEditMode: isEditMode,
                            onUninstall: onUninstall)
                 .frame(width: hostSize, height: hostSize)
                 .offset(x: badgeSize * 0.125, y: -badgeSize * 0.125)
 
+            // White with a soft shadow, as on the iOS home
+            // screen: the grid sits on the wallpaper
+            // gradient in LCAppListView, in both appearances.
             Text(app.displayName)
                 .font(.footnote)
+                .foregroundStyle(.white)
+                .shadow(color: .black.opacity(0.45), radius: 2, y: 1)
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .top)
         }
         .frame(maxWidth: .infinity)
+        // Home-screen jiggle: small alternating rotation.
+        // Direction alternates by name hash so neighbouring
+        // icons do not move in lock-step.
+        .rotationEffect(.degrees(isEditMode ? (app.displayName.hashValue % 2 == 0 ? 1.2 : -1.2) : 0))
+        .animation(isEditMode ? .easeInOut(duration: 0.12).repeatForever(autoreverses: true) : .default, value: isEditMode)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.5).onEnded { _ in
+            if !isEditMode { onEnterEditMode?() }
+        })
     }
 }
 

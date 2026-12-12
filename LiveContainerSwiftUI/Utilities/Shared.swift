@@ -55,6 +55,15 @@ struct LCPath {
 class SharedModel: ObservableObject {
     @Published var selectedTab: LCTabIdentifier = .apps
     @Published var deepLink: URL?
+    // zContainer-style home (2026-12-12): there is no tab
+    // bar any more. The app grid is the root page and
+    // Settings (which now also hosts Sources and Tweaks)
+    // is presented as a sheet from its home-screen icon.
+    // selectedTab keeps its old cases so existing deep-link
+    // guards in the app list / sources / settings pages
+    // keep working unchanged.
+    @Published var showSettingsSheet = false
+    @Published var settingsDestination: LCTabIdentifier? = nil
     
     @Published var isHiddenAppUnlocked = false
     @Published var developerMode = false

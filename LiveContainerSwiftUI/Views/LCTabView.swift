@@ -31,33 +31,31 @@ struct LCTabView: View {
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
     var body: some View {
-        TabView(selection: $sharedModel.selectedTab) {
-            if DataManager.shared.model.multiLCStatus != 2 {
-                LCSourcesView()
-                    .tabItem {
-                        Label("lc.tabView.sources".loc, systemImage: "books.vertical")
-                    }
-                    .badge(sourceUpdateBadgeCount)
-                    .tag(LCTabIdentifier.sources)
+        // zContainer-style home (2026-12-12): no tab bar.
+        // The app page is the root; Sources and Tweaks moved
+        // into Settings, and Settings itself is opened from
+        // its icon on the app page (see LCAppListView /
+        // LCAppGridView) and presented here as a sheet.
+        LCAppListView()
+        .sheet(isPresented: $sharedModel.showSettingsSheet, onDismiss: {
+            sharedModel.settingsDestination = nil
+            if sharedModel.selectedTab != .apps {
+                sharedModel.selectedTab = .apps
             }
-            LCAppListView()
-                .tabItem {
-                    Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
-                }
-                .tag(LCTabIdentifier.apps)
-            if DataManager.shared.model.multiLCStatus != 2 {
-                LCTweaksView()
-                    .tabItem{
-                        Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
-                    }
-                    .tag(LCTabIdentifier.tweaks)
-            }
-            
+        }) {
             LCSettingsView()
-                .tabItem {
-                    Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
-                }
-                .tag(LCTabIdentifier.settings)
+                .environmentObject(sharedModel)
+                .environmentObject(downloadHelper)
+                .environmentObject(sourcesViewModel)
+        }
+        .onChange(of: sharedModel.selectedTab) { tab in
+            // Launching an installed app from Sources sets
+            // selectedTab back to .apps; close the Settings
+            // sheet so the launched app is not covered by it.
+            if tab == .apps {
+                sharedModel.showSettingsSheet = false
+                sharedModel.settingsDestination = nil
+            }
         }
         .downloadCapsule(helper: downloadHelper, sharedModel: sharedModel)
         .environmentObject(downloadHelper)
@@ -147,8 +145,14 @@ struct LCTabView: View {
                 sharedModel.selectedTab = .apps
             case "certificate":
                 sharedModel.selectedTab = .settings
+                sharedModel.settingsDestination = nil
+                sharedModel.showSettingsSheet = true
             case "source":
+                // Sources now lives inside Settings: open
+                // Settings and let it present Sources.
                 sharedModel.selectedTab = .sources
+                sharedModel.settingsDestination = .sources
+                sharedModel.showSettingsSheet = true
             default:
                 return
             }
