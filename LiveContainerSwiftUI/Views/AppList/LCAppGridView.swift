@@ -76,9 +76,18 @@ struct LCAppGridView: View {
     /// icon here hides and leaves its place empty,
     /// as the source icon does in old zc's zoom.
     var isSettingsIconHidden: Bool = false
+    /// The Settings icon's rebound scale after its
+    /// panel lands back in it (1 at rest), driven by
+    /// the caller that hears the panel close. Applied
+    /// to the artwork alone, around its centre, so
+    /// the cell's frame and the reported icon frame
+    /// never move.
+    var settingsIconScale: CGFloat = 1
     let onUnlockHidden: () -> Void
     /// Edit mode at once: a long press on empty
-    /// desktop, the empty desktop's button.
+    /// desktop (the only way in when the desktop is
+    /// empty — there is no empty-state button, as on
+    /// iOS, where a bare page is just wallpaper).
     let onEnterEditMode: () -> Void
     /// Edit mode from a menu item, once the menu has
     /// closed (see LCAppGridActions.onEnterEditMode).
@@ -105,6 +114,13 @@ struct LCAppGridView: View {
     @ObservedObject var dragCoordinator: LCHomeDragCoordinator
     let onOpenSettingsHome: () -> Void
     var onPagingChanged: (Bool) -> Void = { _ in }
+    /// The pages' fractional place while a swipe
+    /// follows the finger (1.5 = halfway to page 2),
+    /// for the search pill's dots to cross-fade; and
+    /// the page a swipe settles on when it lets go,
+    /// so the dots settle with the pages.
+    var onPageProgressChanged: (Double) -> Void = { _ in }
+    var onPageSettle: (Int) -> Void = { _ in }
     var onFolderOpenChanged: (Bool) -> Void = { _ in }
     var onSettingsIconFrame: (CGRect) -> Void = { _ in }
 
@@ -349,7 +365,14 @@ struct LCAppGridView: View {
         // needs no handler of its own: the finished
         // app's arrival is this same change.)
         .onChange(of: visibleAppIDs) { newIDs in
-            layoutStore.reconcile(visibleAppIDs: newIDs, prune: pruneLayout)
+            // Animated, so an uninstall's neighbors
+            // close up with reflow and a finished
+            // install's icon settles into its slot
+            // instead of popping in beside the
+            // placeholder it replaces.
+            withAnimation(LCHomeDesign.reflow) {
+                layoutStore.reconcile(visibleAppIDs: newIDs, prune: pruneLayout)
+            }
         }
         .onChange(of: pageCount) { _ in clampPage() }
         .onChange(of: isEditMode) { editing in
@@ -447,42 +470,92 @@ struct LCAppGridView: View {
                 onPagingChanged(true)
                 let travel = dx - pageSwipeLockTravel
                 if (currentPage == 0 && travel > 0) || (currentPage >= pageCount - 1 && travel < 0) {
-                    // Rubber band at the ends.
-                    pageDragOffset = travel * 0.35
+                    // Rubber band at the ends, iOS's
+                    // own progressive damping
+                    // (UIScrollView's: the further past
+                    // the end, the less each further
+                    // point moves the pages), not a
+                    // flat fraction of the travel.
+                    pageDragOffset = rubberBand(travel)
                 } else {
                     pageDragOffset = travel
                 }
+                // The pill's dots follow the pages'
+                // fractional place, rubber band and
+                // all, so they cross-fade with the
+                // finger.
+                onPageProgressChanged(
+                    Double(currentPage)
+                        - Double(pageDragOffset / screenSize.width))
             }
             .onEnded { value in
                 onPagingChanged(false)
                 let wasHorizontal = pageSwipeAxis == .horizontal
+                let lockTravel = pageSwipeLockTravel
                 pageSwipeAxis = .undecided
                 pageSwipeLockTravel = 0
                 guard wasHorizontal, !dragCoordinator.isDragging else {
                     if pageDragOffset != 0 {
-                        withAnimation(.spring(response: 0.32, dampingFraction: 0.88)) {
+                        withAnimation(LCHomeDesign.reflow) {
                             pageDragOffset = 0
                         }
+                        onPageSettle(currentPage)
                     }
                     return
                 }
-                let predicted = value.predictedEndTranslation.width
+                // Where the page lands is decided by
+                // travel and momentum together, as a
+                // paging scroll view decides: a long
+                // pull turns the page on travel
+                // alone; a shorter one turns it when
+                // the flick's projected end
+                // (predictedEndTranslation) carries
+                // well past where the finger let go,
+                // or the projected momentum alone is
+                // a hard flick. One page per swipe,
+                // as on the home screen.
+                let travel = value.translation.width - lockTravel
+                let predicted = value.predictedEndTranslation.width - lockTravel
+                let momentum = predicted - travel
+                let width = screenSize.width
                 var target = currentPage
-                if predicted < -60 || value.translation.width < -screenSize.width * 0.28 {
+                if travel < -width * 0.3
+                    || (travel < -24 && predicted < -width * 0.18)
+                    || momentum < -160 {
                     target += 1
-                } else if predicted > 60 || value.translation.width > screenSize.width * 0.28 {
+                } else if travel > width * 0.3
+                    || (travel > 24 && predicted > width * 0.18)
+                    || momentum > 160 {
                     target -= 1
                 }
                 target = min(max(target, 0), max(pageCount - 1, 0))
                 // Settle from wherever the finger left
                 // the pages: the offset and the page
-                // animate together, so there is no
-                // snap at the handover.
-                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                // animate together under reflow, so
+                // there is no snap at the handover.
+                // (SwiftUI's spring takes no initial
+                // velocity on iOS 15, so the flick's
+                // speed is in the decision above, not
+                // in the settle's first frames.)
+                withAnimation(LCHomeDesign.reflow) {
                     currentPage = target
                     pageDragOffset = 0
                 }
+                onPageSettle(target)
             }
+    }
+
+    /// iOS's rubber band: `dimension` is the page
+    /// width, 0.55 the scroll view's own constant —
+    /// the pages follow the finger ever more
+    /// reluctantly past the first/last page and
+    /// never a full page beyond it.
+    private func rubberBand(_ travel: CGFloat) -> CGFloat {
+        let dimension = screenSize.width
+        let sign: CGFloat = travel < 0 ? -1 : 1
+        let distance = abs(travel)
+        return sign * dimension
+            * (1 - 1 / (distance * 0.55 / dimension + 1))
     }
 
     // MARK: Pages
@@ -500,109 +573,116 @@ struct LCAppGridView: View {
         }
     }
 
+    /// A desktop page as placement, old zc's
+    /// HomePageIcons / HomePlacement way: every icon
+    /// stands at its slot's centre by position, not
+    /// in a stack, so an icon whose place changes —
+    /// neighbors making room in a drag preview, a
+    /// drop's reflow, an uninstall closing up —
+    /// travels there under the reflow spring as the
+    /// same view (stable id), instead of a stack
+    /// re-laying out around it, which flickered.
+    /// Empty slots render nothing; they only hold
+    /// their place in the order. An empty page is
+    /// bare wallpaper, as on iOS — no "还没有 App"
+    /// text and no button (the multitask-era empty
+    /// state): with every app in the Dock the page
+    /// is clean, and edit mode is still a long press
+    /// on the blank desktop behind the pages, which
+    /// an empty page lets straight through.
     private func desktopPage(_ page: Int) -> some View {
         ZStack {
-            VStack(spacing: layout.rowPitch - cellHeight) {
-                ForEach(0..<rows, id: \.self) { row in
-                    HStack(spacing: 0) {
-                        ForEach(0..<columns, id: \.self) { column in
-                            let index = page * perPage + row * columns + column
-                            if index < items.count {
-                                itemCell(items[index], index: index, page: page)
-                                    .id(items[index].id)
-                            } else if index == items.count, let installingProgress {
-                                // The installing app's place,
-                                // held from the moment its
-                                // install starts until the
-                                // real icon lands in this
-                                // same slot.
-                                LCHomeInstallingCell(
-                                    progress: installingProgress,
-                                    isDownloading: installingIsDownloading,
-                                    iconSize: layout.iconSize)
-                                    .frame(width: cellWidth, height: cellHeight)
-                                    .transition(.opacity)
-                                    .id("installing")
-                            } else {
-                                Color.clear
-                                    .frame(width: cellWidth, height: cellHeight)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                }
+            ForEach(pageItems(page)) { entry in
+                itemCell(entry.item, index: entry.index, page: page)
+                    .id(entry.item.id)
+                    .transition(.opacity
+                        .combined(with: .scale(scale: 0.8)))
+                    .position(previewCellCenter(index: entry.index, page: page))
+                    .animation(LCHomeDesign.reflow,
+                               value: previewCellCenter(index: entry.index, page: page))
             }
-            .padding(.top, layout.firstRowTop)
-            .padding(.horizontal, pagePadding)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            if items.isEmpty && installingProgress == nil && page == 0 {
-                // Nothing installed yet: the way in is
-                // edit mode's install menu, so offer it
-                // plainly instead of an empty desktop.
-                VStack(spacing: 12) {
-                    Text("还没有 App")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.white.opacity(0.85))
-                        .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
-                    Button(action: onEnterEditMode) {
-                        Text("编辑主屏幕")
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .frame(height: 34)
-                            .lcHomeGlass(cornerRadius: 17, isCapsule: true)
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
+            if let installing = installingEntry(page: page) {
+                // The installing app's place, held from
+                // the moment its install starts until
+                // the real icon lands in this same
+                // slot, fading and growing in and out
+                // as it comes and goes.
+                LCHomeInstallingCell(
+                    progress: installing,
+                    isDownloading: installingIsDownloading,
+                    iconSize: layout.iconSize)
+                    .frame(width: cellWidth, height: cellHeight)
+                    .transition(.opacity
+                        .combined(with: .scale(scale: 0.8)))
+                    .id("installing")
+                    .position(cellCenter(index: items.count, page: page))
             }
         }
+        .frame(width: screenSize.width, height: screenSize.height)
+    }
+
+    /// One placed icon on a page: its layout index
+    /// (which slot it stands in) and the item, whose
+    /// id is the cell's stable identity across
+    /// reflows and page turns.
+    private struct PageEntry: Identifiable {
+        let index: Int
+        let item: LCHomeLayoutItem
+        var id: String { item.id }
+    }
+
+    /// This page's items with their layout indices,
+    /// empty slots left out (they render nothing).
+    private func pageItems(_ page: Int) -> [PageEntry] {
+        let start = page * perPage
+        let end = min(start + perPage, items.count)
+        guard start < end else { return [] }
+        return (start..<end).compactMap { index in
+            items[index].isEmpty
+                ? nil
+                : PageEntry(index: index, item: items[index])
+        }
+    }
+
+    /// The installing placeholder's progress when its
+    /// slot (just past the last item) is on this page.
+    private func installingEntry(page: Int) -> Double? {
+        guard let installingProgress,
+              items.count / perPage == page else { return nil }
+        return installingProgress
     }
 
     /// A hidden-apps page: the apps themselves once
     /// unlocked, skeleton tiles behind a lock before
     /// that (tapping anywhere asks to unlock). No title
     /// takes desktop space; the lock capsule sits in
-    /// the middle of its own page only.
+    /// the middle of its own page only. Placement
+    /// like the desktop's, so the two page kinds lay
+    /// out the same way.
     private func hiddenPage(_ hiddenPage: Int) -> some View {
         let start = hiddenPage * perPage
         let pageApps = Array(hiddenApps.dropFirst(start).prefix(perPage))
         return ZStack {
-            VStack(spacing: layout.rowPitch - cellHeight) {
-                ForEach(0..<rows, id: \.self) { row in
-                    HStack(spacing: 0) {
-                        ForEach(0..<columns, id: \.self) { column in
-                            let index = row * columns + column
-                            if index < pageApps.count {
-                                if isHiddenUnlocked {
-                                    LCAppGridCell(
-                                        app: pageApps[index],
-                                        iconSize: layout.iconSize,
-                                        darkModeIcon: darkModeIcon,
-                                        actions: actions,
-                                        isEditMode: isEditMode,
-                                        minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
-                                        onUninstall: { runUninstallFlow(pageApps[index]) }
-                                    )
-                                    .frame(width: cellWidth, height: cellHeight)
-                                    .id("app:\(appID(pageApps[index]))")
-                                } else {
-                                    LCAppGridSkeletonCell(iconSize: layout.iconSize)
-                                        .frame(width: cellWidth, height: cellHeight)
-                                }
-                            } else {
-                                Color.clear
-                                    .frame(width: cellWidth, height: cellHeight)
-                                    .allowsHitTesting(false)
-                            }
-                        }
+            ForEach(Array(pageApps.enumerated()), id: \.offset) { index, app in
+                Group {
+                    if isHiddenUnlocked {
+                        LCAppGridCell(
+                            app: app,
+                            iconSize: layout.iconSize,
+                            darkModeIcon: darkModeIcon,
+                            actions: actions,
+                            isEditMode: isEditMode,
+                            minusLeading: (cellWidth - layout.iconSize) / 2 - 8,
+                            onUninstall: { runUninstallFlow(app) }
+                        )
+                        .id("app:\(appID(app))")
+                    } else {
+                        LCAppGridSkeletonCell(iconSize: layout.iconSize)
                     }
                 }
+                .frame(width: cellWidth, height: cellHeight)
+                .position(cellCenter(index: index, page: 0))
             }
-            .padding(.top, layout.firstRowTop)
-            .padding(.horizontal, pagePadding)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
             if !isHiddenUnlocked {
                 Button(action: onUnlockHidden) {
@@ -619,8 +699,10 @@ struct LCAppGridView: View {
                     .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .position(x: screenSize.width / 2, y: screenSize.height / 2)
             }
         }
+        .frame(width: screenSize.width, height: screenSize.height)
         .contentShape(Rectangle())
         .onTapGesture {
             if !isHiddenUnlocked {
@@ -663,14 +745,14 @@ struct LCAppGridView: View {
             }
         }
         .animation(LCHomeDesign.mergeHighlight, value: isMergeTarget)
-        // Neighbors slide aside to preview the drop
-        // while one icon is dragged over them — but
-        // once a folder candidate is held they stop
-        // yielding (previewOffset freezes), so the
-        // target stays under the finger instead of
-        // dodging to the next slot.
-        .offset(previewOffset(index: index, page: page))
-        .animation(.spring(response: 0.35, dampingFraction: 0.82), value: hoverIndex)
+        // Where the cell stands is the page's
+        // placement (previewCellCenter): neighbors
+        // slide aside to preview the drop while one
+        // icon is dragged over them — but once a
+        // folder candidate is held they stop yielding
+        // (the preview freezes), so the target stays
+        // under the finger instead of dodging to the
+        // next slot.
         // The dragged icon itself is the ghost above
         // everything; its slot stands empty. The
         // merge target stays showing, shrunk in its
@@ -763,6 +845,11 @@ struct LCAppGridView: View {
             // zoom source leaves it; opacity only, so
             // the frame below keeps reporting.
             LCHomeSettingsArtwork(size: layout.iconSize, isDark: darkModeIcon)
+                // The rebound as the panel lands back
+                // in it, around the icon's own centre;
+                // a transform only, so the frame
+                // reported below never moves.
+                .scaleEffect(settingsIconScale)
                 .opacity(isSettingsIconHidden ? 0 : 1)
                 .animation(nil, value: isSettingsIconHidden)
                 .background {
@@ -834,7 +921,7 @@ struct LCAppGridView: View {
                 // A folder's minus dissolves it where it
                 // stands; its apps stay on the desktop.
                 Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                    withAnimation(LCHomeDesign.reflow) {
                         layoutStore.dissolveFolder(folderID: folder.id)
                     }
                 } label: {
@@ -880,7 +967,9 @@ struct LCAppGridView: View {
                             Label("编辑主屏幕", systemImage: "pencil")
                         }
                         Button(role: .destructive) {
-                            withAnimation { layoutStore.dissolveFolder(folderID: folder.id) }
+                            withAnimation(LCHomeDesign.reflow) {
+                                layoutStore.dissolveFolder(folderID: folder.id)
+                            }
                         } label: {
                             Label("解散文件夹", systemImage: "folder.badge.minus")
                         }
@@ -913,16 +1002,26 @@ struct LCAppGridView: View {
         return page * perPage + row * columns + column
     }
 
-    /// Where an icon actually shows right now: its
-    /// slot centre plus the reflow preview's slide.
-    /// Folder and drop judgement measure this, as old
-    /// zc measures its preview layout — measuring the
+    /// A cell's centre at a slot: the icon centre
+    /// slotCenter gives, shifted down by the label
+    /// room below the icon, since placement positions
+    /// the whole cell (icon over label).
+    private func cellCenter(index: Int, page: Int) -> CGPoint {
+        let icon = slotCenter(index: index, page: page)
+        return CGPoint(x: icon.x,
+                       y: icon.y - layout.iconSize / 2 + cellHeight / 2)
+    }
+
+    /// Where an icon actually shows right now: the
+    /// icon centre of its preview position. Folder
+    /// and drop judgement measure this, as old zc
+    /// measures its preview layout — measuring the
     /// empty slot instead made the target run away
     /// from the finger aiming at the visible icon.
     private func visualCenter(index: Int, page: Int) -> CGPoint {
-        let center = slotCenter(index: index, page: page)
-        let offset = previewOffset(index: index, page: page)
-        return CGPoint(x: center.x + offset.width, y: center.y + offset.height)
+        let cell = previewCellCenter(index: index, page: page)
+        return CGPoint(x: cell.x,
+                       y: cell.y - cellHeight / 2 + layout.iconSize / 2)
     }
 
     /// The place a drop would land, old zc's way:
@@ -961,46 +1060,55 @@ struct LCAppGridView: View {
         return min(max(target, pageStart), items.count)
     }
 
-    /// Where a neighbor slides while a drag previews
-    /// landing at hoverIndex: everything between the
-    /// dragged icon's place and the hovered place
-    /// shifts one slot toward the gap. An icon coming
-    /// from the Dock, or let out of a folder, has no
-    /// desktop place, so everything from the hovered
-    /// place on shifts one slot to make room. While a
-    /// folder candidate is held the preview stays
-    /// exactly as displayed — old zc keeps its preview
-    /// layout and cancels only the pending reflow —
-    /// so the target stands where the finger sees it
-    /// instead of sliding back to its slot.
-    private func previewOffset(index: Int, page: Int) -> CGSize {
+    /// The slot a neighbor stands in while a drag
+    /// previews landing at hoverIndex: everything
+    /// between the dragged icon's place and the
+    /// hovered place shifts one slot toward the gap.
+    /// An icon coming from the Dock, or let out of a
+    /// folder, has no desktop place, so everything
+    /// from the hovered place on shifts one slot to
+    /// make room. While a folder candidate is held
+    /// the preview stays exactly as displayed — old
+    /// zc keeps its preview layout and cancels only
+    /// the pending reflow — so the target stands
+    /// where the finger sees it instead of sliding
+    /// back to its slot. (The candidate freezes the
+    /// preview by scheduleReflow refusing to move
+    /// hoverIndex while one is held; this reads the
+    /// hoverIndex that stands.)
+    private func previewSlotIndex(index: Int, page: Int) -> Int {
         guard dragCoordinator.isDragging,
               dragCoordinator.dockHoverIndex == nil,
-              let hoverIndex, !items.isEmpty else { return .zero }
-        var preview = index
+              dragCoordinator.landing == nil,
+              let hoverIndex, !items.isEmpty else { return index }
         if dragCoordinator.source == .dock
             || (dragCoordinator.source.folderID != nil && folderLetOut) {
             if page == currentPage, index >= hoverIndex {
-                preview = index + 1
+                return index + 1
             }
         } else if dragCoordinator.source == .desktop,
                   let dragIndex = items.firstIndex(where: { $0.id == dragCoordinator.draggingItemID }),
                   index != dragIndex, page == currentPage {
             let hover = min(hoverIndex, items.count - 1)
             if dragIndex < hover, index > dragIndex, index <= hover {
-                preview = index - 1
+                return index - 1
             } else if hover < dragIndex, index >= hover, index < dragIndex {
-                preview = index + 1
+                return index + 1
             }
         }
-        guard preview != index else { return .zero }
-        let from = slotCenter(index: index, page: page)
-        let to = slotCenter(index: preview, page: page)
-        // A shift across the page boundary reads as
-        // sliding off the page's edge.
+        return index
+    }
+
+    /// Where placement puts a cell: its preview
+    /// slot's centre. A preview across the page
+    /// boundary reads as sliding off the page's edge
+    /// (the wrap term), as the offset rendering did.
+    private func previewCellCenter(index: Int, page: Int) -> CGPoint {
+        let preview = previewSlotIndex(index: index, page: page)
+        var center = cellCenter(index: preview, page: page)
         let wrap = preview / perPage - index / perPage
-        return CGSize(width: to.x - from.x + CGFloat(wrap) * CGFloat(columns) * cellWidth,
-                      height: to.y - from.y)
+        center.x += CGFloat(wrap) * CGFloat(columns) * cellWidth
+        return center
     }
 
     /// Picking an icon up feeds the shared drag; the
@@ -1035,7 +1143,10 @@ struct LCAppGridView: View {
     /// (held, it turns the page), or otherwise the
     /// slot it would land in.
     private func updateDragHover(at location: CGPoint) {
-        guard let draggingID = dragCoordinator.draggingItemID else { return }
+        // A dropped icon in flight hovers nothing:
+        // its landing is already resolved.
+        guard dragCoordinator.landing == nil,
+              let draggingID = dragCoordinator.draggingItemID else { return }
         let desktopItem = (items + layoutStore.dockItems).first { $0.id == draggingID }
         // An icon picked up inside a folder lives in
         // that folder, not in items, until let out.
@@ -1071,11 +1182,15 @@ struct LCAppGridView: View {
             return
         }
 
-        // The Dock first: over it, nothing else hovers.
+        // The Dock first: over it, nothing else
+        // hovers. No haptic as the gap moves along
+        // the Dock — the Dock is not special, and
+        // sliding between desktop slots ticks
+        // nothing either (the merge and page-turn
+        // ticks stay: those are events, not places).
         if isDockable, let dockIndex = dockHoverIndex(at: location) {
             if dragCoordinator.dockHoverIndex != dockIndex {
                 dragCoordinator.dockHoverIndex = dockIndex
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
             }
             hoverIndex = nil
             pendingHoverIndex = nil
@@ -1095,9 +1210,9 @@ struct LCAppGridView: View {
         // the Dock or the pill.
         let dockTop = layout.dockRect(screenSize: screenSize).minY
         if location.y < dockTop - 30 {
-            if location.x < 30, currentPage > 0 {
+            if location.x < CGFloat(LCHomeDesign.pageTurnEdge), currentPage > 0 {
                 setEdgeDirection(-1)
-            } else if location.x > screenSize.width - 30,
+            } else if location.x > screenSize.width - CGFloat(LCHomeDesign.pageTurnEdge),
                       currentPage < normalPageCount,
                       !(showsExtraPage && currentPage == normalPageCount) {
                 setEdgeDirection(1)
@@ -1198,7 +1313,7 @@ struct LCAppGridView: View {
         let work = DispatchWorkItem {
             if pendingHoverIndex == target, dragCoordinator.isDragging,
                dragCoordinator.folderCandidateID == nil {
-                withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+                withAnimation(LCHomeDesign.reflow) {
                     hoverIndex = target
                 }
             }
@@ -1331,7 +1446,7 @@ struct LCAppGridView: View {
             guard target != currentPage else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onPagingChanged(true)
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
+            withAnimation(LCHomeDesign.reflow) {
                 currentPage = target
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
@@ -1344,7 +1459,8 @@ struct LCAppGridView: View {
             updateDragHover(at: dragCoordinator.location)
         }
         edgeWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + LCHomeDesign.pageTurnDelay, execute: work)
     }
 
     /// The finger lifted: land the icon where it
@@ -1386,15 +1502,73 @@ struct LCAppGridView: View {
         // Dropped inside the folder it came from —
         // including beside the panel before the folder
         // let it out, where it stays in (old zc): it
-        // lands at the hovered place in the folder.
+        // lands at the hovered place in the folder,
+        // the ghost flying to that slot in the panel.
         if let sourceFolderID, !folderLetOut, let draggedAppID {
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+            let count = layoutStore.folder(withID: sourceFolderID)?.appIDs.count ?? 1
+            let slot = min(folderSlotIndex(at: location, folderID: sourceFolderID),
+                           max(count - 1, 0))
+            withAnimation(LCHomeDesign.reflow) {
                 layoutStore.moveInFolder(
                     appID: draggedAppID, folderID: sourceFolderID,
-                    toIndex: folderSlotIndex(at: location, folderID: sourceFolderID))
+                    toIndex: slot)
             }
-            cancelDrag()
+            finishDrop(center: folderSlotCenter(index: slot))
             return
+        }
+
+        // Where the ghost flies, worked out before the
+        // layout commits (the commit shifts the very
+        // indices this reads): the slot centre it
+        // lands in, the Dock slot's centre, or the
+        // folder tile it shrinks into. Let go over
+        // nothing, it flies back to where it was
+        // picked up — or into the folder that let it
+        // out, which then opens again around it.
+        var landingCenter = dragCoordinator.originCenter
+        var intoFolder = false
+        var intoDock = false
+        if let dockIndex {
+            let dockCount = layoutStore.dockItems.count
+            let finalCount = dockCount
+                + (source == .dock || dockCount >= LCHomeLayoutStore.dockCapacity ? 0 : 1)
+            let centers = layout.dockSlotCenters(screenSize: screenSize,
+                                                 count: max(finalCount, 1))
+            landingCenter = centers[min(max(dockIndex, 0), centers.count - 1)]
+            intoDock = true
+        } else if let folderTarget, draggedAppID != nil,
+                  let targetIndex = items.firstIndex(where: { $0.id == folderTarget }) {
+            if sourceFolderID != nil {
+                // Let out of a folder, the commit first
+                // inserts the icon after that folder,
+                // shifting places unpredictably; the
+                // tile as it stands is the aim point.
+                landingCenter = visualCenter(index: targetIndex, page: currentPage)
+            } else {
+                // The folder stands where the target
+                // stands once the dragged icon's own
+                // place is removed from before it.
+                let dragIndex = items.firstIndex(where: { $0.id == draggingID })
+                let finalIndex = targetIndex
+                    - ((dragIndex ?? targetIndex) < targetIndex ? 1 : 0)
+                landingCenter = landingSlotCenter(index: finalIndex)
+            }
+            intoFolder = true
+        } else if onExtraPage {
+            // The first slot of the fresh page, which
+            // is the page showing.
+            landingCenter = slotCenter(index: currentPage * perPage,
+                                       page: currentPage)
+        } else if location.y < dockTop - 10, let hover {
+            let finalIndex = source == .dock
+                ? hover
+                : min(hover, max(items.count - 1, 0))
+            landingCenter = landingSlotCenter(index: finalIndex)
+        } else if let sourceFolderID, folderLetOut,
+                  let folderIndex = items.firstIndex(
+                    where: { $0.folder?.id == sourceFolderID }) {
+            landingCenter = visualCenter(index: folderIndex, page: currentPage)
+            intoFolder = true
         }
 
         // Whether a landing takes it at all: let go
@@ -1405,7 +1579,7 @@ struct LCAppGridView: View {
             || (folderTarget != nil && draggedAppID != nil)
             || onExtraPage
             || (location.y < dockTop - 10 && hover != nil)
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.82)) {
+        withAnimation(LCHomeDesign.reflow) {
             // Let out of a folder, the icon first takes
             // its place on the desktop after the folder
             // (dissolving it if it is left with one app),
@@ -1438,7 +1612,8 @@ struct LCAppGridView: View {
                 landed = true
             }
             // else: let go over nothing that takes it —
-            // the icon simply stands where it was.
+            // the icon simply stands where it was, and
+            // the ghost flies back to it.
         }
         if onExtraPage {
             // The drop made the page real (or the icon
@@ -1451,35 +1626,114 @@ struct LCAppGridView: View {
                 currentPage = max(normalPageCount - 1, 0)
             }
         }
-        if let sourceFolderID, folderLetOut, !landed,
-           layoutStore.folder(withID: sourceFolderID) != nil {
-            // Let go over nothing after all: the folder
-            // it came from opens again with it inside,
-            // still editing.
-            folderLetOut = false
-            folderLetOutHidden = false
-            folderEditing = isEditMode
-            onFolderOpenChanged(true)
-            withAnimation(LCHomeDesign.folderZoom) {
-                folderZoomedOut = true
-            }
-            folderZoomWorkItem?.cancel()
-            let work = DispatchWorkItem {
-                if folderZoomedOut { folderSettled = true }
-            }
-            folderZoomWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+        let reopenFolderID = (sourceFolderID != nil && folderLetOut && !landed
+            && layoutStore.folder(withID: sourceFolderID!) != nil)
+            ? sourceFolderID : nil
+        if folderLetOut, reopenFolderID == nil {
+            // Landed (or the folder is gone): the
+            // let-out panel closes for good now, so
+            // its tile stands while the ghost flies.
+            closeLetOutFolder()
         }
-        cancelDrag()
-        // A folder the drop just made opens out of its
-        // tile, ready to rename in edit mode.
-        if targetWasApp, let madeFolderID,
-           let folder = layoutStore.folder(withID: madeFolderID) {
-            openFolder(folder, editing: isEditMode)
+        // The ghost flies to its place under the drop
+        // spring while the neighbors reflow around
+        // the committed layout; the real icon stays
+        // hidden until it arrives. Only then does a
+        // folder the drop just made open out of its
+        // tile (ready to rename in edit mode), or the
+        // folder that let the icon out open again
+        // with it inside — opening either sooner
+        // would zoom the panel out from under a ghost
+        // still in the air.
+        finishDrop(center: landingCenter, intoFolder: intoFolder,
+                   intoDock: intoDock) {
+            if reopenFolderID != nil {
+                folderLetOut = false
+                folderLetOutHidden = false
+                folderEditing = isEditMode
+                onFolderOpenChanged(true)
+                withAnimation(LCHomeDesign.folderZoom) {
+                    folderZoomedOut = true
+                }
+                folderZoomWorkItem?.cancel()
+                let work = DispatchWorkItem {
+                    if folderZoomedOut { folderSettled = true }
+                }
+                folderZoomWorkItem = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45, execute: work)
+            } else if targetWasApp, let madeFolderID,
+                      let folder = layoutStore.folder(withID: madeFolderID) {
+                openFolder(folder, editing: isEditMode)
+            }
         }
     }
 
+    /// An icon centre for a landing slot, in the
+    /// showing page's coordinates: a slot on the
+    /// next page sits off the right edge by the same
+    /// wrap the preview slides by, so the ghost
+    /// flies out the way the neighbors made room.
+    private func landingSlotCenter(index: Int) -> CGPoint {
+        var center = slotCenter(index: index, page: currentPage)
+        center.x += CGFloat(index / perPage - currentPage)
+            * CGFloat(columns) * cellWidth
+        return center
+    }
+
+    /// Ends a drag with the ghost's flight: hover
+    /// state and timers go now, the ghost flies to
+    /// `center` under the drop spring (shrinking
+    /// into a folder, losing its name into the Dock),
+    /// and when it arrives the real icon takes over
+    /// in the same frame and `completion` runs. A
+    /// new pickup mid-flight supersedes it — the
+    /// generation check keeps this flight's timer
+    /// from clearing that drag or running its
+    /// completion.
+    private func finishDrop(center: CGPoint, intoFolder: Bool = false,
+                            intoDock: Bool = false,
+                            completion: (() -> Void)? = nil) {
+        clearDragHoverState()
+        withAnimation(LCHomeDesign.drop) {
+            dragCoordinator.beginLanding(center: center,
+                                         intoFolder: intoFolder,
+                                         intoDock: intoDock)
+        }
+        let generation = dragCoordinator.landingGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+            if dragCoordinator.finishLanding(generation: generation) {
+                completion?()
+            }
+        }
+    }
+
+    /// A drag called off (edit mode ending under it):
+    /// the ghost flies back to where the icon was
+    /// picked up and the icon takes over there, as a
+    /// cancelled drop does. A flight already in the
+    /// air is left to land.
     private func cancelDrag() {
+        clearDragHoverState()
+        if showsExtraPage {
+            showsExtraPage = false
+            if currentPage >= normalPageCount {
+                currentPage = max(normalPageCount - 1, 0)
+            }
+        }
+        // A folder that let the icon out is closed for
+        // good once the drag ends, landed or cancelled
+        // (old zc's finishDrop / cancelDrag).
+        if folderLetOut {
+            closeLetOutFolder()
+        }
+        if dragCoordinator.isDragging, dragCoordinator.landing == nil {
+            finishDrop(center: dragCoordinator.originCenter)
+        } else if dragCoordinator.landing == nil {
+            dragCoordinator.clear()
+        }
+    }
+
+    private func clearDragHoverState() {
         folderMergeWorkItem?.cancel()
         folderLeaveWorkItem?.cancel()
         reflowWorkItem?.cancel()
@@ -1493,26 +1747,17 @@ struct LCAppGridView: View {
         pendingHoverIndex = nil
         folderHoverIndex = nil
         blockedMergeFolderID = nil
-        if showsExtraPage {
-            showsExtraPage = false
-            if currentPage >= normalPageCount {
-                currentPage = max(normalPageCount - 1, 0)
-            }
-        }
-        // A folder that let the icon out is closed for
-        // good once the drag ends, landed or cancelled
-        // (old zc's finishDrop / cancelDrag).
-        if folderLetOut {
-            folderZoomWorkItem?.cancel()
-            folderZoomWorkItem = nil
-            folderLetOut = false
-            folderLetOutHidden = false
-            folderZoomedOut = false
-            folderSettled = false
-            folderEditing = false
-            setOpenFolder(nil)
-        }
-        dragCoordinator.clear()
+    }
+
+    private func closeLetOutFolder() {
+        folderZoomWorkItem?.cancel()
+        folderZoomWorkItem = nil
+        folderLetOut = false
+        folderLetOutHidden = false
+        folderZoomedOut = false
+        folderSettled = false
+        folderEditing = false
+        setOpenFolder(nil)
     }
 
     // MARK: Folder panel
@@ -1619,16 +1864,30 @@ struct LCAppGridView: View {
     private func folderTileFrame(_ folder: LCHomeFolder) -> CGRect {
         if let index = items.firstIndex(where: { $0.folder?.id == folder.id }),
            index / perPage == currentPage {
-            let center = slotCenter(index: index, page: currentPage)
-            let offset = previewOffset(index: index, page: currentPage)
-            return CGRect(x: center.x + offset.width - layout.iconSize / 2,
-                          y: center.y + offset.height - layout.iconSize / 2,
+            let center = visualCenter(index: index, page: currentPage)
+            return CGRect(x: center.x - layout.iconSize / 2,
+                          y: center.y - layout.iconSize / 2,
                           width: layout.iconSize, height: layout.iconSize)
         }
         let panel = folderPanelRect
         return CGRect(x: panel.midX - layout.iconSize / 2,
                       y: panel.midY - layout.iconSize / 2,
                       width: layout.iconSize, height: layout.iconSize)
+    }
+
+    /// An icon centre inside the open folder's panel
+    /// at a slot, the inverse of folderSlotIndex —
+    /// where a ghost picked up in the folder starts
+    /// and where one dropped back in lands. Past
+    /// nine apps the panel scrolls and this is
+    /// approximate, as folderSlotIndex is.
+    private func folderSlotCenter(index: Int) -> CGPoint {
+        let panel = folderPanelRect
+        return CGPoint(
+            x: panel.minX + folderPanelInset + cellWidth / 2
+                + CGFloat(index % 3) * cellWidth,
+            y: panel.minY + folderPanelVerticalInset + layout.iconSize / 2
+                + CGFloat(index / 3) * layout.rowPitch)
     }
 
     /// The place in the open folder nearest a point
@@ -1931,8 +2190,7 @@ struct LCAppGridView: View {
         .opacity(isDragging ? 0 : 1)
         .animation(nil, value: isDragging)
         .offset(folderPreviewOffset(index: index, folder: folder))
-        .animation(.spring(response: 0.35, dampingFraction: 0.82),
-                   value: folderHoverIndex)
+        .animation(LCHomeDesign.reflow, value: folderHoverIndex)
         .zIndex(isDragging ? 10 : 0)
         .highPriorityGesture(folderDragGesture(app: app, folder: folder),
                              including: folderEditing ? .all : .none)
@@ -1973,9 +2231,12 @@ struct LCAppGridView: View {
             .onChanged { value in
                 let itemID = "app:\(appID(app))"
                 if dragCoordinator.draggingItemID != itemID {
-                    dragCoordinator.begin(itemID: itemID,
-                                          source: .folder(folder.id),
-                                          location: value.location)
+                    dragCoordinator.begin(
+                        itemID: itemID,
+                        source: .folder(folder.id),
+                        location: value.location,
+                        iconCenter: folderSlotCenter(
+                            index: folder.appIDs.firstIndex(of: appID(app)) ?? 0))
                     updateDragHover(at: value.location)
                 } else {
                     dragCoordinator.update(location: value.location)

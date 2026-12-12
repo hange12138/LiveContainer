@@ -98,14 +98,60 @@ enum LCHomeDesign {
     /// shrinks back into its tile and lets it out.
     static let folderDragMargin = 24.0
     static let folderLeaveDelay = 0.5
+    // MARK: Animations (old zc HomeDesign's table)
+    //
+    // Old zc writes these as spring(duration:bounce:),
+    // which is iOS 17+; the deployment target is 15,
+    // so each is converted to response/dampingFraction
+    // terms: response ~= duration, damping ~= 1-bounce
+    // (modeChange has no bounce in old zc; 0.9 keeps a
+    // hint of settle without a visible overshoot).
+    // Every desktop animation references this table —
+    // no scattered spring literals on the desktop.
+    /// Icons moving to new places: neighbors making
+    /// room, a drop's reflow, paging settling, the
+    /// Dock's gap opening (duration 0.35 bounce 0.12).
+    static let reflow = Animation.spring(response: 0.35, dampingFraction: 0.88)
+    /// A picked-up icon rising under the finger, its
+    /// name fading as it goes (0.25 / 0.2).
+    static let lift = Animation.spring(response: 0.25, dampingFraction: 0.8)
+    /// A dropped icon flying to its place, shrinking
+    /// back to size, its name fading back in on the
+    /// way (0.4 / 0.12). The Settings icon's rebound
+    /// after its panel lands back in it rides this
+    /// and lift, as a drop landing does.
+    static let drop = Animation.spring(response: 0.4, dampingFraction: 0.88)
     /// A folder zooming out of its tile or back into
-    /// it (HomeDesign.folderZoom, spring duration
-    /// 0.42 bounce 0.1, in response/damping terms for
-    /// the iOS 15 deployment target), and an icon
-    /// making ready to go into another
-    /// (mergeHighlight, duration 0.3 bounce 0.2).
+    /// it (0.42 / 0.1).
     static let folderZoom = Animation.spring(response: 0.42, dampingFraction: 0.9)
+    /// An icon making ready to go into another, or
+    /// giving up on it (0.3 / 0.2).
     static let mergeHighlight = Animation.spring(response: 0.3, dampingFraction: 0.8)
+    /// Edit mode, search and the page dots appearing
+    /// or going away (duration 0.3, no bounce).
+    static let modeChange = Animation.spring(response: 0.3, dampingFraction: 0.9)
+    /// How an icon comes back to rest when edit mode
+    /// ends (HomeDesign.jiggleSettle).
+    static let jiggleSettle = Animation.easeOut(duration: 0.3)
+    /// How much a dragged icon grows, and the shadow
+    /// that lifts it off the others (HomeDesign
+    /// liftedScale / liftedShadow*).
+    static let liftedScale = 1.12
+    static let liftedShadowOpacity = 0.4
+    static let liftedShadowRadius = 12.0
+    static let liftedShadowOffset = 6.0
+    /// How small a dropped icon gets as it goes into
+    /// a folder (HomeDesign.intoFolderScale).
+    static let intoFolderScale = 0.3
+    /// How close to a screen side a dragged icon
+    /// turns the page, and how long it waits there
+    /// first (HomeDesign pageTurnEdge / Delay).
+    static let pageTurnEdge = 28.0
+    static let pageTurnDelay = 0.55
+    /// The Settings icon's rebound once its panel has
+    /// shrunk back into it: it swells to this and
+    /// settles back to 1, as a dropped icon lands.
+    static let settingsReboundScale = 1.1
     /// Jiggle (HomeDesign jiggle* values).
     static let jiggleTilt = 0.03
     static let jiggleShift = 0.4
@@ -549,17 +595,23 @@ struct LCHomeJiggle: ViewModifier {
     /// transaction that jump overshot into a few big
     /// wobbles before settling into the normal jiggle.
     @State private var activatedAt: Date?
+    /// Edit mode just ended: the swing's pose at that
+    /// moment and when it was caught, so the icon
+    /// eases back to rest from where it stood
+    /// (HomeDesign.jiggleSettle, easeOut 0.3) instead
+    /// of stopping dead mid-tilt.
+    @State private var settleStart: Date?
+    @State private var settleTilt = 0.0
+    @State private var settleX = 0.0
+    @State private var settleY = 0.0
 
     func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: nil, paused: !isActive)) { timeline in
-            let time = timeline.date.timeIntervalSinceReferenceDate
-            let amplitude = amplitude(at: timeline.date)
-            let tilt = isActive ? -LCHomeDesign.jiggleTilt * amplitude * swing(time + start(0), oneWay: LCHomeDesign.jiggleTiltDuration) : 0
-            let x = isActive ? LCHomeDesign.jiggleShift * amplitude * swing(time + start(1), oneWay: LCHomeDesign.jiggleShiftXDuration) : 0
-            let y = isActive ? LCHomeDesign.jiggleShift * amplitude * swing(time + start(2), oneWay: LCHomeDesign.jiggleShiftYDuration) : 0
+        TimelineView(.animation(minimumInterval: nil,
+                                paused: !isActive && settleStart == nil)) { timeline in
+            let pose = pose(at: timeline.date)
             content
-                .rotationEffect(.radians(tilt))
-                .offset(x: x, y: y)
+                .rotationEffect(.radians(pose.tilt))
+                .offset(x: pose.x, y: pose.y)
                 // The swing is driven by the clock, a
                 // new value every frame; no implicit
                 // animation may chase it, or edit
@@ -573,14 +625,66 @@ struct LCHomeJiggle: ViewModifier {
             }
         }
         .onChange(of: isActive) { active in
-            activatedAt = active ? Date() : nil
+            if active {
+                settleStart = nil
+                activatedAt = Date()
+            } else {
+                // Catch the pose before the amplitude
+                // goes: it is what settles to rest.
+                let caught = swingPose(at: Date(),
+                                       amplitude: amplitude(at: Date(), active: true))
+                settleTilt = caught.tilt
+                settleX = caught.x
+                settleY = caught.y
+                settleStart = Date()
+                activatedAt = nil
+            }
         }
+        // The settle is over: stop the clock. Keyed
+        // on isActive so re-entering edit mode mid-
+        // settle cancels the clearing.
+        .task(id: isActive) {
+            guard !isActive, settleStart != nil else { return }
+            try? await Task.sleep(nanoseconds: 320_000_000)
+            if !Task.isCancelled {
+                settleStart = nil
+            }
+        }
+    }
+
+    /// The icon's pose now: swinging while active,
+    /// easing out of the caught pose for jiggleSettle's
+    /// 0.3s after, at rest otherwise. The settle's
+    /// remaining fraction is easeOut's complement,
+    /// (1-t)^3, sampled off the same clock.
+    private func pose(at date: Date) -> (tilt: Double, x: Double, y: Double) {
+        if isActive {
+            return swingPose(at: date, amplitude: amplitude(at: date, active: true))
+        }
+        guard let settleStart else { return (0, 0, 0) }
+        let t = min(max(date.timeIntervalSince(settleStart) / 0.3, 0), 1)
+        let remaining = (1 - t) * (1 - t) * (1 - t)
+        return (settleTilt * remaining,
+                settleX * remaining,
+                settleY * remaining)
+    }
+
+    private func swingPose(at date: Date,
+                           amplitude: Double) -> (tilt: Double, x: Double, y: Double) {
+        let time = date.timeIntervalSinceReferenceDate
+        return (
+            tilt: -LCHomeDesign.jiggleTilt * amplitude
+                * swing(time + start(0), oneWay: LCHomeDesign.jiggleTiltDuration),
+            x: LCHomeDesign.jiggleShift * amplitude
+                * swing(time + start(1), oneWay: LCHomeDesign.jiggleShiftXDuration),
+            y: LCHomeDesign.jiggleShift * amplitude
+                * swing(time + start(2), oneWay: LCHomeDesign.jiggleShiftYDuration))
     }
 
     /// 0 at the moment the jiggle starts, easing to
     /// the full swing over a third of a second.
-    private func amplitude(at date: Date) -> Double {
-        guard isActive, let activatedAt else { return 0 }
+    private func amplitude(at date: Date, active: Bool) -> Double {
+        guard active, let activatedAt else { return 0 }
         let t = min(max(date.timeIntervalSince(activatedAt) / 0.35, 0), 1)
         return t * t * (3 - 2 * t)
     }
@@ -1053,6 +1157,12 @@ struct LCHomeSearchPill: View {
     /// showing — the dots a held pill displays.
     var pageCount: Int = 1
     var currentPage: Int = 0
+    /// Where the pages stand between pages while a
+    /// swipe is in flight (1.5 = halfway from page 1
+    /// to page 2), so the dots cross-fade with the
+    /// finger and the brighter dot switches as the
+    /// swipe passes halfway. Nil rests on currentPage.
+    var pageProgress: Double? = nil
     /// The pages are moving or edit mode is on: the
     /// dots show in place of "搜索", as on iOS.
     var showsDots: Bool = false
@@ -1081,6 +1191,18 @@ struct LCHomeSearchPill: View {
         pageCount > 1 && (isPressing || isScrubbing || showsDots)
     }
 
+    /// A dot's brightness from the pages' fractional
+    /// place: full on the page showing, fading to the
+    /// other dots' opacity a page away, so mid-swipe
+    /// the two dots trade brightness continuously and
+    /// the brighter one is the page past halfway.
+    private func dotOpacity(_ page: Int) -> Double {
+        let progress = pageProgress ?? Double(currentPage)
+        let nearness = max(0, 1 - abs(progress - Double(page)))
+        return LCHomeDesign.pageDotOtherOpacity
+            + (1 - LCHomeDesign.pageDotOtherOpacity) * nearness
+    }
+
     var body: some View {
         Button {
             if suppressNextTap {
@@ -1094,7 +1216,7 @@ struct LCHomeSearchPill: View {
                     HStack(spacing: LCHomeDesign.pageDotSpacing) {
                         ForEach(0..<pageCount, id: \.self) { page in
                             Circle()
-                                .fill(page == currentPage ? Color.white : Color.white.opacity(LCHomeDesign.pageDotOtherOpacity))
+                                .fill(Color.white.opacity(dotOpacity(page)))
                                 .frame(width: LCHomeDesign.pageDotSize, height: LCHomeDesign.pageDotSize)
                         }
                     }
@@ -1137,7 +1259,7 @@ struct LCHomeSearchPill: View {
         // 1.55 scrubbing) swelled the pill far past
         // iOS's. The highlight overlay above keeps a
         // press readable on the fallback glass.
-        .animation(.easeInOut(duration: 0.2), value: showsPageDots)
+        .animation(LCHomeDesign.modeChange, value: showsPageDots)
         // Press state and the long hold, without
         // stealing the tap: the pressing callback
         // fires the moment the finger lands, and the

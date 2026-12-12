@@ -190,6 +190,22 @@ enum LCHomeDragSource: Equatable {
     }
 }
 
+/// A dropped icon on its way to its place (old zc's
+/// isDropping / isDroppingIntoFolder): the ghost
+/// flies to `center` — a desktop or Dock slot's icon
+/// centre, or the folder tile it shrinks into —
+/// while the real icon stays hidden, and takes over
+/// in the same frame the ghost arrives.
+struct LCHomeLanding: Equatable {
+    let itemID: String
+    var center: CGPoint
+    /// Shrinking away into a folder tile instead of
+    /// landing as an icon.
+    var intoFolder = false
+    /// Landing in the Dock, where icons wear no name.
+    var intoDock = false
+}
+
 /// The one icon being dragged in edit mode, shared by
 /// the desktop pages and the Dock: whichever side
 /// picked the icon up feeds the finger's place here,
@@ -226,6 +242,18 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// then clears the drag.
     @Published private(set) var dropGeneration = 0
     private(set) var dropLocation: CGPoint = .zero
+    /// Where the icon stood when it was picked up, in
+    /// screen coordinates: a cancelled drag flies
+    /// back there.
+    private(set) var originCenter: CGPoint = .zero
+    /// The drop's flight, once the finger has lifted
+    /// and the grid has resolved where it lands. The
+    /// drag stays "in hand" (draggingItemID set, the
+    /// real icon hidden) until the flight finishes.
+    @Published private(set) var landing: LCHomeLanding?
+    /// Bumped per landing, so a flight's finish timer
+    /// can tell its own landing from a newer drag's.
+    private(set) var landingGeneration = 0
     /// The icon whose long-press menu is open and
     /// which a drag out of that menu would carry.
     /// UIKit asks for the drag provider as the menu
@@ -256,8 +284,14 @@ final class LCHomeDragCoordinator: ObservableObject {
 
     func begin(itemID: String, source: LCHomeDragSource, location: CGPoint,
                iconCenter: CGPoint? = nil) {
+        // Picking another icon up mid-flight ends the
+        // flight where it stands: the landed icon
+        // shows at its place and the ghost is the new
+        // icon from here.
+        landing = nil
         draggingItemID = itemID
         self.source = source
+        originCenter = iconCenter ?? location
         grabOffset = iconCenter.map {
             CGSize(width: $0.x - location.x, height: $0.y - location.y)
         } ?? .zero
@@ -270,19 +304,51 @@ final class LCHomeDragCoordinator: ObservableObject {
     }
 
     func update(location: CGPoint) {
+        guard landing == nil else { return }
         self.location = CGPoint(x: location.x + grabOffset.width,
                                 y: location.y + grabOffset.height)
     }
 
     func end(location: CGPoint) {
-        guard draggingItemID != nil else { return }
+        guard draggingItemID != nil, landing == nil else { return }
         dropLocation = CGPoint(x: location.x + grabOffset.width,
                                y: location.y + grabOffset.height)
         dropGeneration += 1
     }
 
+    /// Starts the ghost's flight to its place. The
+    /// hover state goes with the lift of the finger:
+    /// the Dock's gap closes and the merge glass
+    /// shrinks away while the ghost is in the air.
+    /// Call inside the drop animation.
+    func beginLanding(center: CGPoint, intoFolder: Bool = false,
+                      intoDock: Bool = false) {
+        guard let draggingItemID else { return }
+        landing = LCHomeLanding(itemID: draggingItemID, center: center,
+                                intoFolder: intoFolder, intoDock: intoDock)
+        landingGeneration += 1
+        dockHoverIndex = nil
+        folderCandidateID = nil
+        folderPreviewID = nil
+        folderTargetID = nil
+    }
+
+    /// The flight landed: the real icon takes over
+    /// and the ghost goes, in the same frame. False
+    /// when this landing was superseded (a new drag
+    /// picked up mid-flight), so its timer must not
+    /// clear the new drag or run its completion.
+    func finishLanding(generation: Int) -> Bool {
+        guard generation == landingGeneration, landing != nil else {
+            return false
+        }
+        clear()
+        return true
+    }
+
     func clear() {
         draggingItemID = nil
+        landing = nil
         grabOffset = .zero
         dockHoverIndex = nil
         folderCandidateID = nil
