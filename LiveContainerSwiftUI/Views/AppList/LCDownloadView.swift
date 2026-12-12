@@ -728,8 +728,10 @@ public struct DownloadCapsuleModifier: ViewModifier {
                     // progress, as in zContainer. This
                     // overlay carries the completion
                     // card alone.
-                    if let completion = helper.installCompletion, !helper.isInstallSessionActive {
-                        CompletionCapsule(helper: helper, completion: completion)
+                    Group {
+                        if let completion = helper.installCompletion, !helper.isInstallSessionActive {
+                            CompletionCapsule(helper: helper, completion: completion)
+                        }
                     }
                     .padding(.horizontal, 12)
                     .offset(y: -capsuleBottomOffset)

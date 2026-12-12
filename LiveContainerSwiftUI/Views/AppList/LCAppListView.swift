@@ -263,6 +263,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LCHomeNavBarHidden(hidden: true))
         }
+        .onReceive(sharedModel.$apps, perform: syncHomeLayout)
+    }
+
+    /// Model-level layout sync (old zc's syncApps):
+    /// the desktop layout follows the app list even
+    /// when an install finishes under Settings or a
+    /// guest window, where the grid's own onChange
+    /// can be coalesced away.
+    private func syncHomeLayout(with apps: [LCAppModel]) {
+        let visibleAppIDs: [String] = apps.compactMap {
+            $0.appInfo.relativeBundlePath
+        }
+        homeLayoutStore.reconcile(
+            visibleAppIDs: visibleAppIDs,
+            prune: sharedModel.multiLCStatus != 2)
     }
 
     var body: some View {
@@ -771,19 +786,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onDrop(of: [LCHomeMenuDrag.typeIdentifier], delegate: menuDropDelegate)
         .onChange(of: homePage) { _ in
             showPillDots()
-        }
-        .onReceive(sharedModel.$apps) { apps in
-            // Model-level layout sync (old zc's
-            // syncApps): the desktop layout follows
-            // the app list even when an install
-            // finishes under Settings or a guest
-            // window, where the grid's own onChange
-            // can be coalesced away.
-            homeLayoutStore.reconcile(
-                visibleAppIDs: apps.compactMap {
-                    $0.appInfo.relativeBundlePath
-                },
-                prune: sharedModel.multiLCStatus != 2)
         }
         .onChange(of: isHomeEditMode) { editing in
             if !editing {
