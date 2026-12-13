@@ -166,11 +166,6 @@ final class LCHomeDragHoverBox: ObservableObject {
     /// layout every scroll frame, read only by
     /// judgements, so it publishes nothing.
     var folderScrollOffset: CGFloat = 0
-    /// Page swipe axis lock (0 undecided, 1 horizontal,
-    /// 2 vertical) + lock travel: renders nothing, so
-    /// locking a swipe must not rebuild the grid.
-    var pageSwipeAxisRaw = 0
-    var pageSwipeLockTravel: CGFloat = 0
     /// Latest finger place awaiting hover judgement
     /// + whether one is already queued this frame.
     var queuedHoverLocation: CGPoint?
@@ -179,171 +174,146 @@ final class LCHomeDragHoverBox: ObservableObject {
     /// limit that stops boundary tremor shuffling
     /// neighbours back and forth.
     var lastReflowCommitAt: Date?
-    /// Pending page-settle commit: the offset springs
-    /// to the target page first, currentPage only
-    /// commits once it lands (see pageSwipeGesture).
-    var pageSettleWorkItem: DispatchWorkItem?
-    var pageSettleTarget: Int?
 }
 
-/// The pages row with its swipe offset: the only
-/// view that observes the paging model's offset, so
-/// a swipe frame moves this row and nothing else
-/// re-evaluates. The pages themselves arrive as a
-/// built value from the grid's body.
-struct LCHomePagesRow<Content: View>: View {
-    @ObservedObject var paging: LCHomePagingModel
+/// Pages in a native paging scroll view, the way
+/// old zc's HomePagesView does it (SwiftUI paging
+/// ScrollView there; UIScrollView here for iOS 15):
+/// the system owns the follow, the rubber band at
+/// both ends, the inertia and the settle, so a
+/// swipe feels like the home screen instead of a
+/// hand-rolled pan fighting the icon hosts. The
+/// scroll view reports its offset into pagingModel
+/// for the pill dots; currentPage commits when the
+/// scroll settles, and outside page changes (edge
+/// turn while dragging, dot scrub, clamp) scroll
+/// to the page. Scrolling disables while an icon
+/// is in hand, as in zc (scrollDisabled on drag).
+struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
+    let paging: LCHomePagingModel
     let size: CGSize
+    let pageCount: Int
     let currentPage: Int
+    let isScrollEnabled: Bool
+    let onPageSettled: (Int) -> Void
+    let onPagingChanged: (Bool) -> Void
     let content: Content
 
-    init(paging: LCHomePagingModel, size: CGSize, currentPage: Int,
+    init(paging: LCHomePagingModel, size: CGSize,
+         pageCount: Int, currentPage: Int,
+         isScrollEnabled: Bool,
+         onPageSettled: @escaping (Int) -> Void,
+         onPagingChanged: @escaping (Bool) -> Void,
          @ViewBuilder content: () -> Content) {
         self.paging = paging
         self.size = size
+        self.pageCount = pageCount
         self.currentPage = currentPage
+        self.isScrollEnabled = isScrollEnabled
+        self.onPageSettled = onPageSettled
+        self.onPagingChanged = onPagingChanged
         self.content = content()
     }
 
-    var body: some View {
-        // Offset first, then frame+clip to the screen:
-        // framing first clipped the row to one page in
-        // its own coordinates, so the incoming page was
-        // cut off mid-swipe.
-        content
-            .offset(x: paging.offset)
-            .frame(width: size.width, height: size.height, alignment: .leading)
-            .clipped()
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
     }
-}
 
-
-/// Page swipe as a UIKit pan on the grid's container,
-/// simultaneous with everything and cancelling nothing:
-/// the SwiftUI DragGesture it replaces was cancelled
-/// whenever a swipe started on an icon (the icon host's
-/// context-menu/drag interactions took the touch), so
-/// turns only worked from bare wallpaper — pages two
-/// and three felt broken. A pan on the ancestor view
-/// sees every touch in the subtree and, simultaneous +
-/// non-cancelling, leaves taps, long presses and edit
-/// drags exactly as they were.
-struct LCHomePagePanHost: UIViewRepresentable {
-    var isEnabled: Bool
-    var onChanged: (CGPoint) -> Void
-    var onEnded: (CGPoint, CGPoint) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-    func makeUIView(context: Context) -> UIView {
-        let view = LCHomePagePanAnchorView()
-        view.isUserInteractionEnabled = false
-        view.backgroundColor = .clear
-        view.onMoveToWindow = { [weak coordinator = context.coordinator] in
-            coordinator?.attachIfNeeded()
-        }
-        context.coordinator.host = view
-        return view
+    func makeUIView(context: Context) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.isPagingEnabled = true
+        scroll.bounces = true
+        scroll.alwaysBounceHorizontal = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.directionalLockEnabled = true
+        scroll.delaysContentTouches = false
+        scroll.backgroundColor = .clear
+        scroll.delegate = context.coordinator
+        let hosting = UIHostingController(rootView: content)
+        hosting.view.backgroundColor = .clear
+        scroll.addSubview(hosting.view)
+        context.coordinator.hosting = hosting
+        layout(scroll, coordinator: context.coordinator,
+               animated: false)
+        scroll.contentOffset = CGPoint(
+            x: CGFloat(currentPage) * size.width, y: 0)
+        return scroll
     }
-    func updateUIView(_ view: UIView, context: Context) {
+
+    func updateUIView(_ scroll: UIScrollView,
+                      context: Context) {
         context.coordinator.parent = self
-        context.coordinator.attachIfNeeded()
-        context.coordinator.pan?.isEnabled = isEnabled
+        context.coordinator.hosting?.rootView = content
+        scroll.isScrollEnabled = isScrollEnabled
+        layout(scroll, coordinator: context.coordinator,
+               animated: true)
     }
-    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
-        if let pan = coordinator.pan {
-            pan.view?.removeGestureRecognizer(pan)
-        }
-        coordinator.pan = nil
-    }
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var parent: LCHomePagePanHost
-        weak var host: UIView?
-        var pan: UIPanGestureRecognizer?
-        init(parent: LCHomePagePanHost) { self.parent = parent }
-        func attachIfNeeded() {
-            // The host stands in the grid's
-            // .background: its superview is the
-            // background's own container, NOT an
-            // ancestor of the icons, so a pan hung
-            // there never saw a touch that landed
-            // on the desktop -- swiping died
-            // outright. Walk to the root view below
-            // the window, which every desktop touch
-            // passes through, and filter by place
-            // in shouldBegin instead.
-            guard let host else { return }
-            var container = host
-            while let parent = container.superview,
-                  !(parent is UIWindow) {
-                container = parent
-            }
-            guard container !== host else { return }
-            if let pan, pan.view === container { return }
-            if let pan { pan.view?.removeGestureRecognizer(pan) }
-            let recognizer = UIPanGestureRecognizer(
-                target: self, action: #selector(handle(_:)))
-            recognizer.delegate = self
-            recognizer.cancelsTouchesInView = false
-            recognizer.maximumNumberOfTouches = 1
-            recognizer.isEnabled = parent.isEnabled
-            container.addGestureRecognizer(recognizer)
-            pan = recognizer
-        }
-        @objc private func handle(_ recognizer: UIPanGestureRecognizer) {
-            guard let view = recognizer.view else { return }
-            let translation = recognizer.translation(in: view)
-            switch recognizer.state {
-            case .began, .changed:
-                parent.onChanged(translation)
-            case .ended, .cancelled, .failed:
-                parent.onEnded(translation,
-                               recognizer.velocity(in: view))
-            default:
-                break
-            }
-        }
-        func gestureRecognizerShouldBegin(
-            _ recognizer: UIGestureRecognizer) -> Bool {
-            // Place, not direction: velocity at
-            // begin time is near zero and read as
-            // vertical half the time, killing real
-            // swipes; the axis lock in
-            // pageSwipeChanged already decides
-            // horizontal vs vertical from travel.
-            // Only refuse touches that start over
-            // the Dock/search band at the bottom
-            // (the root view also carries those).
-            guard let pan = recognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else { return true }
-            let place = pan.location(in: view)
-            return view.bounds.contains(place)
-                && place.y < view.bounds.height - 130
-        }
-        func gestureRecognizer(
-            _ recognizer: UIGestureRecognizer,
-            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
-        ) -> Bool { true }
-        func gestureRecognizer(
-            _ recognizer: UIGestureRecognizer,
-            shouldRequireFailureOf other: UIGestureRecognizer
-        ) -> Bool { false }
-        func gestureRecognizer(
-            _ recognizer: UIGestureRecognizer,
-            shouldBeRequiredToFailBy other: UIGestureRecognizer
-        ) -> Bool { false }
-    }
-}
 
-/// Anchor whose move into the window is the moment
-/// the page pan can attach to the root view:
-/// updateUIView runs before insertion, so attaching
-/// only there left the pan unattached for good
-/// whenever no later update happened to retry.
-final class LCHomePagePanAnchorView: UIView {
-    var onMoveToWindow: (() -> Void)?
-    override func didMoveToWindow() {
-        super.didMoveToWindow()
-        if window != nil { onMoveToWindow?() }
+    private func layout(_ scroll: UIScrollView,
+                        coordinator: Coordinator,
+                        animated: Bool) {
+        let width = size.width * CGFloat(max(pageCount, 1))
+        coordinator.hosting?.view.frame = CGRect(
+            x: 0, y: 0, width: width, height: size.height)
+        if scroll.contentSize.width != width
+            || scroll.contentSize.height != size.height {
+            scroll.contentSize = CGSize(width: width,
+                                        height: size.height)
+        }
+        // Outside page changes glide to the page;
+        // never fight the finger or the settle.
+        guard !scroll.isDragging, !scroll.isDecelerating
+        else { return }
+        let target = CGFloat(min(max(currentPage, 0),
+                                 max(pageCount - 1, 0)))
+            * size.width
+        if abs(scroll.contentOffset.x - target) > 1 {
+            scroll.setContentOffset(
+                CGPoint(x: target, y: 0), animated: animated)
+        }
+    }
+
+    final class Coordinator: NSObject,
+        UIScrollViewDelegate {
+        var parent: LCHomePagingScrollHost
+        var hosting: UIHostingController<Content>?
+        init(parent: LCHomePagingScrollHost) {
+            self.parent = parent
+        }
+        func scrollViewDidScroll(_ scroll: UIScrollView) {
+            let x = scroll.contentOffset.x
+            parent.paging.update(
+                offset: -x,
+                progress: Double(x / max(parent.size.width, 1)))
+        }
+        func scrollViewWillBeginDragging(
+            _ scroll: UIScrollView) {
+            parent.onPagingChanged(true)
+        }
+        private func settled(_ scroll: UIScrollView) {
+            let page = min(
+                max(Int((scroll.contentOffset.x
+                         / max(parent.size.width, 1))
+                        .rounded()), 0),
+                max(parent.pageCount - 1, 0))
+            parent.onPageSettled(page)
+            parent.onPagingChanged(false)
+        }
+        func scrollViewDidEndDragging(
+            _ scroll: UIScrollView,
+            willDecelerate decelerate: Bool) {
+            if !decelerate { settled(scroll) }
+        }
+        func scrollViewDidEndDecelerating(
+            _ scroll: UIScrollView) {
+            settled(scroll)
+        }
+        func scrollViewDidEndScrollingAnimation(
+            _ scroll: UIScrollView) {
+            if !scroll.isDragging { settled(scroll) }
+        }
     }
 }
 
@@ -469,23 +439,6 @@ struct LCAppGridView: View {
     // lives in pagingModel, observed by the pages
     // row alone.
     @State private var showsExtraPage = false
-    /// A page swipe's locked direction and the travel
-    /// at which it locked, so the pages follow the
-    /// finger from where the swipe was recognised
-    /// instead of jumping by the recognition distance.
-    private var pageSwipeAxis: PageSwipeAxis {
-        get { PageSwipeAxis(rawValue: hoverBox.pageSwipeAxisRaw) ?? .undecided }
-        nonmutating set { hoverBox.pageSwipeAxisRaw = newValue.rawValue }
-    }
-    private var pageSwipeLockTravel: CGFloat {
-        get { hoverBox.pageSwipeLockTravel }
-        nonmutating set { hoverBox.pageSwipeLockTravel = newValue }
-    }
-
-    private enum PageSwipeAxis: Int {
-        case undecided, horizontal, vertical
-    }
-
     // The open folder, if any, and its zoom out of
     // its tile (old zc's isFolderShown /
     // isFolderSettled / isFolderLetOut): the panel
@@ -847,8 +800,20 @@ struct LCAppGridView: View {
             // this grid or the list above it. The row's
             // content is built here, once per body, and
             // handed over as a value.
-            LCHomePagesRow(paging: pagingModel, size: screenSize,
-                           currentPage: currentPage) {
+            LCHomePagingScrollHost(
+                paging: pagingModel, size: screenSize,
+                pageCount: pageCount,
+                currentPage: currentPage,
+                isScrollEnabled: openFolderID == nil
+                    && resizeSession == nil
+                    && !isSettingsIconHidden
+                    && !dragCoordinator.isDragging,
+                onPageSettled: { page in
+                    if page != currentPage {
+                        currentPage = page
+                    }
+                },
+                onPagingChanged: onPagingChanged) {
                 HStack(spacing: 0) {
                     ForEach(0..<pageCount, id: \.self) { page in
                         // Only the showing page and its
@@ -896,17 +861,6 @@ struct LCAppGridView: View {
         // space, the same page coordinates tileFrame
         // speaks, immune to ancestor scale/offset.
         .coordinateSpace(name: "LCHomeDesktop")
-        .background {
-            LCHomePagePanHost(
-                isEnabled: openFolderID == nil && resizeSession == nil
-                    && !isSettingsIconHidden,
-                onChanged: { pageSwipeChanged(dx: $0.x, dy: $0.y) },
-                onEnded: { translation, velocity in
-                    pageSwipeEnded(dx: translation.x,
-                                   predictedDx: translation.x
-                                       + velocity.x * 0.35)
-                })
-        }
         .onChange(of: dragTouchActive) { active in
             // A cancelled move drag (its cell moved
             // or was rebuilt under the finger by a
@@ -1056,221 +1010,6 @@ struct LCAppGridView: View {
                                    progress: Double(currentPage))
             }
         }
-    }
-
-    /// The travel the pages actually follow for a
-    /// finger translation `dx` whose swipe locked at
-    /// `lockTravel`: nothing at the lock point (no
-    /// jump by the recognition distance), then the
-    /// locked-off distance is caught up over the
-    /// next stretch of travel, so the pages end up
-    /// following the finger one to one instead of
-    /// trailing it by the recognition distance for
-    /// the whole swipe — that constant lag was the
-    /// dead, heavy feel at the start of every turn.
-    private func pageTravel(_ dx: CGFloat, lockTravel: CGFloat) -> CGFloat {
-        let raw = dx - lockTravel
-        let catchUp = lockTravel
-            * CGFloat(1 - exp(-Double(abs(raw)) / 24))
-        return raw + catchUp
-    }
-
-    /// The settle spring for a swipe let go with
-    /// this travel and projected end, landing on
-    /// `target`: pageSettle's response and damping
-    /// in stiffness terms, carrying the flick's
-    /// speed as its initial velocity so the pages
-    /// do not stop dead for a frame at the handover
-    /// and then start again — the velocity break
-    /// that made a flicked turn feel caught.
-    /// interpolatingSpring's velocity is relative to
-    /// the distance still to travel, so the finger's
-    /// speed (the projection's overshoot over about
-    /// half a second of deceleration) is divided by
-    /// that distance, and clamped so a short
-    /// remainder under a hard flick cannot fling
-    /// the pages past their page. The same relative
-    /// velocity fits the dots' progress, whose
-    /// distance is this one scaled by the page width.
-    private func pageSettleAnimation(travel: CGFloat, predicted: CGFloat,
-                                     target: Int) -> Animation {
-        let width = screenSize.width
-        let startX = pagingModel.offset
-        let distance = -CGFloat(target) * width - startX
-        let velocity = (predicted - travel) / 0.5
-        let relative = abs(distance) > 1
-            ? min(max(velocity / distance, -8), 8) : 0
-        // response 0.30, dampingFraction 0.90:
-        // omega = 2pi/0.30, stiffness = omega^2,
-        // damping = 2 * 0.90 * omega.
-        return .interpolatingSpring(mass: 1, stiffness: 438.65,
-                                    damping: 37.70,
-                                    initialVelocity: Double(relative))
-    }
-
-    /// Swiping between pages, following the finger
-    /// the whole way. It lives on the whole screen,
-    /// under the icons: an edit-mode icon drag
-    /// outranks it (high priority on the cell), a tap
-    /// or long press on an icon is untouched, and a
-    /// sideways pull anywhere else turns the page
-    /// with a rubber band at the ends.
-    /// Commit a settled page turn: currentPage and
-    /// the offset reset together with animations
-    /// disabled, so the row's sum (-page*width+offset)
-    /// does not move. Changing currentPage inside the
-    /// settle animation instead jumped the row a page
-    /// width and sprang it back — the icons bouncing
-    /// at every page turn.
-    private func commitPageSettle() {
-        guard let target = hoverBox.pageSettleTarget else { return }
-        hoverBox.pageSettleTarget = nil
-        hoverBox.pageSettleWorkItem?.cancel()
-        hoverBox.pageSettleWorkItem = nil
-        var transaction = Transaction()
-        transaction.disablesAnimations = true
-        withTransaction(transaction) {
-            currentPage = target
-            pagingModel.update(progress: Double(target))
-        }
-    }
-
-    private func pageSwipeChanged(dx: CGFloat, dy: CGFloat) {
-                // Grabbed mid-settle: land the pending
-                // turn first, then follow the finger
-                // from the settled page.
-                if hoverBox.pageSettleTarget != nil,
-                   pageSwipeAxis == .undecided {
-                    commitPageSettle()
-                }
-                guard !dragCoordinator.isDragging, openFolderID == nil,
-                      resizeSession == nil else {
-                    let rest = -CGFloat(currentPage) * screenSize.width
-                    if pagingModel.offset != rest {
-                        pagingModel.update(offset: rest)
-                    }
-                    return
-                }
-                if pageSwipeAxis == .undecided {
-                    // Lock the direction on the first
-                    // clear travel. The desktop has no
-                    // vertical scroll of its own, so a
-                    // diagonal pull counts as a page
-                    // swipe unless it is clearly
-                    // vertical — requiring the sideways
-                    // travel to beat the downward one
-                    // outright made diagonal swipes
-                    // lock vertical and move nothing.
-                    guard max(abs(dx), abs(dy)) > 3 else { return }
-                    pageSwipeAxis = abs(dx) >= abs(dy) * 0.65
-                        ? .horizontal : .vertical
-                    pageSwipeLockTravel = dx
-                    if pageSwipeAxis == .horizontal {
-                        // Once, at the lock: the caller
-                        // holds the pill's dots up for
-                        // the swipe. The per-frame
-                        // values go through pagingModel,
-                        // which only the pages row and
-                        // the pill host observe.
-                        onPagingChanged(true)
-                    }
-                }
-                guard pageSwipeAxis == .horizontal else { return }
-                let travel = pageTravel(dx, lockTravel: pageSwipeLockTravel)
-                // Rubber band at the ends, iOS's own
-                // progressive damping, not a flat
-                // fraction of the travel. One publish
-                // carries offset and the dots'
-                // fractional progress together.
-                let offset = (currentPage == 0 && travel > 0)
-                    || (currentPage >= pageCount - 1 && travel < 0)
-                    ? rubberBand(travel) : travel
-                pagingModel.update(
-                    offset: -CGFloat(currentPage) * screenSize.width + offset,
-                    progress: Double(currentPage)
-                        - Double(offset / screenSize.width))
-    }
-
-    private func pageSwipeEnded(dx: CGFloat, predictedDx: CGFloat) {
-                onPagingChanged(false)
-                let wasHorizontal = pageSwipeAxis == .horizontal
-                let lockTravel = pageSwipeLockTravel
-                pageSwipeAxis = .undecided
-                pageSwipeLockTravel = 0
-                let travel = pageTravel(dx, lockTravel: lockTravel)
-                let predicted = pageTravel(predictedDx,
-                                           lockTravel: lockTravel)
-                guard wasHorizontal, !dragCoordinator.isDragging else {
-                    let rest = -CGFloat(currentPage) * screenSize.width
-                    if pagingModel.offset != rest {
-                        withAnimation(pageSettleAnimation(
-                            travel: travel, predicted: predicted,
-                            target: currentPage)) {
-                            pagingModel.update(offset: rest,
-                                               progress: Double(currentPage))
-                        }
-                    }
-                    return
-                }
-                // Where the page lands is decided by
-                // travel and momentum together, as a
-                // paging scroll view decides: a long
-                // pull turns the page on travel
-                // alone; a shorter one turns it when
-                // the flick's projected end
-                // (predictedEndTranslation) carries
-                // well past where the finger let go,
-                // or the projected momentum alone is
-                // a hard flick. One page per swipe,
-                // as on the home screen.
-                let momentum = predicted - travel
-                let width = screenSize.width
-                var target = currentPage
-                if travel < -width * 0.3
-                    || (travel < -24 && predicted < -width * 0.18)
-                    || momentum < -160 {
-                    target += 1
-                } else if travel > width * 0.3
-                    || (travel > 24 && predicted > width * 0.18)
-                    || momentum > 160 {
-                    target -= 1
-                }
-                target = min(max(target, 0), max(pageCount - 1, 0))
-                // Settle from wherever the finger left
-                // the pages, at the speed it left them:
-                // the OFFSET springs to the target
-                // page's place and the dots follow;
-                // currentPage commits only once it
-                // lands (commitPageSettle), because
-                // changing it inside this animation
-                // moved the row a whole page width in
-                // one frame and sprang it back.
-                hoverBox.pageSettleWorkItem?.cancel()
-                hoverBox.pageSettleTarget = target
-                withAnimation(pageSettleAnimation(
-                    travel: travel, predicted: predicted,
-                    target: target)) {
-                    pagingModel.update(
-                        offset: -CGFloat(target) * screenSize.width,
-                        progress: Double(target))
-                }
-                let work = DispatchWorkItem { commitPageSettle() }
-                hoverBox.pageSettleWorkItem = work
-                DispatchQueue.main.asyncAfter(
-                    deadline: .now() + 0.5, execute: work)
-    }
-
-    /// iOS's rubber band: `dimension` is the page
-    /// width, 0.55 the scroll view's own constant —
-    /// the pages follow the finger ever more
-    /// reluctantly past the first/last page and
-    /// never a full page beyond it.
-    private func rubberBand(_ travel: CGFloat) -> CGFloat {
-        let dimension = screenSize.width
-        let sign: CGFloat = travel < 0 ? -1 : 1
-        let distance = abs(travel)
-        return sign * dimension
-            * (1 - 1 / (distance * 0.55 / dimension + 1))
     }
 
     // MARK: Pages
@@ -4490,12 +4229,12 @@ struct LCAppGridView: View {
         (folderPanelWidth - folderPanelPadding * 2)
             / CGFloat(folderColumns)
     }
-    private var folderIconSize: CGFloat { layout.iconSize }
+    private var folderIconSize: CGFloat { 74 }
     private var folderCellHeight: CGFloat {
         folderIconSize + LCHomeDesign.labelSpacing
             + LCHomeDesign.labelLineHeight
     }
-    private var folderRowPitch: CGFloat { layout.rowPitch }
+    private var folderRowPitch: CGFloat { 112 }
     private var folderTitleHeight: CGFloat { 48 }
     private var folderTitleGap: CGFloat { 16 }
 
