@@ -58,12 +58,17 @@ extension HomeScreenModel {
     func openForSplitScreen(_ app: LCAppModel, into slot: LCWindowSnapSlot) {
         let manager: LCWindowSnapManager = LCWindowSnapManager.shared
         manager.requestPhoneSplitSlot(slot)
+        if slot == .first {
+            manager.noteFirstPhoneSplitApp(dataUUID: app.uiSelectedContainer?.folderName)
+        }
         isOpeningSplitApp = true
         Task {
             let didOpen = await coordinator.open(app, multitask: true)
             isOpeningSplitApp = false
             if !didOpen {
                 manager.cancelPhoneSplitRequest()
+            } else if slot == .second {
+                manager.secondPhoneSplitAppDidOpen()
             }
         }
     }

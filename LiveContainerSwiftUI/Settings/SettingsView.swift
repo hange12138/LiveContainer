@@ -17,7 +17,10 @@ import SwiftUI
 /// in one navigation stack.
 struct SettingsView: View {
     /// The certificate and setup state the pages share.
+    @Environment(AppLaunchCoordinator.self) private var coordinator
     @State private var connection = ZeusConnection()
+    @StateObject private var sourcesModel = AltStoreSourcesViewModel()
+    @StateObject private var downloadHelper = DownloadHelper()
 
     var body: some View {
         Group {
@@ -33,5 +36,17 @@ struct SettingsView: View {
             }
         }
         .environment(connection)
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
+            if let d = obj.object as? [String: Any], let url = d["url"] as? URL {
+                Task { await coordinator.installFromUrl(urlStr: url.absoluteString) }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallLocalFileNotification)) { obj in
+            if let url = obj.object as? URL {
+                Task { _ = await coordinator.installLocalIpa(url) }
+            }
+        }
+        .environmentObject(sourcesModel)
+        .environmentObject(downloadHelper)
     }
 }
