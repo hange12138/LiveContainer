@@ -31,7 +31,11 @@ API_AVAILABLE(ios(16.0))
 /// Snaps the window into a half (1 or 2). With `showPicker`, the other
 /// half offers the installed apps to open beside it, unless another
 /// window already fills that half.
-- (void)snapToSlot:(NSInteger)slot showPicker:(BOOL)showPicker;
+- (void)snapToSlot:(NSInteger)slot showPicker:(BOOL)showPicker NS_SWIFT_NAME(snap(toSlot:showPicker:));
+/// The split picker was cancelled with the other half still empty:
+/// this window takes the whole screen and drops its slot. The Home
+/// Screen's own split picker (old zc desktop) cancels through here.
+- (void)cancelSplitPicker;
 /// The split screen shared by the two snapped windows: the first
 /// half's share of the screen along the split (0.5 when a pair
 /// starts), and the gap between the halves where the divider sits.

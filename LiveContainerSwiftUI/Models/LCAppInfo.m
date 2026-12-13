@@ -227,15 +227,123 @@
 
 }
 
+// The queue every app's Home Screen icon is drawn on, one at a time, off the
+// main thread.
+static dispatch_queue_t LCHomeScreenIconQueue(void) {
+    static dispatch_queue_t queue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        queue = dispatch_queue_create("LCHomeScreenIcons", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
+    });
+    return queue;
+}
+
+// The file the app at `bundlePath` keeps its Home Screen icon in.
+static NSString* LCHomeScreenIconPath(NSString* bundlePath, BOOL isDarkIcon) {
+    return [bundlePath stringByAppendingPathComponent:isDarkIcon ? @"LCAppHomeScreenIconDark.png" : @"LCAppHomeScreenIconLight.png"];
+}
+
+// The icon saved at `path`, or nil when there's none.
+static UIImage* LCLoadSavedIcon(NSString* path) {
+    if(![NSFileManager.defaultManager fileExistsAtPath:path]) {
+        return nil;
+    }
+    CGImageRef imageRef = loadCGImageFromURL([NSURL fileURLWithPath:path]);
+    if(!imageRef) {
+        return nil;
+    }
+    UIImage* icon = [UIImage imageWithCGImage:imageRef];
+    CGImageRelease(imageRef);
+    return icon;
+}
+
+// Draws the Home Screen icon of the app at `bundlePath` with IconServices and
+// saves it. The file is written in one step, so it's never read half written.
+// Nil when IconServices drew nothing.
+static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
+    UIImage* icon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:bundlePath] style:isDarkIcon hasBorder:NO];
+    if(!icon.CGImage) {
+        return nil;
+    }
+    // Before iOS 18 there is no dark icon variant: generation forces the
+    // light style there, so persisting it as the dark icon would poison
+    // the cache after an iOS 18 upgrade (the fork's iconIsDarkIcon rule).
+    BOOL canPersist = !isDarkIcon;
+    if(@available(iOS 18.0, *)) {
+        canPersist = YES;
+    }
+    if(canPersist) {
+        [UIImagePNGRepresentation(icon) writeToFile:LCHomeScreenIconPath(bundlePath, isDarkIcon) atomically:YES];
+    }
+    return icon;
+}
+
+- (UIImage*)cachedHomeScreenIconIsDarkIcon:(BOOL)isDarkIcon {
+    UIImage* uiIcon = isDarkIcon ? _cachedHomeScreenIconDark : _cachedHomeScreenIcon;
+    if(uiIcon) {
+        return uiIcon;
+    }
+
+    uiIcon = LCLoadSavedIcon(LCHomeScreenIconPath(_bundlePath, isDarkIcon));
+    if(isDarkIcon) {
+        _cachedHomeScreenIconDark = uiIcon;
+    } else {
+        _cachedHomeScreenIcon = uiIcon;
+    }
+    return uiIcon;
+}
+
+- (UIImage*)homeScreenIconIsDarkIcon:(BOOL)isDarkIcon {
+    UIImage* uiIcon = [self cachedHomeScreenIconIsDarkIcon:isDarkIcon];
+    if(uiIcon) {
+        return uiIcon;
+    }
+
+    uiIcon = LCDrawHomeScreenIcon(_bundlePath, isDarkIcon);
+    if(isDarkIcon) {
+        _cachedHomeScreenIconDark = uiIcon;
+    } else {
+        _cachedHomeScreenIcon = uiIcon;
+    }
+    return uiIcon;
+}
+
+- (void)drawHomeScreenIconIsDarkIcon:(BOOL)isDarkIcon completion:(void (^)(void))completion {
+    // Only the path goes to the queue: the icons in memory are only read and
+    // changed on the main thread.
+    NSString* bundlePath = _bundlePath;
+    dispatch_async(LCHomeScreenIconQueue(), ^{
+        // An icon asked for again while it waited has been saved by now.
+        UIImage* icon = LCLoadSavedIcon(LCHomeScreenIconPath(bundlePath, isDarkIcon));
+        if(!icon) {
+            icon = LCDrawHomeScreenIcon(bundlePath, isDarkIcon);
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if(icon) {
+                if(isDarkIcon) {
+                    self->_cachedHomeScreenIconDark = icon;
+                } else {
+                    self->_cachedHomeScreenIcon = icon;
+                }
+            }
+            completion();
+        });
+    });
+}
+
 - (void)clearIconCache {
     NSString* lightModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconLight.png"];
     NSString* darkModeIconPath = [_bundlePath stringByAppendingPathComponent:@"LCAppIconDark.png"];
     [NSFileManager.defaultManager removeItemAtPath:lightModeIconPath error:nil];
     [NSFileManager.defaultManager removeItemAtPath:darkModeIconPath error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:[_bundlePath stringByAppendingPathComponent:@"LCAppHomeScreenIconLight.png"] error:nil];
+    [NSFileManager.defaultManager removeItemAtPath:[_bundlePath stringByAppendingPathComponent:@"LCAppHomeScreenIconDark.png"] error:nil];
     [self setCachedColor:nil];
     [self setCachedColorDark:nil];
     _cachedIcon = nil;
     _cachedIconDark = nil;
+    _cachedHomeScreenIcon = nil;
+    _cachedHomeScreenIconDark = nil;
 }
 
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style {

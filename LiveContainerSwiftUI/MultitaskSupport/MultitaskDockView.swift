@@ -175,6 +175,18 @@ class AppInfoProvider {
 
     @objc public var windowHostingView = VirtualWindowsHostView()
 
+    /// Whether any app's window is on the stage (old zc
+    /// MultitaskDockManager.hasWindows, which the Home Screen reads).
+    @objc public static var hasWindows: Bool {
+        !shared.apps.isEmpty
+    }
+
+    /// Puts the apps' windows back above the Home Screen, after a screen
+    /// that covered it, like Settings, has closed (old zc).
+    @objc public func keepWindowsAboveHomeScreen() {
+        ensureWindowHostingViewOnStage()
+    }
+
     /// Tap-outside scrim （挡板）, second placement: the scrim lives
     /// inside each visible guest window's container (DecoratedApp-
     /// SceneViewController), above the scene and below the window bar

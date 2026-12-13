@@ -19,7 +19,7 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     case SideStore = 4
     case StosDebug = 5
     case StosDebugLC = 6
-    
+
     var displayName: String {
         switch self {
         case .StikJIT: "StikDebug"
@@ -33,6 +33,27 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     }
 }
 
+
+// iOS Settings-style row icon: white symbol on a
+// colored rounded square, as zContainer's Settings
+// rows draw theirs.
+struct LCSettingsRowLabel: View {
+    let title: String
+    let systemImage: String
+    let color: Color
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: systemImage)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundColor(.white)
+                .frame(width: 29, height: 29)
+                .background(color)
+                .cornerRadius(7)
+            Text(title)
+        }
+    }
+}
+
 struct LCSettingsView: View {
     @State var errorShow = false
     @State var errorInfo = ""
@@ -40,13 +61,13 @@ struct LCSettingsView: View {
     @State var successInfo = ""
 
     @State private var certificateDataFound = false
-    
+
     @StateObject private var certificateImportAlert = YesNoHelper()
     @StateObject private var certificateImportFromBuiltInSideStoreAlert = YesNoHelper()
     @StateObject private var certificateRemoveAlert = YesNoHelper()
     @StateObject private var certificateImportFileAlert = AlertHelper<URL>()
     @StateObject private var certificateImportPasswordAlert = InputHelper()
-    
+
 
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
@@ -54,13 +75,13 @@ struct LCSettingsView: View {
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
     @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault) var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
-    
+
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
     @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = .SideJITServer
-    
+
     @State var store : Store = .Unknown
-    
+
     @AppStorage("LCLoadTweaksToSelf") var injectToLCItelf = false
     @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
@@ -68,7 +89,7 @@ struct LCSettingsView: View {
     @AppStorage("LCWaitForDebugger") var waitForDebugger = false
     @AppStorage("LCSharePrivateDataWithLiveProcess") var sharePrivateDataWithLiveProcess = false
     @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
-    
+
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
     @EnvironmentObject private var downloadHelper: DownloadHelper
@@ -103,20 +124,15 @@ struct LCSettingsView: View {
     // installed packages in it.
     @AppStorage("LCSaveDownloadedPackages") var saveDownloadedPackages = true
     @AppStorage("LCDownloadsPageEnabled") var downloadsPageEnabled = true
-    // Desktop drag diagnostics (temporary, for
-    // screenshot debugging of folder drags and edit
-    // layout): off by default, zero effect while off.
-    @AppStorage("LCHomeDragDiagnostics") var homeDragDiagnostics = false
-
     @State private var isViewAppeared = false
-    
+
     let storeName = LCUtils.getStoreName()
-    
+
     init() {
         _certificateDataFound = State(initialValue: LCSharedUtils.certificatePassword() != nil)
         _store = State(initialValue: LCUtils.store())
     }
-    
+
     var body: some View {
         NavigationView {
             Form {
@@ -129,7 +145,7 @@ struct LCSettingsView: View {
                                 .environmentObject(sourcesViewModel)
                         } label: {
                             HStack {
-                                Label("lc.tabView.sources".loc, systemImage: "books.vertical")
+                                LCSettingsRowLabel(title: "lc.tabView.sources".loc, systemImage: "books.vertical.fill", color: .orange)
                                 Spacer()
                                 if sourceUpdateBadgeCount > 0 {
                                     Text("\(sourceUpdateBadgeCount)")
@@ -141,167 +157,22 @@ struct LCSettingsView: View {
                             LCTweaksView(embedded: true)
                                 .environmentObject(sharedModel)
                         } label: {
-                            Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
+                            LCSettingsRowLabel(title: "lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver.fill", color: .gray)
                         }
                         if UserDefaults.sideStoreExist() {
                             Button {
                                 LCUtils.openSideStore()
                             } label: {
-                                Label("SideStore", systemImage: "bag")
+                                LCSettingsRowLabel(title: "SideStore", systemImage: "bag.fill", color: .blue)
                             }
                         }
                         Button {
                             showHelp = true
                         } label: {
-                            Label("Help", systemImage: "questionmark.circle")
+                            LCSettingsRowLabel(title: "Help", systemImage: "questionmark.circle.fill", color: .green)
                         }
                     }
                 }
-                if sharedModel.multiLCStatus != 2 {
-                    Section{
-                        if !certificateDataFound {
-                            Button {
-                                Task{ await importCertificate() }
-                            } label: {
-                                Text("lc.settings.importCertificate".loc)
-                            }
-                        } else {
-                            Button {
-                                Task{ await removeCertificate() }
-                            } label: {
-                                Text("lc.settings.removeCertificate".loc)
-                            }
-                        }
-                        if store == .AltStore || store == .SideStore {
-                            Button {
-                                Task{ await importCertificateFromSideStore() }
-                            } label: {
-                                if certificateDataFound {
-                                    Text("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName))
-                                } else {
-                                    Text("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName))
-                                }
-                            }
-                        }
-                        
-                        NavigationLink {
-                            LCJITLessDiagnoseView()
-                        } label: {
-                            Text("lc.settings.jitlessDiagnose".loc)
-                        }
-
-                    } header: {
-                        Text("lc.settings.jitLess".loc)
-                    } footer: {
-                        Text("lc.settings.jitLessDesc".loc)
-                    }
-                }
-                // Background & Multitasking (Ann 2026-11-27):
-                // Multiple LiveContainers, Multitask and
-                // Background Keep-Alive used to be three
-                // separate cards; they now share one group.
-                // Each row keeps its own availability rules,
-                // and the second-instance diagnose link that
-                // lived in the multi-LC card stays with it.
-                Section {
-                    if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
-                        NavigationLink {
-                            LCMultiLCManagementView()
-                        } label: {
-                            if sharedModel.multiLCStatus == 0 {
-                                Text("lc.settings.multiLC".loc)
-                            } else if sharedModel.multiLCStatus == 2 {
-                                Text("lc.settings.multiLCIsSecond".loc)
-                            }
-                        }
-                        .disabled(sharedModel.multiLCStatus == 2)
-
-                        if sharedModel.multiLCStatus == 2 {
-                            NavigationLink {
-                                LCJITLessDiagnoseView()
-                            } label: {
-                                Text("lc.settings.jitlessDiagnose".loc)
-                            }
-                        }
-                    }
-
-                    if #available(iOS 16.1, *) {
-                        NavigationLink {
-                            LCMultitaskSettingView()
-                        } label: {
-                            Text("lc.appBanner.multitask".loc)
-                        }
-                    }
-
-                    NavigationLink {
-                        LCKeepAliveSettingsView()
-                    } label: {
-                        Text("lc.keepAlive.entry".loc)
-                    }
-                } header: {
-                    Text("lc.settings.backgroundMultitask".loc)
-                }
-
-                // Source Management (Ann 2026-11-27): the
-                // manage-sources entry that used to sit
-                // here is gone (the sources tab manages
-                // its own); the section now carries the
-                // downloads-library switches. Hidden in
-                // the second instance, which has no
-                // sources tab.
-                if sharedModel.multiLCStatus != 2 {
-                    Section {
-                        Toggle(isOn: $downloadsPageEnabled) {
-                            Text("lc.settings.enableDownloadsPage".loc)
-                        }
-                        .onChange(of: downloadsPageEnabled) { enabled in
-                            // Turning the downloads page off
-                            // turns package keeping off with
-                            // it.
-                            if !enabled {
-                                saveDownloadedPackages = false
-                            }
-                        }
-                        Toggle(isOn: $saveDownloadedPackages) {
-                            Text("lc.settings.savePackages".loc)
-                        }
-                        .disabled(!downloadsPageEnabled)
-                    } header: {
-                        Text("lc.settings.sourceManagement".loc)
-                    }
-                }
-
-                Section {
-                    if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
-                        HStack {
-                            Text("lc.settings.JitAddress".loc)
-                            Spacer()
-                            TextField(JITEnabler == .SideJITServer ? "http://x.x.x.x:8080" : "http://[fd00::]:9172", text: $sideJITServerAddress)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    if JITEnabler == .SideJITServer {
-                        HStack {
-                            Text("lc.settings.JitUDID".loc)
-                            Spacer()
-                            TextField("", text: $deviceUDID)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    Picker(selection: $JITEnabler) {
-                        ForEach(JITEnablerType.allCases) { enablerType in
-                            Text(enablerType.displayName).tag(enablerType)
-                        }
-                    } label: {
-                        Text("lc.settings.jitEnabler".loc)
-                    }
-
-                } header: {
-                    Text("JIT")
-                } footer: {
-                    Text("lc.settings.JitDesc".loc)
-                }
-                
                 Section{
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
@@ -314,19 +185,14 @@ struct LCSettingsView: View {
                         LCAppearanceSettingsView()
                     } label: {
                         HStack {
-                            Text("外观")
+                            LCSettingsRowLabel(title: "外观", systemImage: "sun.max.fill", color: .blue)
                             Spacer()
                             Text((LCAppearanceMode(rawValue: appearanceModeRawValue) ?? .automatic).displayName)
                                 .foregroundStyle(.secondary)
                         }
                     }
-                    Toggle(isOn: $homeDragDiagnostics) {
-                        Text("桌面拖拽诊断")
-                    }
                 } header: {
                     Text("lc.settings.interface".loc)
-                } footer: {
-                    Text("开启后桌面顶部显示拖拽坐标与文件夹判定状态，用于截图排查；默认关闭。")
                 }
 
                 Section {
@@ -364,18 +230,163 @@ struct LCSettingsView: View {
                     }
                 }
 
+                // Source Management (Ann 2026-11-27): the
+                // manage-sources entry that used to sit
+                // here is gone (the sources tab manages
+                // its own); the section now carries the
+                // downloads-library switches. Hidden in
+                // the second instance, which has no
+                // sources tab.
+                if sharedModel.multiLCStatus != 2 {
+                    Section {
+                        Toggle(isOn: $downloadsPageEnabled) {
+                            Text("lc.settings.enableDownloadsPage".loc)
+                        }
+                        .onChange(of: downloadsPageEnabled) { enabled in
+                            // Turning the downloads page off
+                            // turns package keeping off with
+                            // it.
+                            if !enabled {
+                                saveDownloadedPackages = false
+                            }
+                        }
+                        Toggle(isOn: $saveDownloadedPackages) {
+                            Text("lc.settings.savePackages".loc)
+                        }
+                        .disabled(!downloadsPageEnabled)
+                    } header: {
+                        Text("lc.settings.sourceManagement".loc)
+                    }
+                }
+
+                // Background & Multitasking (Ann 2026-11-27):
+                // Multiple LiveContainers, Multitask and
+                // Background Keep-Alive used to be three
+                // separate cards; they now share one group.
+                // Each row keeps its own availability rules,
+                // and the second-instance diagnose link that
+                // lived in the multi-LC card stays with it.
+                Section {
+                    if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                        NavigationLink {
+                            LCMultiLCManagementView()
+                        } label: {
+                            if sharedModel.multiLCStatus == 0 {
+                                LCSettingsRowLabel(title: "lc.settings.multiLC".loc, systemImage: "square.on.square", color: .indigo)
+                            } else if sharedModel.multiLCStatus == 2 {
+                                LCSettingsRowLabel(title: "lc.settings.multiLCIsSecond".loc, systemImage: "square.on.square", color: .indigo)
+                            }
+                        }
+                        .disabled(sharedModel.multiLCStatus == 2)
+
+                        if sharedModel.multiLCStatus == 2 {
+                            NavigationLink {
+                                LCJITLessDiagnoseView()
+                            } label: {
+                                LCSettingsRowLabel(title: "lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope", color: .pink)
+                            }
+                        }
+                    }
+
+                    if #available(iOS 16.1, *) {
+                        NavigationLink {
+                            LCMultitaskSettingView()
+                        } label: {
+                            LCSettingsRowLabel(title: "lc.appBanner.multitask".loc, systemImage: "rectangle.on.rectangle", color: .purple)
+                        }
+                    }
+
+                    NavigationLink {
+                        LCKeepAliveSettingsView()
+                    } label: {
+                        LCSettingsRowLabel(title: "lc.keepAlive.entry".loc, systemImage: "moon.fill", color: .indigo)
+                    }
+                } header: {
+                    Text("lc.settings.backgroundMultitask".loc)
+                }
+
+                if sharedModel.multiLCStatus != 2 {
+                    Section{
+                        if !certificateDataFound {
+                            Button {
+                                Task{ await importCertificate() }
+                            } label: {
+                                Text("lc.settings.importCertificate".loc)
+                            }
+                        } else {
+                            Button {
+                                Task{ await removeCertificate() }
+                            } label: {
+                                Text("lc.settings.removeCertificate".loc)
+                            }
+                        }
+                        if store == .AltStore || store == .SideStore {
+                            Button {
+                                Task{ await importCertificateFromSideStore() }
+                            } label: {
+                                if certificateDataFound {
+                                    Text("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName))
+                                } else {
+                                    Text("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName))
+                                }
+                            }
+                        }
+
+                        NavigationLink {
+                            LCJITLessDiagnoseView()
+                        } label: {
+                            LCSettingsRowLabel(title: "lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope", color: .pink)
+                        }
+
+                    } header: {
+                        Text("lc.settings.jitLess".loc)
+                    } footer: {
+                        Text("lc.settings.jitLessDesc".loc)
+                    }
+                }
+                Section {
+                    if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
+                        HStack {
+                            Text("lc.settings.JitAddress".loc)
+                            Spacer()
+                            TextField(JITEnabler == .SideJITServer ? "http://x.x.x.x:8080" : "http://[fd00::]:9172", text: $sideJITServerAddress)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+                    if JITEnabler == .SideJITServer {
+                        HStack {
+                            Text("lc.settings.JitUDID".loc)
+                            Spacer()
+                            TextField("", text: $deviceUDID)
+                                .multilineTextAlignment(.trailing)
+                        }
+                    }
+                    Picker(selection: $JITEnabler) {
+                        ForEach(JITEnablerType.allCases) { enablerType in
+                            Text(enablerType.displayName).tag(enablerType)
+                        }
+                    } label: {
+                        Text("lc.settings.jitEnabler".loc)
+                    }
+
+                } header: {
+                    Text("JIT")
+                } footer: {
+                    Text("lc.settings.JitDesc".loc)
+                }
+
                 Section {
                     if sharedModel.multiLCStatus != 2 {
                         NavigationLink {
                             LCStorageManagementView()
                         } label: {
-                            Text("lc.settings.storageManagement".loc)
+                            LCSettingsRowLabel(title: "lc.settings.storageManagement".loc, systemImage: "internaldrive.fill", color: .gray)
                         }
                     }
                     NavigationLink {
                         LCDataManagementView()
                     } label: {
-                        Text("lc.settings.dataManagement".loc)
+                        LCSettingsRowLabel(title: "lc.settings.dataManagement".loc, systemImage: "folder.fill", color: .cyan)
                     }
                     Picker(selection: $selected32BitEmulator) {
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
@@ -386,7 +397,7 @@ struct LCSettingsView: View {
                         Text("lc.settings.selected32BitEmulator".loc)
                     }
                 }
-                
+
                 Section {
                     HStack {
                         Image("GitHub")
@@ -411,7 +422,7 @@ struct LCSettingsView: View {
                 } footer: {
                     Text("lc.settings.warning".loc)
                 }
-                
+
                 VStack{
                     Text(LCUtils.getVersionInfo())
                         .foregroundStyle(.gray)
@@ -422,7 +433,7 @@ struct LCSettingsView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                     .background(Color(UIColor.systemGroupedBackground))
                     .listRowInsets(EdgeInsets())
-                
+
                 if sharedModel.developerMode {
                     Section {
                         Toggle(isOn: $injectToLCItelf) {
@@ -613,7 +624,7 @@ struct LCSettingsView: View {
             handleURL(url: link)
         }
     }
-    
+
     func presentSettingsDestination() {
         let destination = sharedModel.settingsDestination
         guard destination == .sources || destination == .tweaks else { return }
@@ -629,11 +640,11 @@ struct LCSettingsView: View {
     func openGitHub() {
         UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
     }
-    
+
     func openGitHub2() {
         UIApplication.shared.open(URL(string: "https://github.com/hugeBlack")!)
     }
-    
+
     func openTwitter() {
         UIApplication.shared.open(URL(string: "https://twitter.com/khanhduytran0")!)
     }
@@ -652,7 +663,7 @@ struct LCSettingsView: View {
     func export() {
         let fileManager = FileManager.default
         let documentsURL = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first!
-        
+
         // 1. Copy embedded.mobileprovision from the main bundle to Documents
         if let embeddedURL = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
             let destinationURL = documentsURL.appendingPathComponent("embedded.mobileprovision")
@@ -665,7 +676,7 @@ struct LCSettingsView: View {
         } else {
             print("embedded.mobileprovision not found in the main bundle.")
         }
-        
+
         // 2. Read "certData" from UserDefaults and save to cert.p12 in Documents
         if let certData = LCUtils.certificateData() {
             let certFileURL = documentsURL.appendingPathComponent("cert.p12")
@@ -678,7 +689,7 @@ struct LCSettingsView: View {
         } else {
             print("certData not found in UserDefaults.")
         }
-        
+
         // 3. Read "certPassword" from UserDefaults and save to pass.txt in Documents
         if let certPassword = LCSharedUtils.certificatePassword() {
             let passwordFileURL = documentsURL.appendingPathComponent("pass.txt")
@@ -692,7 +703,7 @@ struct LCSettingsView: View {
             print("certPassword not found in UserDefaults.")
         }
     }
-    
+
     func exportMainBundle() {
         let url = Bundle.main.bundleURL
         let fileManager = FileManager.default
@@ -705,17 +716,17 @@ struct LCSettingsView: View {
             print("Error copying main bundle \(error)")
         }
     }
-    
+
     func resetSymbolOffsets() {
         LCUtils.appGroupUserDefault.removeObject(forKey: "symbolOffsetCache")
     }
-    
+
     func presentFLEXOverlay() {
         let manager = (NSClassFromString("FLEXManager") as? NSObject.Type)?.perform(NSSelectorFromString("sharedManager"))
             .takeUnretainedValue() as? NSObject
         manager?.perform(NSSelectorFromString("showExplorer"))
     }
-    
+
     func importCertificate() async {
         guard let doImport = await certificateImportAlert.open(), doImport else {
             return
@@ -734,7 +745,7 @@ struct LCSettingsView: View {
             errorShow = true
             return
         }
-        
+
         guard let certTeamId = LCUtils.getCertTeamId(withKeyData: certificateData, password: certificatePassword),
               certTeamId == LCSharedUtils.teamIdentifier() else {
             errorInfo = "lc.settings.invalidCertError".loc
@@ -749,7 +760,7 @@ struct LCSettingsView: View {
 
         UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
     }
-    
+
     func importCertificateFromSideStore() async {
         if UserDefaults.sideStoreExist() {
             if let ans = await certificateImportFromBuiltInSideStoreAlert.open(), ans {
@@ -761,10 +772,10 @@ struct LCSettingsView: View {
                     kSecAttrService as String: "com.kdt.livecontainer",
                     kSecAttrSynchronizable as String: kSecAttrSynchronizableAny
                 ]
-                
+
                 var item: CFTypeRef?
                 let status = SecItemCopyMatching(query as CFDictionary, &item)
-                
+
                 guard status == errSecSuccess else {
                     if status == errSecItemNotFound {
                         errorInfo = "lc.settings.importCertFromBuiltinSideStore.certNotFounndErr".loc
@@ -775,13 +786,13 @@ struct LCSettingsView: View {
                     }
                     return
                 }
-                
+
                 guard let data = item as? Data else {
                     errorInfo = "Failed to decode certificate data"
                     errorShow = true
                     return
                 }
-                
+
                 let passwordQuery: [String: Any] = [
                     kSecClass as String: kSecClassGenericPassword,
                     kSecAttrAccount as String: "signingCertificatePassword",
@@ -790,7 +801,7 @@ struct LCSettingsView: View {
                     kSecAttrService as String: "com.kdt.livecontainer",
                     kSecAttrSynchronizable as String: kSecAttrSynchronizableAny
                 ]
-                
+
                 var passwordItem: CFTypeRef?
                 let passwordStatus = SecItemCopyMatching(passwordQuery as CFDictionary, &passwordItem)
                 var password = ""
@@ -799,20 +810,20 @@ struct LCSettingsView: View {
                    let pwd = String(data: passwordData, encoding: .utf8) {
                     password = pwd
                 }
-                
+
                 onSideStoreCertificateCallback(certificateData: data, password: password)
-                
+
                 return
             }
         }
-        
+
         let storeScheme : String
         if store == .AltStore {
             storeScheme = "altstore-classic"
         } else {
             storeScheme = "sidestore"
         }
-        
+
         guard let url = URL(string: "\(storeScheme.lowercased())://certificate?callback_template=livecontainer%3A%2F%2Fcertificate%3Fcert%3D%24%28BASE64_CERT%29%26password%3D%24%28PASSWORD%29") else {
             errorInfo = "Failed to initialize certificate import URL."
             errorShow = true
@@ -826,7 +837,7 @@ struct LCSettingsView: View {
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
         certificateDataFound = true
     }
-    
+
     func removeCertificate() async {
         guard let doRemove = await certificateRemoveAlert.open(), doRemove else {
             return
@@ -839,7 +850,7 @@ struct LCSettingsView: View {
 
         UserDefaults.standard.set(nil, forKey: "LCAppGroupID")
     }
-    
+
     func nukeSideStore() async {
         guard let doRemove = await certificateRemoveAlert.open(), doRemove else {
             return
@@ -853,7 +864,7 @@ struct LCSettingsView: View {
             print("wtf \(error)")
         }
     }
-    
+
     func exportDyld() {
         let url = URL(fileURLWithPath: "/usr/lib/dyld")
         let fileManager = FileManager.default
@@ -866,7 +877,7 @@ struct LCSettingsView: View {
             print("Error copying dyld \(error)")
         }
     }
-    
+
     func handleURL(url: URL) {
         if url.host == "certificate" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
@@ -875,11 +886,10 @@ struct LCSettingsView: View {
                       let password = queryItems["password"],
                       let certData = Data(base64Encoded: encodedCert)
                 else { return }
-                
+
                 onSideStoreCertificateCallback(certificateData: certData, password: password)
-                
+
             }
         }
     }
 }
-

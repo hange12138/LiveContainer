@@ -490,8 +490,9 @@ struct LCDataManagementView : View {
     }
     
     func clearIconCache() async {
-        for app in sharedModel.apps {
+        for app in sharedModel.apps + sharedModel.hiddenApps {
             app.appInfo.clearIconCache()
+            app.iconGeneration += 1
         }
         // Source app icons live in their own cache; clear it too.
         SourceIconCache.clearAll()

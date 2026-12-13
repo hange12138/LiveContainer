@@ -16,6 +16,9 @@ class LCAppModel: ObservableObject, Hashable {
     @Published var isAppRunning = false
     @Published var isSigningInProgress = false
     @Published var signProgress = 0.0
+    /// Goes up when the app's icon cache is cleared, so Home Screen icons
+    /// draw themselves again (old zc LCAppModel).
+    @Published var iconGeneration = 0
     private var observer : NSKeyValueObservation?
     
     @Published var uiIsJITNeeded : Bool {
@@ -233,7 +236,9 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     // You should let LCAppModel.runApp to decide whether to run in multitask mode, but you may override the multitask parameter if necessary
-    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil) async throws{
+    func runApp(multitask: Bool? = nil, containerFolderName : String? = nil, bundleIdOverride : String? = nil, urlStr : String? = nil, forceJIT: Bool? = nil, willLaunch: (@MainActor () async -> Void)? = nil) async throws{
+        // `willLaunch` runs just before turning into the app the classic
+        // way, after signing, so the Home Screen can zoom into it (old zc).
         if isAppRunning {
             return
         }
@@ -411,6 +416,7 @@ class LCAppModel: ObservableObject, Hashable {
                 let fileURL = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("preloadLibraries.txt")
                 try fileContents?.write(to: fileURL)
             }
+            await willLaunch?()
             LCSharedUtils.launchToGuestApp(withClassicMode: classicMode)
         }
         

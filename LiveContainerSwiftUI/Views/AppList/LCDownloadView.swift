@@ -707,7 +707,7 @@ struct CompletionCapsule: View {
     }
 
     private func dismiss() {
-        withAnimation(LCHomeDesign.modeChange) {
+        withAnimation(HomeDesign.modeChange) {
             helper.installCompletion = nil
         }
     }
@@ -761,7 +761,7 @@ public struct DownloadCapsuleModifier: ViewModifier {
                 let cardID = completion.id
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
                     if helper.installCompletion?.id == cardID {
-                        withAnimation(LCHomeDesign.modeChange) {
+                        withAnimation(HomeDesign.modeChange) {
                             helper.installCompletion = nil
                         }
                     }
@@ -774,7 +774,7 @@ public struct DownloadCapsuleModifier: ViewModifier {
     // desktop installing icon alone.
     private func refreshShow() {
         let resultCard = helper.installCompletion != nil && !helper.isInstallSessionActive
-        withAnimation(LCHomeDesign.modeChange) {
+        withAnimation(HomeDesign.modeChange) {
             show = resultCard
         }
     }

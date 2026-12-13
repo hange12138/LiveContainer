@@ -23,7 +23,7 @@ struct LCAppearanceSettingsView: View {
     @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
     private var modeRawValue = LCAppearanceMode.automatic.rawValue
     @Environment(\.colorScheme) private var colorScheme
-    @ObservedObject private var wallpaper = LCHomeWallpaperStore.shared
+    @Environment(WallpaperStore.self) private var wallpaper
     @State private var wallpaperPickerPresent = false
 
     private var mode: LCAppearanceMode {
@@ -95,10 +95,7 @@ struct LCAppearanceSettingsView: View {
         }
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
-        .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
-        .onChange(of: modeRawValue) { _ in
-            LCAppearance.applyToAllWindows()
-        }
+        .wallpaperPicker(isPresented: $wallpaperPickerPresent)
     }
 
     /// Automatic on: follow iOS. Automatic off: lock

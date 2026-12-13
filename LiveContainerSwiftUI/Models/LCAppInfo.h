@@ -57,10 +57,20 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property UIColor* cachedColorDark;
 @property UIImage* cachedIcon;
 @property UIImage* cachedIconDark;
+@property UIImage* cachedHomeScreenIcon;
+@property UIImage* cachedHomeScreenIconDark;
 
 - (void)setBundlePath:(NSString*)newBundlePath;
 - (NSMutableDictionary*)info;
 - (UIImage*)iconIsDarkIcon:(BOOL)isDarkIcon;
+// The Home Screen icon (no border), as cached in memory or saved beside the
+// bundle, or nil when it hasn't been drawn yet. Never draws.
+- (UIImage*)cachedHomeScreenIconIsDarkIcon:(BOOL)isDarkIcon;
+// The Home Screen icon, drawn and saved first when it hasn't been.
+- (UIImage*)homeScreenIconIsDarkIcon:(BOOL)isDarkIcon;
+// Draws the Home Screen icon off the main thread when it hasn't been drawn
+// yet, then calls completion on the main thread.
+- (void)drawHomeScreenIconIsDarkIcon:(BOOL)isDarkIcon completion:(void (^)(void))completion NS_SWIFT_DISABLE_ASYNC;
 - (void)clearIconCache;
 - (NSString*)displayName;
 - (NSString*)bundlePath;

@@ -93,16 +93,11 @@ enum LCAppearance {
                           systemIsDark: systemIsDark)
     }
 
-    /// Applies the stored mode to every window of
-    /// every connected scene. Called when a scene
-    /// connects and whenever the mode changes.
-    static func applyToAllWindows() {
-        let style = mode.overrideStyle
-        for scene in UIApplication.shared.connectedScenes {
-            guard let windowScene = scene as? UIWindowScene else { continue }
-            for window in windowScene.windows {
-                window.overrideUserInterfaceStyle = style
-            }
-        }
-    }
+    /// Formerly stamped the stored mode onto every window. Since the
+    /// old-zc desktop transplant (§57) SystemAppearance gives the
+    /// choice to every scene through trait overrides, and
+    /// HomeWindowAppearance owns the main window's override (dark
+    /// over the wallpaper), so stamping windows here would fight
+    /// both. Kept as a no-op for its callers in SceneDelegate.
+    static func applyToAllWindows() {}
 }
