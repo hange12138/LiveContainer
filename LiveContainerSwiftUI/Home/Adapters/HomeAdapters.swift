@@ -19,61 +19,6 @@ final class OnboardingModel {
     var coversHomeScreen = false
 }
 
-/// An app asked to go on the iPhone's own Home Screen, with its icon
-/// in the style the Home Screen shows it in (old zc).
-struct AppShortcutRequest: Identifiable, Equatable {
-    let id = UUID()
-    let app: LCAppModel
-    let style: GeneratedIconStyle
-
-    static func == (lhs: AppShortcutRequest, rhs: AppShortcutRequest) -> Bool {
-        lhs.id == rhs.id
-    }
-}
-
-extension View {
-    /// Puts the requested app on the iPhone's Home Screen as a web
-    /// clip, the fork's way: generate the profile and hand it to
-    /// Safari as a data URL to install.
-    func appShortcutPresenter(_ request: Binding<AppShortcutRequest?>) -> some View {
-        modifier(AppShortcutPresenter(request: request))
-    }
-}
-
-private struct AppShortcutPresenter: ViewModifier {
-    @Binding var request: AppShortcutRequest?
-    @State private var safariURL: URL?
-    @State private var isShowingSafari = false
-
-    func body(content: Content) -> some View {
-        content
-            .onChange(of: request) { _, newRequest in
-                guard let newRequest else { return }
-                request = nil
-                present(newRequest)
-            }
-            .fullScreenCover(isPresented: $isShowingSafari) {
-                if let safariURL {
-                    SafariView(url: .constant(safariURL))
-                }
-            }
-    }
-
-    private func present(_ shortcut: AppShortcutRequest) {
-        let app = shortcut.app
-        guard let profile = app.appInfo.generateWebClipConfig(
-            withContainerId: app.uiSelectedContainer?.folderName,
-            iconStyle: shortcut.style
-        ), let data = try? PropertyListSerialization.data(
-            fromPropertyList: profile, format: .xml, options: 0
-        ), let url = URL(string: "data:application/x-apple-aspen-config;base64,\(data.base64EncodedString())") else {
-            return
-        }
-        safariURL = url
-        isShowingSafari = true
-    }
-}
-
 extension Binding where Value == Bool {
     /// A Bool binding that is true while `item` is set, and clears it
     /// when set false (old zc ViewExtensions).

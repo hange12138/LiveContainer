@@ -173,6 +173,14 @@ struct LCSettingsView: View {
                         }
                     }
                 }
+                Section {
+                    NavigationLink {
+                        AppsSettingsView()
+                    } label: {
+                        LCSettingsRowLabel(title: "lc.tabView.apps".loc, systemImage: "square.grid.2x2.fill", color: .indigo)
+                    }
+                    SettingsAddAppRow()
+                }
                 Section{
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
@@ -190,6 +198,11 @@ struct LCSettingsView: View {
                             Text((LCAppearanceMode(rawValue: appearanceModeRawValue) ?? .automatic).displayName)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                    NavigationLink {
+                        WallpaperSettingsView()
+                    } label: {
+                        LCSettingsRowLabel(title: "zc.settings.wallpaper".loc, systemImage: "photo.fill", color: .teal)
                     }
                 } header: {
                     Text("lc.settings.interface".loc)

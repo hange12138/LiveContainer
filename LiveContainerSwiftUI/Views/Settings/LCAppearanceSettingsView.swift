@@ -24,7 +24,6 @@ struct LCAppearanceSettingsView: View {
     private var modeRawValue = LCAppearanceMode.automatic.rawValue
     @Environment(\.colorScheme) private var colorScheme
     @Environment(WallpaperStore.self) private var wallpaper
-    @State private var wallpaperPickerPresent = false
 
     private var mode: LCAppearanceMode {
         LCAppearanceMode(rawValue: modeRawValue) ?? .automatic
@@ -68,34 +67,21 @@ struct LCAppearanceSettingsView: View {
                     .foregroundStyle(.secondary)
             }
 
-            // Home-screen wallpaper (moved here from the
-            // settings root): pick a photo, or go back
-            // to the default halo.
             Section {
-                Button {
-                    wallpaperPickerPresent = true
+                NavigationLink {
+                    WallpaperSettingsView()
                 } label: {
                     HStack {
-                        Text("桌面壁纸")
-                            .foregroundStyle(.primary)
+                        Text("zc.settings.wallpaper".loc)
                         Spacer()
                         Text(wallpaper.isCustom ? "自定义照片" : "默认")
                             .foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if wallpaper.isCustom {
-                    Button("恢复默认壁纸") {
-                        wallpaper.useDefault()
                     }
                 }
             }
         }
         .navigationTitle("外观")
         .navigationBarTitleDisplayMode(.inline)
-        .wallpaperPicker(isPresented: $wallpaperPickerPresent)
     }
 
     /// Automatic on: follow iOS. Automatic off: lock

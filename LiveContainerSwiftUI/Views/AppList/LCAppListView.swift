@@ -420,22 +420,29 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// environment objects are known.
     @State private var homeModel: HomeScreenModel?
     @State private var coordinator: AppLaunchCoordinator?
-    @State private var wallpaperStore = WallpaperStore()
-    @State private var systemAppearance = SystemAppearance()
-    @State private var onboardingModel = OnboardingModel()
+    // Optional and made in makeHomeModels: @State default values are
+    // re-evaluated on every rebuild of this view, which would spin up
+    // discarded WallpaperStores (wallpaper decode + blur) and
+    // SystemAppearances (notification observers) at launch (§61).
+    @State private var wallpaperStore: WallpaperStore?
+    @State private var systemAppearance: SystemAppearance?
+    @State private var onboardingModel: OnboardingModel?
     @EnvironmentObject private var sceneDelegate: SceneDelegate
 
     @ViewBuilder
     private var homeScreen: some View {
-        if let homeModel, let coordinator {
+        if let homeModel, let coordinator, let onboardingModel, let wallpaperStore, let systemAppearance {
             HomeScreenView()
+                // appIconAppearance reads SystemAppearance from the
+                // environment itself, so it must sit inside the
+                // injection below, not outside it (§61 launch crash).
+                .appIconAppearance()
                 .environment(homeModel)
                 .environment(coordinator)
                 .environment(onboardingModel)
                 .environment(wallpaperStore)
                 .environment(systemAppearance)
                 .environment(\.homeButtonEdge, HomeButtonEdge(sceneDelegate.interfaceOrientation))
-                .appIconAppearance()
                 .tint(AppAccent.color)
                 .background {
                     // The banner's app-settings push, kept from the
@@ -496,6 +503,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             await gridUninstallApp(app, deleteData: deletingData)
         }
         self.coordinator = coordinator
+        wallpaperStore = WallpaperStore()
+        systemAppearance = SystemAppearance()
+        onboardingModel = OnboardingModel()
         homeModel = HomeScreenModel(coordinator: coordinator)
         // Old zc's HomeRouter recorded the main window's scene;
         // routing is dropped (§57), so the assembly records it here.
