@@ -9,6 +9,7 @@
 @import ObjectiveC;
 @import UniformTypeIdentifiers;
 #include <dlfcn.h>
+#include <TargetConditionals.h>
 #import "LCUtils.h"
 
 #define PrivClass(name) ((Class)objc_lookUpClass(#name))
@@ -438,7 +439,7 @@ static BOOL LCIsUsableIconImage(UIImage* image) {
     // the Settings app's path is known literally, and
     // on the Simulator that path is the host Mac's,
     // so neither case is tried there.
-#if !targetEnvironment(simulator)
+#if !TARGET_OS_SIMULATOR
     if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
         @try {
             NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
