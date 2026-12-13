@@ -252,7 +252,10 @@ class AppInfoProvider {
         // drawer values): the formed dock travels in or out
         // as one piece on this spring.
         static let slideAnimationDuration: TimeInterval = 0.36
-        static let slideSpringDamping: CGFloat = 0.86
+        // Critically damped: the underdamped slide overshot
+        // past its resting frame mid-entrance, briefly
+        // pushing the dock off its edge.
+        static let slideSpringDamping: CGFloat = 1.0
         static let slideSpringVelocity: CGFloat = 0.3
     }
     

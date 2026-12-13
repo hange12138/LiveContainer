@@ -1148,7 +1148,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         apps: folder.appIDs.compactMap { appByID[$0] },
                         iconSize: ghostTile.width,
                         tileHeight: ghostTile.height,
-                        darkModeIcon: darkModeIcon)
+                        darkModeIcon: darkModeIcon,
+                        isLarge: folder.size >= 2,
+                        isEditMode: true)
                 case .widget(let widget):
                     if widget.isClock {
                         LCHomeClockFace(size: ghostTile)
@@ -1514,6 +1516,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         HStack {
             if sharedModel.multiLCStatus != 2 {
                 Menu {
+                    // Two groups, five rows at most:
+                    // the desktop itself (wallpaper,
+                    // widgets behind their submenu),
+                    // then installing. The widget kinds
+                    // used to stand as their own section
+                    // and the menu read as three lists.
                     Section {
                         Button("编辑壁纸", systemImage: "camera.macro", action: {
                             wallpaperPickerPresent = true
@@ -1523,20 +1531,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 LCHomeWallpaperStore.shared.useDefault()
                             })
                         }
-                    }
-                    Section {
-                        Button("添加时钟小组件", systemImage: "clock", action: {
-                            withAnimation(LCHomeDesign.reflow) {
-                                homeLayoutStore.addWidget(
-                                    kind: LCHomeWidget.clock, page: homePage)
-                            }
-                        })
-                        Button("添加日历小组件", systemImage: "calendar", action: {
-                            withAnimation(LCHomeDesign.reflow) {
-                                homeLayoutStore.addWidget(
-                                    kind: LCHomeWidget.calendar, page: homePage)
-                            }
-                        })
+                        Menu("添加小组件",
+                             systemImage: "square.grid.2x2") {
+                            Button("时钟", systemImage: "clock", action: {
+                                withAnimation(LCHomeDesign.reflow) {
+                                    homeLayoutStore.addWidget(
+                                        kind: LCHomeWidget.clock, page: homePage)
+                                }
+                            })
+                            Button("日历", systemImage: "calendar", action: {
+                                withAnimation(LCHomeDesign.reflow) {
+                                    homeLayoutStore.addWidget(
+                                        kind: LCHomeWidget.calendar, page: homePage)
+                                }
+                            })
+                        }
                     }
                     Section {
                         Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
@@ -1557,7 +1566,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // glass — it morphs nowhere.
                     editIconButton(systemName: "plus", isInteractive: false)
                 }
-                .tint(.white)
+                // The menu's own tint, not white: a
+                // white tint made every row's icon
+                // white on the light menu platter —
+                // invisible. The capsule glyph below
+                // keeps its white on regular glass.
+                .tint(.primary)
                 .accessibilityLabel(Text("编辑"))
             }
             Spacer()
@@ -1583,8 +1597,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .foregroundStyle(.white)
             .frame(width: LCHomeDesign.editCapsuleWidth,
                    height: LCHomeDesign.editCapsuleHeight)
+            // Regular glass, not the Dock's clear:
+            // the white glyph must read over a light
+            // wallpaper, and the plus morphs into
+            // the menu platter from this capsule.
             .lcHomeGlass(cornerRadius: LCHomeDesign.editCapsuleHeight / 2,
-                         isCapsule: true, isInteractive: isInteractive)
+                         isCapsule: true, isInteractive: isInteractive,
+                         style: .regular)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }

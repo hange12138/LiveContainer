@@ -180,6 +180,32 @@ enum LCHomeDesign {
     /// Jiggle (HomeDesign jiggle* values).
     static let jiggleTilt = 0.03
     static let jiggleShift = 0.4
+    /// Resizing a folder/widget by its corner arc,
+    /// old zc HomeWidgetDesign's table (iOS 26.5
+    /// SBHIconResizingSettings / SBWidgetIconResize-
+    /// GestureHandler): the arc's line width, radius
+    /// and inset from the tile's edges, how far past
+    /// its square it takes touches, the pressed
+    /// scale, and the gesture's heading distance,
+    /// overshoot limit, band half width, departure /
+    /// arrival progress and content blur. Springs:
+    /// tracking follows the finger, reflow is the
+    /// neighbours making room (duration 0.67 bounce
+    /// 0.15, converted), settle lands the tile.
+    static let resizeHandleLineWidth = 13.0
+    static let resizeHandleArcRadius = 18.0
+    static let resizeHandleInset = 1.0
+    static let resizeHandleHitOutset = 15.0
+    static let resizeHandlePressedScale = 1.2
+    static let resizeStretchDistance = 20.0
+    static let resizeOvershootLimit = 20.0
+    static let resizeBandHalfWidth = 10.0
+    static let resizeDeparture = 0.03
+    static let resizeArrival = 0.95
+    static let resizeBlur = 15.0
+    static let resizeTracking = Animation.spring(response: 0.15, dampingFraction: 0.86)
+    static let resizeReflow = Animation.spring(response: 0.67, dampingFraction: 0.85)
+    static let resizeSettle = Animation.spring(response: 0.531, dampingFraction: 0.845)
     static let jiggleTiltDuration = 0.128
     static let jiggleShiftXDuration = 0.134
     static let jiggleShiftYDuration = 0.142
@@ -382,9 +408,20 @@ struct LCHomePhoneLayout: Equatable {
 /// the wallpaper shows through, lit a little in Light
 /// Mode. Before iOS 26, a dark fill with a light rim,
 /// as old zc falls back.
+/// Which glass: clear for the Dock and pill (the
+/// wallpaper shows through), regular for edit mode's
+/// capsules, whose glyph must stay readable over a
+/// light wallpaper — clear glass there washed the
+/// white glyph out and the menu platter it morphs
+/// into showed white icons on white.
+enum LCHomeGlassStyle {
+    case clear, regular
+}
+
 struct LCHomeGlassBackground: ViewModifier {
     let cornerRadius: CGFloat
     var isCapsule = false
+    var style: LCHomeGlassStyle = .clear
     /// Whether the glass reacts to touches, as a
     /// button's does (old zc HomeGlass isInteractive:
     /// clear glass made interactive, so a press
@@ -396,14 +433,40 @@ struct LCHomeGlassBackground: ViewModifier {
 
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-            let glass: Glass = colorScheme == .dark
-                ? .clear
-                : .clear.tint(LCHomeDesign.lightModeClearGlassTint)
+            // Regular glass carries its own adaptive
+            // fill: no white tint over it in Light Mode
+            // (that tint is clear glass's lightening,
+            // and over regular it only washed the
+            // capsule toward the wallpaper).
+            let glass: Glass = style == .regular
+                ? .regular
+                : colorScheme == .dark
+                    ? .clear
+                    : .clear.tint(LCHomeDesign.lightModeClearGlassTint)
             let resolved = isInteractive ? glass.interactive() : glass
             if isCapsule {
                 content.glassEffect(resolved, in: Capsule())
             } else {
                 content.glassEffect(resolved, in: RoundedRectangle(cornerRadius: cornerRadius))
+            }
+        } else if style == .regular {
+            // Before iOS 26 regular glass is a material:
+            // frosted and adaptive, so the capsule reads
+            // over light and dark wallpapers alike.
+            content.background {
+                let shape = RoundedRectangle(cornerRadius: isCapsule ? 999 : cornerRadius)
+                shape
+                    .fill(.regularMaterial)
+                    .overlay {
+                        shape.strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.35), Color.white.opacity(0.08)],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 1
+                        )
+                    }
             }
         } else {
             content.background {
@@ -426,8 +489,10 @@ struct LCHomeGlassBackground: ViewModifier {
 }
 
 extension View {
-    func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false, isInteractive: Bool = false) -> some View {
-        modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule, isInteractive: isInteractive))
+    func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false, isInteractive: Bool = false,
+                     style: LCHomeGlassStyle = .clear) -> some View {
+        modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule,
+                                       isInteractive: isInteractive, style: style))
     }
 }
 
@@ -535,7 +600,100 @@ enum LCHomeMenuDrag {
 
 // MARK: - Settings icon (old zc HomeSettingsArtwork)
 
-/// The iOS Settings icon, drawn as old zc draws it
+/// The iOS Settings app's own icon, light and dark,
+/// drawn by IconServices from the Settings app on the
+/// device (old zc's HomeSystemSettingsIcon): the
+/// desktop's Settings wears the system's current
+/// artwork, following the appearance setting, and no
+/// Apple artwork is carried. Kept in Caches per iOS
+/// version, so later launches show it at once; until
+/// it is ready, or where the Settings app can't be
+/// read, the drawn stand-in below shows. Before iOS
+/// 18 the generator forces the light style, so the
+/// dark version is not taken from it there — the
+/// stand-in's dark drawing is the dark icon instead
+/// of a light icon mislabelled dark.
+final class LCHomeSystemSettingsIcon: ObservableObject {
+    static let shared = LCHomeSystemSettingsIcon()
+
+    @Published private(set) var light: UIImage?
+    @Published private(set) var dark: UIImage?
+    private var hasStartedLoading = false
+
+    func image(isDark: Bool) -> UIImage? {
+        isDark ? dark : light
+    }
+
+    func load() {
+        guard !hasStartedLoading else { return }
+        hasStartedLoading = true
+        Task.detached(priority: .userInitiated) {
+            let light = Self.icon(isDark: false)
+            var dark: UIImage?
+            if #available(iOS 18.0, *) {
+                dark = Self.icon(isDark: true)
+            }
+            let loadedDark = dark
+            await MainActor.run {
+                LCHomeSystemSettingsIcon.shared.light = light
+                LCHomeSystemSettingsIcon.shared.dark = loadedDark
+            }
+        }
+    }
+
+    private static func icon(isDark: Bool) -> UIImage? {
+        let saved = cacheURL(isDark: isDark)
+        if let image = UIImage(contentsOfFile: saved.path) {
+            return image
+        }
+        guard let app = settingsAppURL,
+              FileManager.default.isReadableFile(
+                atPath: app.appendingPathComponent("Info.plist").path) else {
+            return nil
+        }
+        guard let image = UIImage.generateIcon(
+                forBundleURL: app, style: isDark ? .Dark : .Light,
+                hasBorder: false),
+              image.cgImage != nil, let png = image.pngData() else {
+            return nil
+        }
+        try? FileManager.default.createDirectory(
+            at: saved.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? png.write(to: saved, options: .atomic)
+        return image
+    }
+
+    private static func cacheURL(isDark: Bool) -> URL {
+        let system = ProcessInfo.processInfo.operatingSystemVersion
+        let version = "\(system.majorVersion).\(system.minorVersion).\(system.patchVersion)"
+        let caches = FileManager.default.urls(for: .cachesDirectory,
+                                              in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return caches
+            .appendingPathComponent("HomeScreen", isDirectory: true)
+            .appendingPathComponent(
+                "SettingsIcon-\(version)-\(isDark ? "dark" : "light").png")
+    }
+
+    private static var settingsAppURL: URL? {
+        #if targetEnvironment(simulator)
+        guard let root = ProcessInfo.processInfo
+            .environment["SIMULATOR_ROOT"] else {
+            return nil
+        }
+        return URL(fileURLWithPath: root)
+            .appendingPathComponent("Applications/Preferences.app",
+                                    isDirectory: true)
+        #else
+        return URL(fileURLWithPath: "/Applications/Preferences.app",
+                   isDirectory: true)
+        #endif
+    }
+}
+
+/// The iOS Settings icon: the system's own where
+/// it can be read (above), drawn as old zc draws it
 /// when it can't read the system one: a silver tile
 /// (near black in dark mode) with a finely toothed
 /// gear, a light ring and a three-spoke wheel.
@@ -543,23 +701,52 @@ struct LCHomeSettingsArtwork: View {
     let size: CGFloat
     var isDark = false
 
+    @ObservedObject private var systemIcon = LCHomeSystemSettingsIcon.shared
+
     private static let teeth = 36
 
     var body: some View {
+        Group {
+            if let image = systemIcon.image(isDark: isDark) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+            } else {
+                drawnArtwork
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
+        .overlay {
+            // The hairline every icon wears against the
+            // wallpaper, drawn or system-drawn alike.
+            RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
+        }
+        .onAppear { systemIcon.load() }
+        .accessibilityHidden(true)
+    }
+
+    /// The stand-in where the system's icon can't be
+    /// read. Its dark colours are the measured ones:
+    /// tile 0.42, gear 0.84, inner ring 0.55, hub
+    /// 0.43 — the earlier, paler set read washed out
+    /// beside the real dark icons.
+    private var drawnArtwork: some View {
         Canvas { context, canvasSize in
             let side = canvasSize.width
             let center = CGPoint(x: side / 2, y: side / 2)
             let dark = isDark
-                ? Gradient(colors: [Color(white: 0.78), Color(white: 0.56)])
+                ? Gradient(colors: [Color(white: 0.84), Color(white: 0.62)])
                 : Gradient(colors: [Color(white: 0.36), Color(white: 0.17)])
             let light = isDark
-                ? Gradient(colors: [Color(white: 0.2), Color(white: 0.09)])
+                ? Gradient(colors: [Color(white: 0.55), Color(white: 0.38)])
                 : Gradient(colors: [Color(white: 0.93), Color(white: 0.7)])
             let top = CGPoint(x: side / 2, y: side * 0.08)
             let bottom = CGPoint(x: side / 2, y: side * 0.92)
 
             context.fill(
-                Self.gear(center: center, outerRadius: side * 0.43, innerRadius: side * 0.385),
+                Self.gear(center: center, outerRadius: side * 0.455, innerRadius: side * 0.41),
                 with: .linearGradient(dark, startPoint: top, endPoint: bottom)
             )
             context.fill(Self.circle(center: center, radius: side * 0.335), with: .linearGradient(light, startPoint: top, endPoint: bottom))
@@ -567,23 +754,20 @@ struct LCHomeSettingsArtwork: View {
             context.fill(Self.circle(center: center, radius: side * 0.258), with: .linearGradient(light, startPoint: bottom, endPoint: top))
             for angle in [-90.0, 30.0, 150.0] {
                 context.fill(
-                    Self.spoke(center: center, angle: angle, length: side * 0.27, width: side * 0.075),
+                    Self.spoke(center: center, angle: angle, length: side * 0.27, width: side * 0.08),
                     with: .linearGradient(dark, startPoint: top, endPoint: bottom)
                 )
             }
             context.fill(Self.circle(center: center, radius: side * 0.1), with: .linearGradient(dark, startPoint: top, endPoint: bottom))
-            context.fill(Self.circle(center: center, radius: side * 0.04), with: .color(Color(white: isDark ? 0.22 : 0.78)))
+            context.fill(Self.circle(center: center, radius: side * 0.04), with: .color(Color(white: isDark ? 0.43 : 0.78)))
         }
         .background(
             LinearGradient(
-                colors: isDark ? [Color(white: 0.17), Color(white: 0.05)] : [Color(white: 0.87), Color(white: 0.6)],
+                colors: isDark ? [Color(white: 0.42), Color(white: 0.28)] : [Color(white: 0.87), Color(white: 0.6)],
                 startPoint: .top,
                 endPoint: .bottom
             )
         )
-        .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
-        .accessibilityHidden(true)
     }
 
     private static func circle(center: CGPoint, radius: CGFloat) -> Path {
@@ -632,6 +816,14 @@ struct LCHomeSettingsArtwork: View {
 struct LCHomeJiggle: ViewModifier {
     let isActive: Bool
     let seed: Int
+    /// Where the tilt pivots: the icon's centre, not
+    /// the whole cell's (icon over label) — pivoting
+    /// on the cell centre swung the icon itself in a
+    /// small arc around a point below it, which read
+    /// as the make-way neighbours wobbling off their
+    /// places. Callers whose view is the icon alone
+    /// keep the default centre.
+    var anchor: UnitPoint = .center
     /// When the jiggle started, so its amplitude can
     /// ramp in from nothing. Without the ramp an icon
     /// jumps straight to whatever point in its swing
@@ -654,7 +846,7 @@ struct LCHomeJiggle: ViewModifier {
                                 paused: !isActive && settleStart == nil)) { timeline in
             let pose = pose(at: timeline.date)
             content
-                .rotationEffect(.radians(pose.tilt))
+                .rotationEffect(.radians(pose.tilt), anchor: anchor)
                 .offset(x: pose.x, y: pose.y)
                 // The swing is driven by the clock, a
                 // new value every frame; no implicit
@@ -769,8 +961,19 @@ func lcHomeStableSeed(_ id: String) -> Int {
 }
 
 extension View {
-    func lcHomeJiggle(isActive: Bool, seed: Int) -> some View {
-        modifier(LCHomeJiggle(isActive: isActive, seed: seed))
+    func lcHomeJiggle(isActive: Bool, seed: Int, anchor: UnitPoint = .center) -> some View {
+        modifier(LCHomeJiggle(isActive: isActive, seed: seed, anchor: anchor))
+    }
+
+    /// The jiggle anchor for a cell whose tile of
+    /// `tileHeight` stands over its label: the tile's
+    /// centre as a fraction of the cell's height.
+    func lcHomeJiggle(isActive: Bool, seed: Int, tileHeight: CGFloat) -> some View {
+        let cellHeight = tileHeight + LCHomeDesign.labelSpacing
+            + LCHomeDesign.labelLineHeight
+        return lcHomeJiggle(isActive: isActive, seed: seed,
+                            anchor: UnitPoint(x: 0.5,
+                                              y: (tileHeight / 2) / cellHeight))
     }
 }
 
@@ -1662,6 +1865,12 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
 
     private func present() {
         let model = LCSettingsZoomModel(iconFrame: iconFrame(), isDarkIcon: isDarkIcon)
+        // Re-read at close: the icon may have moved
+        // (page turned, Dock edited) while Settings
+        // stood open, and the shrink must land where
+        // the icon stands now, not where it stood
+        // when tapped.
+        model.iconFrameProvider = iconFrame
         model.onProgress = { progress in
             // Gate the edge swipe's per-frame values:
             // the desktop layer re-renders on each
@@ -1707,11 +1916,23 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// runs the offset melts away and the panel
     /// still lands exactly in its icon.
     @Published var dragOffset: CGFloat = 0
+    /// The same, for a swipe down: how far the panel
+    /// has been pulled down when the swipe earns the
+    /// close, handed over in the turn the host clears
+    /// its transform, weighted by progress in the
+    /// content so the panel still lands in its icon.
+    @Published var dragOffsetY: CGFloat = 0
     /// The finger's current travel during an edge
     /// swipe, kept unpublished for the reason above;
     /// only the release decision reads it.
     private var edgeDragTranslation: CGFloat = 0
-    let iconFrame: CGRect?
+    private var downDragTranslation: CGFloat = 0
+    var iconFrame: CGRect?
+    /// Where the icon stands now, re-read at close.
+    var iconFrameProvider: (() -> CGRect?)?
+    /// The icon frame moved at close: the host's
+    /// swipe shrink aims at the same place.
+    var onIconFrameChanged: ((CGRect?) -> Void)?
     /// The Settings artwork variant as it stands NOW,
     /// not as captured when the panel opened: changing
     /// the appearance inside Settings flips the desktop
@@ -1729,6 +1950,7 @@ private final class LCSettingsZoomModel: ObservableObject {
     private var wantsOpen = false
     private var isClosing = false
     private var isEdgeDragging = false
+    private var isDownDragging = false
     /// The open spring has landed. An edge swipe
     /// grabbed mid-growth would offset a panel that
     /// is still flying out of its icon, so the
@@ -1745,6 +1967,10 @@ private final class LCSettingsZoomModel: ObservableObject {
         wantsOpen && isSettledOpen && !isClosing
     }
 
+    /// Whether a swipe down may start now: the same
+    /// settled-open state the edge swipe needs.
+    var canDownDrag: Bool { canEdgeDrag }
+
     init(iconFrame: CGRect?, isDarkIcon: Bool) {
         self.iconFrame = iconFrame
         // isDarkIcon is read live (above); the argument
@@ -1757,6 +1983,7 @@ private final class LCSettingsZoomModel: ObservableObject {
         wantsOpen = true
         isClosing = false
         isEdgeDragging = false
+        isDownDragging = false
         isSettledOpen = false
         finishWorkItem?.cancel()
         finishWorkItem = nil
@@ -1764,6 +1991,7 @@ private final class LCSettingsZoomModel: ObservableObject {
         withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
             progress = 1
             dragOffset = 0
+            dragOffsetY = 0
             onProgress?(1)
         }
         let settle = DispatchWorkItem { [weak self] in
@@ -1778,6 +2006,11 @@ private final class LCSettingsZoomModel: ObservableObject {
         wantsOpen = false
         isClosing = true
         isEdgeDragging = false
+        isDownDragging = false
+        if let refreshed = iconFrameProvider?() {
+            iconFrame = refreshed
+            onIconFrameChanged?(refreshed)
+        }
         isSettledOpen = false
         settleWorkItem?.cancel()
         settleWorkItem = nil
@@ -1799,13 +2032,18 @@ private final class LCSettingsZoomModel: ObservableObject {
             // so the panel glides from under the
             // finger back into its icon.
             dragOffset = 0
+            dragOffsetY = 0
             onProgress?(0)
         }
         let work = DispatchWorkItem { [weak self] in
             self?.onFinish?()
         }
         finishWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58, execute: work)
+        // The spring (response 0.40, damping 0.72)
+        // is still visibly settling at 0.58s; the
+        // host goes at 0.68s, once the gear has
+        // landed and the overshoot has played out.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.68, execute: work)
     }
 
     // MARK: Left-edge swipe back to the desktop
@@ -1882,8 +2120,61 @@ private final class LCSettingsZoomModel: ObservableObject {
         // only the icon layer returns, in step.
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             dragOffset = 0
+            dragOffsetY = 0
             onProgress?(1)
         }
+    }
+
+    // MARK: Swipe down to close
+
+    func beginDownDrag() {
+        guard canDownDrag else { return }
+        isDownDragging = true
+        downDragTranslation = 0
+    }
+
+    /// The panel follows the finger down under the
+    /// host's transform; the desktop icon layer
+    /// un-sinks with the shrink's progress, exactly
+    /// as the edge swipe drives it.
+    func updateDownDrag(translation: CGFloat, shrinkProgress: Double) {
+        guard isDownDragging else { return }
+        downDragTranslation = max(translation, 0)
+        onProgress?(min(max(shrinkProgress, 0), 1))
+    }
+
+    /// Let go: past the threshold, or flicked down,
+    /// the panel shrinks into its icon from where
+    /// the finger left it — progress and dragOffsetY
+    /// take the transform's values in this same
+    /// turn, the host clears its transform, and
+    /// close() springs the rest, with no transform
+    /// decay of its own to double the motion. Short
+    /// of it, the panel springs back. Returns
+    /// whether it is closing.
+    func endDragClose(progress: Double, offsetY: CGFloat,
+                      velocity: CGFloat, height: CGFloat) -> Bool {
+        guard isDownDragging else { return false }
+        isDownDragging = false
+        let travel = downDragTranslation
+        downDragTranslation = 0
+        let threshold = min(140, height * 0.18)
+        let flicked = travel > 36 && velocity > 650
+        if travel > threshold || flicked {
+            self.progress = min(max(progress, 0), 1)
+            dragOffsetY = offsetY
+            close()
+            return true
+        }
+        springBackFromEdgeDrag()
+        return false
+    }
+
+    func cancelDownDrag() {
+        guard isDownDragging else { return }
+        isDownDragging = false
+        downDragTranslation = 0
+        springBackFromEdgeDrag()
     }
 }
 
@@ -1898,7 +2189,13 @@ private final class LCSettingsZoomPresenter: ObservableObject {
     func present<Content: View>(model: LCSettingsZoomModel, content: Content) {
         if let existing = self.model, host != nil {
             // Reopened while it was shrinking away:
-            // turn the same morph around.
+            // turn the same morph around, aiming at
+            // where the icon stands for this opening.
+            existing.iconFrameProvider = model.iconFrameProvider
+            if let frame = model.iconFrame {
+                existing.iconFrame = frame
+                host?.settingsIconFrame = frame
+            }
             existing.requestOpen()
             return
         }
@@ -1933,6 +2230,26 @@ private final class LCSettingsZoomPresenter: ObservableObject {
         }
         host.onEdgeDragCancelled = { [weak model] in
             model?.cancelEdgeDrag()
+        }
+        host.onDownDragShouldBegin = { [weak model] in
+            model?.canDownDrag ?? false
+        }
+        host.onDownDragBegan = { [weak model] in
+            model?.beginDownDrag()
+        }
+        host.onDownDragChanged = { [weak model] translation, shrinkProgress in
+            model?.updateDownDrag(translation: translation,
+                                  shrinkProgress: shrinkProgress)
+        }
+        host.onDownDragEnded = { [weak model] progress, offsetY, velocity, height in
+            model?.endDragClose(progress: progress, offsetY: offsetY,
+                                velocity: velocity, height: height) ?? false
+        }
+        host.onDownDragCancelled = { [weak model] in
+            model?.cancelDownDrag()
+        }
+        model.onIconFrameChanged = { [weak host] frame in
+            host?.settingsIconFrame = frame
         }
         model.onFinish = { [weak self] in
             self?.finish()
@@ -2010,7 +2327,18 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
     /// zContainer.
     var settingsIconFrame: CGRect?
     var onEdgeDragCancelled: (() -> Void)?
+    /// The swipe down: same contract as the edge
+    /// swipe, mirrored — the panel shrinks toward
+    /// its icon as the finger pulls it down.
+    var onDownDragShouldBegin: (() -> Bool)?
+    var onDownDragBegan: (() -> Void)?
+    var onDownDragChanged: ((CGFloat, Double) -> Void)?
+    var onDownDragEnded: ((Double, CGFloat, CGFloat, CGFloat) -> Bool)?
+    var onDownDragCancelled: (() -> Void)?
     private var bypassesRequest = false
+    /// The Settings list's scroll view, held still
+    /// while a swipe down owns the finger.
+    private weak var heldScrollView: UIScrollView?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -2019,6 +2347,16 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         edgePan.edges = .left
         edgePan.delegate = self
         view.addGestureRecognizer(edgePan)
+        // The swipe down. It only begins where it
+        // cannot steal a scroll: from the top band
+        // (the title area), or with the Settings list
+        // already at its top and the finger clearly
+        // heading down — see gestureRecognizerShouldBegin.
+        let downPan = UIPanGestureRecognizer(
+            target: self, action: #selector(handleDownPan(_:)))
+        downPan.delegate = self
+        downPan.maximumNumberOfTouches = 1
+        view.addGestureRecognizer(downPan)
     }
 
     @objc private func handleEdgePan(_ recognizer: UIScreenEdgePanGestureRecognizer) {
@@ -2074,6 +2412,124 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         default:
             break
         }
+    }
+
+    @objc private func handleDownPan(_ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: view.window).y
+        switch recognizer.state {
+        case .began:
+            view.layer.removeAllAnimations()
+            holdSettingsScroll()
+            onDownDragBegan?()
+            applyDownDragTransform(translation)
+            onDownDragChanged?(max(translation, 0),
+                               downDragShrinkState(max(translation, 0)).progress)
+        case .changed:
+            applyDownDragTransform(translation)
+            onDownDragChanged?(max(translation, 0),
+                               downDragShrinkState(max(translation, 0)).progress)
+        case .ended:
+            let shrink = downDragShrinkState(max(translation, 0))
+            let closing = onDownDragEnded?(
+                shrink.progress, shrink.dragOffsetY,
+                recognizer.velocity(in: view.window).y,
+                view.bounds.height) ?? false
+            releaseSettingsScroll()
+            if closing {
+                // Same-frame handover: the model took
+                // progress and dragOffsetY, the
+                // transform goes now, and the morph's
+                // spring is the only motion left.
+                clearEdgeDragTransform()
+            } else {
+                springBackEdgeDragTransform()
+            }
+        case .cancelled, .failed:
+            onDownDragCancelled?()
+            releaseSettingsScroll()
+            springBackEdgeDragTransform()
+        default:
+            break
+        }
+    }
+
+    /// The swipe-down shrink, the edge swipe's
+    /// mirror: scale from the downward travel, the
+    /// morph progress that scale means, and the
+    /// dragOffsetY that puts the morph's centre
+    /// where the transform left it.
+    private func downDragShrinkState(_ travel: CGFloat)
+        -> (progress: Double, scale: CGFloat, dragOffsetY: CGFloat) {
+        let width = view.bounds.width
+        let height = view.bounds.height
+        guard width > 0, height > 0 else { return (1, 1, 0) }
+        let icon = settingsIconFrame
+            ?? CGRect(x: width / 2 - 32, y: height - 140, width: 64, height: 64)
+        let scale = 1 - 0.38 * min(travel / height, 1)
+        let progress = Double(min(max((scale * width - icon.width)
+                                      / max(width - icon.width, 1), 0), 1))
+        let beta = min(max(1 - (icon.midY - 32) * 0.55 / height, 0.35), 1)
+        return (progress, scale, beta * travel)
+    }
+
+    private func applyDownDragTransform(_ translation: CGFloat) {
+        let travel = max(translation, 0)
+        let width = view.bounds.width
+        let height = view.bounds.height
+        guard width > 0, height > 0 else { return }
+        let icon = settingsIconFrame
+            ?? CGRect(x: width / 2 - 32, y: height - 140, width: 64, height: 64)
+        let shrink = downDragShrinkState(travel)
+        let progress = CGFloat(shrink.progress)
+        let beta = min(max(1 - (icon.midY - 32) * 0.55 / height, 0.35), 1)
+        let shiftX = (icon.midX - width / 2) * (1 - progress)
+        let shiftY = (icon.midY - height / 2) * (1 - progress)
+            + travel * progress * beta
+        view.transform = CGAffineTransform(a: shrink.scale, b: 0, c: 0,
+                                           d: shrink.scale,
+                                           tx: shiftX, ty: shiftY)
+        let flattenT = min(max((shrink.progress - 0.70) / 0.30, 0), 1)
+        let flatten = flattenT * flattenT * (3 - 2 * flattenT)
+        let panelWidth = icon.width + (width - icon.width) * progress
+        let morphRadius = max(
+            min(panelWidth * LCHomeDesign.iconCornerFraction, 50)
+                * CGFloat(1 - flatten),
+            min(shrink.dragOffsetY / 3, 28))
+        view.layer.cornerRadius = morphRadius / shrink.scale
+        view.layer.cornerCurve = .continuous
+        view.layer.masksToBounds = travel > 0
+    }
+
+    /// The Settings list under the panel, found the
+    /// way the navigation controller is.
+    private func settingsScrollView() -> UIScrollView? {
+        var queue: [UIView] = [view]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            if let scroll = current as? UIScrollView {
+                return scroll
+            }
+            queue.append(contentsOf: current.subviews)
+        }
+        return nil
+    }
+
+    private func holdSettingsScroll() {
+        guard let scroll = settingsScrollView() else { return }
+        heldScrollView = scroll
+        scroll.isScrollEnabled = false
+        // Whatever the list scrolled in the beat
+        // before this pan won goes back: the swipe
+        // starts from the list as it stood.
+        let top = -scroll.adjustedContentInset.top
+        if scroll.contentOffset.y < top + 1 {
+            scroll.contentOffset.y = top
+        }
+    }
+
+    private func releaseSettingsScroll() {
+        heldScrollView?.isScrollEnabled = true
+        heldScrollView = nil
     }
 
     /// The swipe's shrink, as values the morph can
@@ -2146,11 +2602,11 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         // The morph's own radius at this progress,
         // divided by the scale so the visible radius
         // matches what the shrink takes over with.
-        let flattenT = min(max((shrink.progress - 0.85) / 0.15, 0), 1)
+        let flattenT = min(max((shrink.progress - 0.70) / 0.30, 0), 1)
         let flatten = flattenT * flattenT * (3 - 2 * flattenT)
         let panelWidth = icon.width + (width - icon.width) * progress
         let morphRadius = max(
-            min(panelWidth * LCHomeDesign.iconCornerFraction, 44)
+            min(panelWidth * LCHomeDesign.iconCornerFraction, 50)
                 * CGFloat(1 - flatten),
             min(shrink.dragOffset / 3, 28))
         view.layer.cornerRadius = morphRadius / shrink.scale
@@ -2189,7 +2645,42 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
            navigation.viewControllers.count > 1 {
             return false
         }
-        return onEdgeDragShouldBegin?() ?? false
+        if gestureRecognizer is UIScreenEdgePanGestureRecognizer {
+            return onEdgeDragShouldBegin?() ?? false
+        }
+        // The swipe down: settled open, clearly
+        // downward, and either starting in the top
+        // band or with the list already at its top —
+        // anywhere else the finger is scrolling
+        // Settings and the list keeps it.
+        guard onDownDragShouldBegin?() ?? false,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer else {
+            return false
+        }
+        let velocity = pan.velocity(in: view)
+        guard velocity.y > 0, velocity.y > abs(velocity.x) * 1.4 else {
+            return false
+        }
+        if pan.location(in: view).y < 150 {
+            return true
+        }
+        if let scroll = settingsScrollView() {
+            return scroll.contentOffset.y
+                <= -scroll.adjustedContentInset.top + 1
+        }
+        return false
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        // The swipe down and the list's own pan may
+        // both track until shouldBegin has sorted
+        // them; once the swipe owns the finger the
+        // list is held (holdSettingsScroll). Nothing
+        // else recognises alongside either swipe.
+        !(gestureRecognizer is UIScreenEdgePanGestureRecognizer)
+            && other.view is UIScrollView
     }
 
     /// Settings' own navigation controller, found
@@ -2317,6 +2808,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // nothing and the panel lands in the icon
             // instead of beside it.
             let drag: CGFloat = p > 0 ? max(model.dragOffset, 0) * p : 0
+            let dragY: CGFloat = p > 0 ? max(model.dragOffsetY, 0) * p : 0
             let dragFraction: Double = size.width > 0
                 ? min(max(Double(drag / size.width), 0), 1) : 0
             // Below 0 the centre stays pinned to the
@@ -2327,7 +2819,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 ? CGPoint(x: icon.midX, y: icon.midY)
                 : CGPoint(
                     x: icon.midX + (size.width / 2 - icon.midX) * p + drag,
-                    y: icon.midY + (size.height / 2 - icon.midY) * p)
+                    y: icon.midY + (size.height / 2 - icon.midY) * p + dragY)
             // The icon's radius at the icon, rounder
             // as the panel grows, flattening only in
             // the last stretch so the open screen
@@ -2335,9 +2827,9 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // swipe rounds the corners again as the
             // panel lifts off the desktop, so the
             // revealed edge is not a square slab.
-            let flatten: Double = smoothstep(from: 0.85, to: 1, p)
-            let morphRadius: CGFloat = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
-            let radius: CGFloat = max(morphRadius, min(drag / 3, 28))
+            let flatten: Double = smoothstep(from: 0.70, to: 1, p)
+            let morphRadius: CGFloat = min(width * LCHomeDesign.iconCornerFraction, 50) * (1 - flatten)
+            let radius: CGFloat = max(morphRadius, min(max(drag, dragY) / 3, 28))
             let scale: CGFloat = icon.width / size.width + (1 - icon.width / size.width) * p
             // The panel plate's fade (gone at the
             // icon, only the gear standing) and the
@@ -2350,7 +2842,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // content (the double image on device).
             let gearSize: CGFloat = p < 0
                 ? icon.width * (1 + min(abs(p) * 5.5, 0.12))
-                : min(width, icon.width * 1.6)
+                : min(width, icon.width * 2.4)
 
             ZStack {
                 // The panel's shadow, on a plate the
@@ -2382,7 +2874,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                         .padding(.bottom, safe.bottom)
                         // Zero at p <= 0.02 with the
                         // panel: only the gear shows.
-                        .opacity(min(max((p - 0.06) / 0.3, 0), 1))
+                        .opacity(min(max((p - 0.16) / 0.34, 0), 1))
                         .allowsHitTesting(p > 0.9)
 
                 }
@@ -2408,7 +2900,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 LCHomeSettingsArtwork(size: gearSize,
                                       isDark: model.isDarkIcon)
                     .position(center)
-                    .opacity(min(max(1 - p / 0.14, 0), 1))
+                    .opacity(min(max(1 - p / 0.24, 0), 1))
                     .allowsHitTesting(false)
             }
             .frame(width: size.width, height: size.height)
@@ -2424,33 +2916,440 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
 
 // MARK: - Widgets (clock / calendar faces, resize arc)
 
-/// Edit mode's corner resize grabber: a short
-/// glass arc hugging the tile's bottom-right
-/// corner, as the reference shows on zc's clock
-/// widget. Drawn, not a system control, so it
-/// reads the same on every iOS version.
-struct LCHomeResizeArc: View {
-    var body: some View {
-        Canvas { context, size in
-            let radius: CGFloat = 15
-            let center = CGPoint(x: size.width - 6 - radius,
-                                 y: size.height - 6 - radius)
-            var path = Path()
-            path.addArc(center: center, radius: radius,
-                        startAngle: .degrees(8),
-                        endAngle: .degrees(82),
-                        clockwise: false)
-            context.stroke(path,
-                           with: .color(.black.opacity(0.22)),
-                           style: StrokeStyle(lineWidth: 11,
-                                              lineCap: .round))
-            context.stroke(path,
-                           with: .color(.white.opacity(0.8)),
-                           style: StrokeStyle(lineWidth: 10,
-                                              lineCap: .round))
+/// A folder or widget being resized by its corner
+/// arc in edit mode, old zc's HomeWidgetResize
+/// generalised over levels (folder 1/2, widget
+/// 2/3/4): its top-left corner stays put while the
+/// other corner follows the finger, kept within the
+/// shape the levels' corner points make (the convex
+/// hull, or a band 10pt either side for two levels)
+/// and pulled at most 20pt past it. Once the finger
+/// has moved 20pt, the tile heads for the level
+/// whose corner is nearest; past halfway along, the
+/// neighbours make room for that level (the room
+/// level), at 95% the tile takes it and heads on
+/// from its corner — so one drag can cross levels
+/// and reverse. Progress between levels maps the
+/// 0.03...0.95 stretch. Let go, it settles at the
+/// room level and only then is that level written;
+/// cancelling writes nothing.
+struct LCHomeTileResize: Equatable {
+    let itemID: String
+    /// The level when the arc was picked up.
+    let originalLevel: Int
+    /// The tile's top-left corner on the page, fixed
+    /// for the whole drag.
+    let origin: CGPoint
+    /// The levels it can take, smallest first, and
+    /// their tile sizes.
+    let levels: [Int]
+    let frameSizes: [Int: CGSize]
+    let cornerRadius: Double
+    /// Where the corner may go.
+    let path: [CGPoint]
+
+    /// Progress is measured from here: the first
+    /// touch, then each arrived level's corner.
+    var anchor: CGPoint
+    var isHeadingForLevel = false
+    /// The level whose content shows in front.
+    var fromLevel: Int
+    /// The level it heads for, behind, or nil.
+    var toLevel: Int?
+    var progress = 0.0
+    /// The live tile frame on the page.
+    var frame: CGRect
+    /// The level the neighbours make room for.
+    var roomLevel: Int
+    var isSettling = false
+
+    init?(itemID: String, level: Int, levels: [Int],
+          frameSizes: [Int: CGSize], frame: CGRect,
+          start: CGPoint, cornerRadius: Double) {
+        let sorted = levels.sorted()
+        guard sorted.count > 1, sorted.contains(level) else { return nil }
+        self.itemID = itemID
+        originalLevel = level
+        origin = frame.origin
+        self.levels = sorted
+        self.frameSizes = frameSizes
+        self.cornerRadius = cornerRadius
+        self.frame = frame
+        anchor = start
+        fromLevel = level
+        roomLevel = level
+        path = Self.path(around: sorted.map {
+            Self.cornerPoint(of: frameSizes[$0] ?? .zero,
+                             at: frame.origin, cornerRadius: cornerRadius)
+        })
+    }
+
+    func cornerPoint(of level: Int) -> CGPoint {
+        Self.cornerPoint(of: frameSizes[level] ?? .zero,
+                         at: origin, cornerRadius: cornerRadius)
+    }
+
+    private static func cornerPoint(of frameSize: CGSize, at origin: CGPoint,
+                                    cornerRadius: Double) -> CGPoint {
+        let reach = cornerRadius * (1 - 0.5.squareRoot())
+        return CGPoint(x: origin.x + frameSize.width - reach,
+                       y: origin.y + frameSize.height - reach)
+    }
+
+    mutating func follow(_ finger: CGPoint) {
+        frame = frame(following: finger)
+        if !isHeadingForLevel,
+           Self.distance(finger, anchor) >= LCHomeDesign.resizeStretchDistance {
+            isHeadingForLevel = true
         }
-        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
-        .accessibilityHidden(true)
+        if isHeadingForLevel {
+            headForLevel(finger)
+        }
+    }
+
+    /// Let go: settle into `frame` at the room level,
+    /// content coming into focus there.
+    mutating func settle(into frame: CGRect) {
+        self.frame = frame
+        progress = roomLevel == toLevel ? 1 : 0
+        isSettling = true
+    }
+
+    private func frame(following finger: CGPoint) -> CGRect {
+        var corner = finger
+        if !Self.contains(path, finger) {
+            let nearest = Self.nearestPoint(on: path, to: finger)
+            let distance = Self.distance(finger, nearest)
+            if distance > 0 {
+                let limit = LCHomeDesign.resizeOvershootLimit
+                let pull = limit * (1 - 1 / (0.55 * distance / limit + 1))
+                corner = CGPoint(
+                    x: nearest.x + (finger.x - nearest.x) * pull / distance,
+                    y: nearest.y + (finger.y - nearest.y) * pull / distance)
+            } else {
+                corner = nearest
+            }
+        }
+        let local = CGPoint(x: corner.x - origin.x, y: corner.y - origin.y)
+        let reach = CGSize(width: max(1, local.x + 1) - min(0, local.x),
+                           height: max(1, local.y + 1) - min(0, local.y))
+        var shown = reach
+        if levels.count >= 3, let smallest = frameSizes[levels[0]],
+           smallest.width >= reach.width, smallest.height >= reach.height {
+            shown.height = smallest.width / smallest.height * reach.width
+        }
+        return CGRect(x: origin.x + (reach.width - shown.width) / 2,
+                      y: origin.y + (reach.height - shown.height) / 2,
+                      width: shown.width, height: shown.height)
+    }
+
+    private mutating func headForLevel(_ finger: CGPoint) {
+        let near = Self.contains(path, finger)
+            ? finger : Self.nearestPoint(on: path, to: finger)
+        var best: (level: Int, distance: Double)?
+        for candidate in levels where candidate != fromLevel {
+            let distance = Self.distance(near, cornerPoint(of: candidate))
+            if best == nil || distance < best!.distance {
+                best = (candidate, distance)
+            }
+        }
+        guard let best else {
+            toLevel = nil
+            progress = 0
+            return
+        }
+        let target = cornerPoint(of: best.level)
+        let toward = CGPoint(x: target.x - anchor.x, y: target.y - anchor.y)
+        let length = toward.x * toward.x + toward.y * toward.y
+        let along = length > 0
+            ? min(max(((near.x - anchor.x) * toward.x
+                       + (near.y - anchor.y) * toward.y) / length, 0), 1)
+            : 1
+        toLevel = best.level
+        roomLevel = along > 0.5 ? best.level : fromLevel
+        if along >= LCHomeDesign.resizeArrival {
+            // Arrived: this level is the new from, and
+            // the drag heads on (or back) from its
+            // corner without letting go.
+            fromLevel = best.level
+            toLevel = nil
+            progress = 0
+            anchor = target
+        } else if along < LCHomeDesign.resizeDeparture {
+            toLevel = nil
+            progress = 0
+        } else {
+            progress = min(max(
+                (along - LCHomeDesign.resizeDeparture)
+                    / (LCHomeDesign.resizeArrival
+                       - LCHomeDesign.resizeDeparture), 0), 1)
+        }
+    }
+
+    // MARK: Geometry (old zc's, unchanged)
+
+    private static func path(around points: [CGPoint]) -> [CGPoint] {
+        if points.count >= 3 {
+            return convexHull(points)
+        }
+        guard points.count == 2 else { return points }
+        let (start, end) = (points[0], points[1])
+        let dx = end.x - start.x
+        let dy = end.y - start.y
+        let half = LCHomeDesign.resizeBandHalfWidth
+        let offset: CGPoint
+        if dx == 0 {
+            offset = CGPoint(x: half, y: 0)
+        } else if dy == 0 {
+            offset = CGPoint(x: 0, y: half)
+        } else {
+            let angle = atan(dy / dx)
+            offset = CGPoint(x: half * cos(angle), y: half * sin(angle))
+        }
+        return [
+            CGPoint(x: start.x + offset.x, y: start.y - offset.y),
+            CGPoint(x: end.x + offset.x, y: end.y - offset.y),
+            CGPoint(x: end.x - offset.x, y: end.y + offset.y),
+            CGPoint(x: start.x - offset.x, y: start.y + offset.y),
+        ]
+    }
+
+    private static func convexHull(_ points: [CGPoint]) -> [CGPoint] {
+        let sorted = points.sorted { $0.x == $1.x ? $0.y < $1.y : $0.x < $1.x }
+        func cross(_ o: CGPoint, _ a: CGPoint, _ b: CGPoint) -> Double {
+            (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+        }
+        var lower: [CGPoint] = []
+        for point in sorted {
+            while lower.count >= 2,
+                  cross(lower[lower.count - 2], lower[lower.count - 1], point) <= 0 {
+                lower.removeLast()
+            }
+            lower.append(point)
+        }
+        var upper: [CGPoint] = []
+        for point in sorted.reversed() {
+            while upper.count >= 2,
+                  cross(upper[upper.count - 2], upper[upper.count - 1], point) <= 0 {
+                upper.removeLast()
+            }
+            upper.append(point)
+        }
+        return Array(lower.dropLast() + upper.dropLast())
+    }
+
+    private static func contains(_ polygon: [CGPoint], _ point: CGPoint) -> Bool {
+        guard polygon.count >= 3 else { return false }
+        var inside = false
+        var previous = polygon[polygon.count - 1]
+        for current in polygon {
+            if (current.y > point.y) != (previous.y > point.y),
+               point.x < (previous.x - current.x)
+                   * (point.y - current.y) / (previous.y - current.y)
+                   + current.x {
+                inside.toggle()
+            }
+            previous = current
+        }
+        return inside
+    }
+
+    private static func nearestPoint(on polygon: [CGPoint],
+                                     to point: CGPoint) -> CGPoint {
+        guard var previous = polygon.last else { return point }
+        var best = previous
+        var bestDistance = Double.infinity
+        for current in polygon {
+            let dx = current.x - previous.x
+            let dy = current.y - previous.y
+            let length = dx * dx + dy * dy
+            let along = length > 0
+                ? min(max(((point.x - previous.x) * dx
+                           + (point.y - previous.y) * dy) / length, 0), 1)
+                : 0
+            let candidate = CGPoint(x: previous.x + along * dx,
+                                    y: previous.y + along * dy)
+            let distance = distance(point, candidate)
+            if distance < bestDistance {
+                best = candidate
+                bestDistance = distance
+            }
+            previous = current
+        }
+        return best
+    }
+
+    private static func distance(_ a: CGPoint, _ b: CGPoint) -> Double {
+        hypot(a.x - b.x, a.y - b.y)
+    }
+}
+
+/// Edit mode's corner resize grabber: a quarter
+/// circle of clear Liquid Glass hugging the tile's
+/// bottom-right corner — radius 18, line 13, round
+/// ends, its middle line 1pt inside the tile's
+/// edges so the arc's centre sits 19pt from each
+/// edge (old zc's HomeWidgetResizeHandle). No solid
+/// white fill, no dark outline. The glass lives in
+/// a hosting view of its own so it tilts as one
+/// with the tile as it jiggles, instead of SwiftUI
+/// drawing the upright box around a tilted shape.
+/// A finger on it swells it to 1.2; dragging pulls
+/// the corner; a plain tap does nothing.
+struct LCHomeResizeArc: View {
+    /// The tile's shown size and corner radius: the
+    /// arc stands at its bottom-right corner.
+    let tileSize: CGSize
+    let cornerRadius: CGFloat
+    let onChange: (_ finger: CGPoint, _ start: CGPoint) -> Void
+    let onEnd: () -> Void
+    let onCancel: () -> Void
+    /// The arc was touched at all, moved or not: a
+    /// plain tap on it must do nothing, including
+    /// not opening the folder under it.
+    var onTouch: () -> Void = {}
+
+    @GestureState private var isTouched = false
+    @State private var didEnd = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    /// The handle view's side: the corner's square
+    /// grown by half the line width each side.
+    private var side: CGFloat {
+        cornerRadius + LCHomeDesign.resizeHandleLineWidth
+    }
+
+    var body: some View {
+        LCHomeResizeArcHost(isHighlighted: isTouched,
+                            isDark: colorScheme == .dark)
+            .frame(width: side, height: side)
+            .scaleEffect(isTouched
+                         ? LCHomeDesign.resizeHandlePressedScale : 1)
+            .animation(isTouched
+                       ? .spring(response: 0.2, dampingFraction: 1)
+                       : .spring(response: 0.7, dampingFraction: 0.5),
+                       value: isTouched)
+            // The square around the corner, reaching
+            // 15pt past it on each side.
+            .contentShape(Rectangle().inset(
+                by: LCHomeDesign.resizeHandleLineWidth / 2
+                    - LCHomeDesign.resizeHandleHitOutset))
+            .highPriorityGesture(drag)
+            .position(x: tileSize.width - cornerRadius / 2,
+                      y: tileSize.height - cornerRadius / 2)
+            .frame(width: tileSize.width, height: tileSize.height,
+                   alignment: .topLeading)
+            .background(cancelWatch)
+            .accessibilityHidden(true)
+    }
+
+    private var drag: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($isTouched) { _, isTouched, _ in
+                isTouched = true
+            }
+            .onChanged { value in
+                if didEnd { didEnd = false }
+                onTouch()
+                if value.translation != .zero {
+                    onChange(value.location, value.startLocation)
+                }
+            }
+            .onEnded { _ in
+                didEnd = true
+                onEnd()
+            }
+    }
+
+    // A cancelled drag never reaches onEnded: the
+    // touch state resetting without an end is the
+    // cancel, and it writes nothing.
+    private var cancelWatch: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .onChange(of: isTouched) { touched in
+                if !touched, !didEnd {
+                    onCancel()
+                }
+            }
+    }
+}
+
+/// The arc's outline: a quarter circle of radius
+/// 18 around the tile's corner, stroked 13 thick
+/// with round ends, its ends 1pt inside the tile's
+/// edges. The rect is the handle's view, reaching
+/// half the line width past the corner's square.
+struct LCHomeResizeArcShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let edge = LCHomeDesign.resizeHandleLineWidth / 2
+        let inset = LCHomeDesign.resizeHandleArcRadius
+            + LCHomeDesign.resizeHandleInset
+        var arc = Path()
+        arc.addArc(center: CGPoint(x: rect.maxX - edge - inset,
+                                   y: rect.maxY - edge - inset),
+                   radius: LCHomeDesign.resizeHandleArcRadius,
+                   startAngle: .zero,
+                   endAngle: .degrees(90),
+                   clockwise: false)
+        return arc.strokedPath(StrokeStyle(
+            lineWidth: LCHomeDesign.resizeHandleLineWidth,
+            lineCap: .round))
+    }
+}
+
+private struct LCHomeResizeArcGlass: View {
+    let isHighlighted: Bool
+    let isDark: Bool
+
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+                Color.clear
+                    .glassEffect(.clear, in: LCHomeResizeArcShape())
+            } else {
+                LCHomeResizeArcShape()
+                    .fill(LinearGradient(
+                        colors: [Color(white: 0.84), Color(white: 0.5)],
+                        startPoint: .top, endPoint: .bottom))
+                    .overlay {
+                        LCHomeResizeArcShape()
+                            .stroke(.white.opacity(0.8), lineWidth: 1)
+                    }
+                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+            }
+        }
+        .brightness(isHighlighted ? 0.1 : 0)
+        .saturation(isHighlighted && isDark ? 1.6 : 1)
+        .environment(\.colorScheme, isDark ? .dark : .light)
+    }
+}
+
+/// The arc's glass in its own hosting controller,
+/// so the jiggle tilts it as one piece.
+private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
+    let isHighlighted: Bool
+    let isDark: Bool
+
+    func makeUIViewController(context: Context)
+        -> UIHostingController<LCHomeResizeArcGlass> {
+        let controller = UIHostingController(
+            rootView: LCHomeResizeArcGlass(
+                isHighlighted: isHighlighted, isDark: isDark))
+        controller.view.backgroundColor = .clear
+        controller.view.isUserInteractionEnabled = false
+        if #available(iOS 16.0, *) {
+            controller.sizingOptions = []
+            controller.safeAreaRegions = []
+        }
+        return controller
+    }
+
+    func updateUIViewController(
+        _ controller: UIHostingController<LCHomeResizeArcGlass>,
+        context: Context) {
+        controller.rootView = LCHomeResizeArcGlass(
+            isHighlighted: isHighlighted, isDark: isDark)
     }
 }
 

@@ -540,9 +540,15 @@ static const CGFloat LCSplitDetentReach = 0.05;
     } else if (self.subviews.lastObject != divider) {
         [super bringSubviewToFront:divider];
     }
-    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
-        divider.alpha = 1;
-    } completion:nil];
+    // Only while it is actually fading in: refresh runs on
+    // every layout pass, and restarting this animation on
+    // a divider already at full alpha churned the host
+    // while a window dragged toward the lower half.
+    if (divider.alpha < 1) {
+        [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+            divider.alpha = 1;
+        } completion:nil];
+    }
     self.isRefreshingDivider = NO;
 }
 

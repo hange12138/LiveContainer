@@ -34,20 +34,21 @@ static const CGFloat LCWindowTopStripHeight = 44;
 // strip, so the whole square claims its touches, and
 // LCWindowView below lets it also take touches a little past
 // the corner, where fingers aiming at the arc often land.
-// 48 inside plus 12 past the corner is a 60-point grab in
-// each direction: bigger than the old 44 — and, tinted,
-// actually claimable over its whole square, which the clear
-// 44 never was — while the 64-plus-28 (92) it briefly was
-// swallowed the guest's bottom-right buttons. The arc's own
-// square is the bottom-right 28, so 48 still leaves 20
-// points of grab inward of it on the top and left, and 12
-// past the corner still catches a finger landing just
-// outside the arc (drawn ~6 points inside the edge) without
-// reaching far into whatever sits behind the window. The
-// guest keeps everything outside the corner 48x48: against
-// the 64 square that frees a 16-point band along its top
-// and left for the app's own bottom-right controls.
-static const CGFloat LCResizeHandleSize = 48;
+// 38 inside plus 12 past the corner is a 50-point grab in
+// each direction (60 read too greedy on device, eating the
+// guest's bottom-right controls; 50 is the settled size):
+// bigger than the old clear 44 in effect, since tinted it
+// is claimable over its whole square, which the clear 44
+// never was — while the 64-plus-28 (92) it briefly was
+// swallowed the guest's bottom-right buttons outright. The
+// arc's own square is the bottom-right 28, so 38 still
+// leaves 10 points of grab inward of it on the top and
+// left, and 12 past the corner still catches a finger
+// landing just outside the arc (drawn ~6 points inside the
+// edge) without reaching far into whatever sits behind the
+// window. The guest keeps everything outside the corner
+// 38x38. The drawn arc itself is unchanged.
+static const CGFloat LCResizeHandleSize = 38;
 static const CGFloat LCResizeHandleOuterSlop = 12;
 // How far past the expanded capsule a touch still counts as
 // the nearest button's, and the size of each button's own hit
@@ -57,6 +58,14 @@ static const CGFloat LCResizeHandleOuterSlop = 12;
 // size is what VoiceOver and touch-up-inside see.
 static const CGFloat LCLightsExpandedSlopX = 16;
 static const CGFloat LCLightsExpandedSlopY = 14;
+// The expanded capsule reaches further right and down than
+// left and up: the green (full-screen) dot is the rightmost
+// button and the one fingers overshoot, so its side gets
+// 22 points of slop and the capsule's underside 18, while
+// the left/top keep 16/14. The capsule's position does not
+// move; only its hit ground grows on the green side.
+static const CGFloat LCLightsExpandedSlopRight = 22;
+static const CGFloat LCLightsExpandedSlopBottom = 18;
 static const CGSize LCLightsButtonHitSize = {32, 44};
 static const CGFloat LCWindowCornerRadius = 28;
 // The gap between the two halves of a split screen, where the
@@ -73,6 +82,14 @@ static const CGFloat LCSplitMinimumLength = 160;
 static const CGFloat LCSnapTopZone = 44;
 static const CGFloat LCSnapBottomZone = 110;
 static const CGFloat LCSnapSideZone = 40;
+// Leaving a snap zone takes travelling 24 points back out
+// of it (bottom 110 -> 134, top 44 -> 68, side 40 -> 64):
+// with one boundary, a finger resting near it flickered
+// the preview in and out on every move, and each flicker
+// restarted the preview's blur animation — the stutter
+// dragging toward the lower half. Entering still takes
+// the zones above; only leaving is lazier.
+static const CGFloat LCSnapExitHysteresis = 24;
 // How long the controls stay expanded when a window first opens,
 // before shrinking back to the small capsule on their own. That is
 // the only timed collapse: controls opened by hand stay until
@@ -139,11 +156,19 @@ static CGFloat LCSplitRatio = 0.5;
 /// for touch-up-inside instead of ending as touch-up-outside
 /// and firing nothing.
 @interface LCTrafficLightButton : UIButton
+/// How far past this button's right edge a touch still
+/// counts as inside it. The green button carries the
+/// capsule's wider right slop (22); the others keep 16.
+@property(nonatomic) CGFloat rightSlop;
 @end
 
 @implementation LCTrafficLightButton
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    return CGRectContainsPoint(CGRectInset(self.bounds, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), point);
+    CGFloat rightSlop = self.rightSlop > 0 ? self.rightSlop : LCLightsExpandedSlopX;
+    CGRect area = CGRectMake(-LCLightsExpandedSlopX, -LCLightsExpandedSlopY,
+                             self.bounds.size.width + LCLightsExpandedSlopX + rightSlop,
+                             self.bounds.size.height + LCLightsExpandedSlopY + LCLightsExpandedSlopBottom);
+    return CGRectContainsPoint(area, point);
 }
 @end
 
@@ -161,7 +186,9 @@ static CGFloat LCSplitRatio = 0.5;
 @implementation LCTrafficLightsView
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
     CGRect area = self.expanded
-        ? CGRectInset(self.bounds, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY)
+        ? CGRectMake(-LCLightsExpandedSlopX, -LCLightsExpandedSlopY,
+                     self.bounds.size.width + LCLightsExpandedSlopX + LCLightsExpandedSlopRight,
+                     self.bounds.size.height + LCLightsExpandedSlopY + LCLightsExpandedSlopBottom)
         : CGRectInset(self.bounds, -12, -12);
     return CGRectContainsPoint(area, point);
 }
@@ -279,6 +306,17 @@ static CGFloat LCSplitRatio = 0.5;
 /// entrance animation lands in the half directly.
 @property(nonatomic) BOOL isOpeningIntoSplitSlot;
 @property(nonatomic) BOOL isResizingWindow;
+/// A floating-window drag is running: layout passes the
+/// drag itself triggers must not re-place the capsule on
+/// every move (it does not move with the window), so
+/// viewDidLayoutSubviews skips it until the drag ends.
+@property(nonatomic) BOOL isDraggingFloatingWindow;
+/// A frame animation (restore / maximize either way /
+/// settings-driven windowed placement) is running: scene
+/// settings callbacks arriving mid-flight must not grab
+/// the frame back, so they apply insets only and the
+/// animation's completion writes the final frame.
+@property(nonatomic) BOOL isWindowFrameTransitioning;
 /// Where the resizing finger last was, in the host's
 /// coordinates, so each move applies its own delta.
 @property(nonatomic) CGPoint lastResizeLocation;
@@ -324,6 +362,11 @@ static CGFloat LCSplitRatio = 0.5;
 - (void)moveWindow:(UIPanGestureRecognizer *)sender;
 - (void)resizeWindow:(UILongPressGestureRecognizer *)sender;
 - (void)updateOriginalFrame;
+- (CGRect)lc_clampedFloatingFrame:(CGRect)frame;
+- (CGRect)lc_originalFrameForFloatingFrame:(CGRect)frame;
+- (CGRect)lc_floatingFrameFromOriginalFrame;
+- (void)lc_ensureSnapPreviewView;
+- (void)lc_settleFloatingWindowAfterDrag;
 - (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings;
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings;
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings;
@@ -424,6 +467,12 @@ static CGFloat LCSplitRatio = 0.5;
     for (NSInteger index = 0; index < 3; index++) {
         SEL action = index == 0 ? @selector(closeWindow) : index == 1 ? @selector(minimizeWindow) : @selector(maximizeWindow);
         UIButton *button = [self trafficLightButtonWithColor:mutedColors[index] action:action];
+        if (index == 2) {
+            // Green: the wider right slop, so a finger
+            // overshooting the capsule's right end still
+            // lands on full screen.
+            ((LCTrafficLightButton *)button).rightSlop = LCLightsExpandedSlopRight;
+        }
         button.accessibilityLabel = lightLabels[index];
         // Closed, the capsule as a whole takes the tap that opens
         // it; the buttons only take taps open.
@@ -551,7 +600,14 @@ static CGFloat LCSplitRatio = 0.5;
             self.isOpeningIntoSplitSlot = NO;
         }
     }
-    if (self.lightsView && !self.lightsView.layer.animationKeys.count
+    // While a floating window drags, its frame changes on
+    // every move and layout follows; the capsule's place
+    // inside the window does not change with the drag, so
+    // re-placing it per move is pure churn (and read as
+    // stutter dragging toward a split). The drag's end
+    // places it once.
+    if (self.lightsView && !self.isDraggingFloatingWindow
+        && !self.lightsView.layer.animationKeys.count
         && !self.view.layer.animationKeys.count) {
         [self layoutTrafficLightsAnimated:NO];
     }
@@ -963,57 +1019,63 @@ static CGFloat LCSplitRatio = 0.5;
     // The capsule's whole hit ground, slop included: a touch
     // the capsule is about to route to a button must not shrink
     // the controls on its way down.
-    if (!self.lightsView.hidden && CGRectContainsPoint(CGRectInset(capsuleRect, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), point)) {
+    CGRect capsuleGround = CGRectMake(CGRectGetMinX(capsuleRect) - LCLightsExpandedSlopX,
+                                      CGRectGetMinY(capsuleRect) - LCLightsExpandedSlopY,
+                                      CGRectGetWidth(capsuleRect) + LCLightsExpandedSlopX + LCLightsExpandedSlopRight,
+                                      CGRectGetHeight(capsuleRect) + LCLightsExpandedSlopY + LCLightsExpandedSlopBottom);
+    if (!self.lightsView.hidden && CGRectContainsPoint(capsuleGround, point)) {
         return;
     }
     [self setLightsExpanded:NO animated:YES];
     [self cancelLightsAutoDismiss];
 }
 
-/// A status bar tap never reaches this window as a touch — the
-/// system intercepts the whole status bar band, which the
-/// capsule overlaps (its top sits a few points inside the
-/// band, just under the clock). So the tap is sorted out here,
-/// and only the capsule's own ground in the band is ours: the
-/// clock and the rest of the band neither expand the small
-/// capsule nor shrink the expanded controls — the capsule is
-/// always showing, and the tap stays the guest's scroll-to-top,
-/// as in a plain full-screen app. (Shrinking on an outside tap
-/// still happens for every touch below the band, through the
-/// host observer and the guest's own touch report.)
+/// A status bar tap never reaches this window as a touch —
+/// the system intercepts the whole status bar band, which
+/// the capsule overlaps (its top sits a few points inside
+/// the band, just under the clock). So the tap is sorted
+/// out here. Full screen, or in the first half of a split
+/// (the top half in portrait, the left in landscape), the
+/// band's clock stretch — x up to the leading safe area
+/// plus 119 — toggles the capsule and nothing else: the
+/// expanded controls shrink, the small capsule expands,
+/// the tap is consumed, and it never maximizes and never
+/// scrolls the guest. That is the whole of the clock's
+/// job; the buttons keep their precise ground below the
+/// band (and in it, when the tap carries a y — see below).
+/// Past the clock stretch the tap is not ours at all: it
+/// forwards to the guest as scroll-to-top, as in a plain
+/// full-screen app, neither expanding nor shrinking.
 ///
-/// Telling the capsule's sliver in the band from the clock
-/// above it needs the tap's y: the two share their x stretch,
-/// so x alone cannot separate a tap on the clock from a tap
-/// on a button's top, and guessing by x is what once ran the
-/// green button for a clock tap. The action is only known to
-/// carry xPosition (the private key the old tap-the-clock
-/// reveal read); a yPosition, if the system ever sends one,
-/// is read the same guarded way and range-checked against
-/// the band. Without a y, no band tap is claimed at all: the
-/// capsule's centre and most of its height sit below the
-/// band, where its ordinary hit test — the small window's
-/// own, nearest button centre and all — takes the tap
-/// precisely, and the sliver inside the band scrolls the
-/// guest instead of risking the clock. With a y, a tap inside
-/// the capsule's frame (its horizontal slop included, as
-/// below the band) runs the nearest button expanded, or
-/// expands the small capsule, exactly as the same tap a few
-/// points lower would.
+/// Telling a tap on a button's sliver inside the band from
+/// a tap on the clock above it needs the tap's y: the two
+/// share their x stretch. The action is known to carry
+/// xPosition (the private key the old tap-the-clock reveal
+/// read); a yPosition, if the system sends one, is read
+/// the same guarded way. The x is required — without it
+/// nothing is claimed and the guest scrolls. The y is
+/// optional: with one, a tap inside the capsule's ground
+/// (its frame, horizontal slop included — 16 left and 22
+/// right expanded, 12 closed) runs the nearest button or
+/// expands the small capsule, exactly as the same tap a
+/// few points lower would; without one, or outside that
+/// ground, the clock-stretch rule above decides by x
+/// alone. Guessing a button from x alone is what once ran
+/// the green button for a clock tap, so x alone only ever
+/// toggles the capsule.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
     if (self.view.hidden || !self.lightsView) return NO;
-    // While the capsule's menu is up a band tap is neither the
-    // guest's scroll-to-top nor an outside tap shrinking the
-    // controls under the menu; it is simply swallowed, as
+    // While the capsule's menu is up a band tap is neither
+    // the guest's scroll-to-top nor an outside tap shrinking
+    // the controls under the menu; it is simply swallowed, as
     // before.
     if (self.lightsMenuUp) return YES;
-    // Only a capsule standing under the clock owns the band's
-    // exemption: full screen, or the first half of a split
-    // (the top half in portrait, the left in landscape). For
-    // any other window — floating, or the second half — the
-    // band is simply outside its capsule, so expanded
-    // controls shrink for the tap as they do for any outside
-    // touch below the band, and the guest does not scroll.
+    // Only a capsule standing under the clock owns the band:
+    // full screen, or the first half of a split. For any
+    // other window — floating, or the second half — the band
+    // is simply outside its capsule, so expanded controls
+    // shrink for the tap as they do for any outside touch
+    // below the band, and the guest does not scroll.
     if (!self.isMaximized && self.snapSlot != 1) {
         if (!self.lightsExpanded) return NO;
         [self dismissLights];
@@ -1034,42 +1096,142 @@ static CGFloat LCSplitRatio = 0.5;
         if ([value isKindOfClass:NSNumber.class]) tapY = value;
     } @catch (NSException *exception) {
     }
-    // No y, no claim (see above): the clock's ground and the
-    // capsule's sliver are the same x stretch, and the tap
-    // belongs to the guest either way.
-    if (!tapX || !tapY) return NO;
-    CGFloat bandHeight = CGRectGetHeight(statusBar.statusBarFrame);
-    if (tapY.doubleValue < 0 || tapY.doubleValue > bandHeight) return NO;
-    CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
-    // The capsule's own frame vertically — the clock sits
-    // above it — with the same horizontal slop its hit test
-    // allows below the band: 16 expanded, 12 closed.
-    CGFloat slopX = self.lightsExpanded ? LCLightsExpandedSlopX : 12;
-    CGRect capsuleGround = CGRectMake(CGRectGetMinX(capsule) - slopX, CGRectGetMinY(capsule),
-                                      CGRectGetWidth(capsule) + slopX * 2, CGRectGetHeight(capsule));
-    if (!CGRectContainsPoint(capsuleGround, CGPointMake(tapX.doubleValue, tapY.doubleValue))) return NO;
-    if (!self.lightsExpanded) {
-        [self lightsCapsuleTapped];
-        return YES;
-    }
-    // Expanded: the nearest button by centre x, as the
-    // capsule's hit test splits them below the band. The
-    // buttons' own actions run, so close / minimize / full
-    // screen behave exactly as a tap on the dot itself.
-    [self raiseWindowForTouch];
-    UIButton *nearest = nil;
-    CGFloat nearestDistance = CGFLOAT_MAX;
-    for (UIButton *button in self.trafficButtons) {
-        CGFloat centerX = [self.lightsView convertPoint:button.center toView:nil].x;
-        CGFloat distance = fabs(tapX.doubleValue - centerX);
-        if (distance < nearestDistance) {
-            nearestDistance = distance;
-            nearest = button;
+    // No x, no claim: there is nothing to sort the tap by,
+    // and it belongs to the guest.
+    if (!tapX) return NO;
+    if (tapY) {
+        CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
+        // The capsule's own frame vertically — the clock sits
+        // above it — with the same horizontal slop its hit
+        // test allows below the band: 16 left / 22 right
+        // expanded, 12 closed.
+        CGFloat slopLeft = self.lightsExpanded ? LCLightsExpandedSlopX : 12;
+        CGFloat slopRight = self.lightsExpanded ? LCLightsExpandedSlopRight : 12;
+        CGRect capsuleGround = CGRectMake(CGRectGetMinX(capsule) - slopLeft, CGRectGetMinY(capsule),
+                                          CGRectGetWidth(capsule) + slopLeft + slopRight, CGRectGetHeight(capsule));
+        if (CGRectContainsPoint(capsuleGround, CGPointMake(tapX.doubleValue, tapY.doubleValue))) {
+            if (!self.lightsExpanded) {
+                [self lightsCapsuleTapped];
+                return YES;
+            }
+            // Expanded: the nearest button by centre x, as the
+            // capsule's hit test splits them below the band. The
+            // buttons' own actions run, so close / minimize / full
+            // screen behave exactly as a tap on the dot itself.
+            [self raiseWindowForTouch];
+            UIButton *nearest = nil;
+            CGFloat nearestDistance = CGFLOAT_MAX;
+            for (UIButton *button in self.trafficButtons) {
+                CGFloat centerX = [self.lightsView convertPoint:button.center toView:nil].x;
+                CGFloat distance = fabs(tapX.doubleValue - centerX);
+                if (distance < nearestDistance) {
+                    nearestDistance = distance;
+                    nearest = button;
+                }
+            }
+            if (nearest) {
+                [nearest sendActionsForControlEvents:UIControlEventTouchUpInside];
+                return YES;
+            }
         }
     }
-    if (!nearest) return NO;
-    [nearest sendActionsForControlEvents:UIControlEventTouchUpInside];
-    return YES;
+    // The clock stretch toggles the capsule only — expanded
+    // shrinks, closed expands — consumed either way, never
+    // a maximize and never forwarded. Past it, the guest's
+    // scroll-to-top, untouched.
+    CGFloat safeLeft = self.view.window ? self.view.window.safeAreaInsets.left : self.view.safeAreaInsets.left;
+    if (tapX.doubleValue <= safeLeft + 119) {
+        if (self.lightsExpanded) {
+            [self dismissLights];
+        } else {
+            [self lightsCapsuleTapped];
+        }
+        return YES;
+    }
+    return NO;
+}
+
+#pragma mark - Floating frame clamping
+
+/// A floating window's frame kept wholly inside the host:
+/// size clamped to 50...host, origin clamped so no edge
+/// leaves the screen. Every path that places or remembers
+/// a floating frame passes through here, so no restore,
+/// rotation or settings sync can park a window half off
+/// screen (the old placement allowed most of the width
+/// out of bounds). A frame with non-finite parts falls
+/// back to the window's current frame, then to a default
+/// small window; an empty host (mid-rotation) returns the
+/// frame untouched for the next layout to settle.
+- (CGRect)lc_clampedFloatingFrame:(CGRect)frame {
+    UIView *hostView = self.view.superview;
+    CGRect host = hostView ? hostView.bounds : CGRectZero;
+    if (!isfinite(frame.origin.x) || !isfinite(frame.origin.y)
+        || !isfinite(frame.size.width) || !isfinite(frame.size.height)
+        || CGRectIsEmpty(frame)) {
+        frame = self.view.frame;
+    }
+    if (!isfinite(frame.origin.x) || !isfinite(frame.origin.y)
+        || !isfinite(frame.size.width) || !isfinite(frame.size.height)
+        || CGRectIsEmpty(frame)) {
+        frame = CGRectMake(0, 0, 320, 423 + LCWindowTopStripHeight);
+    }
+    if (CGRectIsEmpty(host)) return frame;
+    frame.size.width = MIN(MAX(50, frame.size.width), host.size.width);
+    frame.size.height = MIN(MAX(50, frame.size.height), host.size.height);
+    frame.origin.x = MAX(host.origin.x, MIN(frame.origin.x, CGRectGetMaxX(host) - frame.size.width));
+    frame.origin.y = MAX(host.origin.y, MIN(frame.origin.y, CGRectGetMaxY(host) - frame.size.height));
+    return frame;
+}
+
+/// The remembered floating frame, as travel ratios: origin
+/// as the fraction of the distance the window can actually
+/// travel inside the host (host minus window size), so 0
+/// is flush leading/top and 1 flush trailing/bottom at
+/// any host size. The old origin-over-host-size ratio
+/// drifted on rotation and could restore off screen.
+- (CGRect)lc_originalFrameForFloatingFrame:(CGRect)frame {
+    CGRect clamped = [self lc_clampedFloatingFrame:frame];
+    UIView *hostView = self.view.superview;
+    CGRect host = hostView ? hostView.bounds : CGRectZero;
+    if (CGRectIsEmpty(host)) {
+        return CGRectMake(0, 0, clamped.size.width, clamped.size.height);
+    }
+    CGFloat travelX = host.size.width - clamped.size.width;
+    CGFloat travelY = host.size.height - clamped.size.height;
+    CGFloat ratioX = travelX > 0 ? (clamped.origin.x - host.origin.x) / travelX : 0;
+    CGFloat ratioY = travelY > 0 ? (clamped.origin.y - host.origin.y) / travelY : 0;
+    return CGRectMake(MAX(0, MIN(1, ratioX)), MAX(0, MIN(1, ratioY)),
+                      clamped.size.width, clamped.size.height);
+}
+
+/// The floating frame the remembered ratios restore to in
+/// the host as it is now, clamped wholly on screen.
+- (CGRect)lc_floatingFrameFromOriginalFrame {
+    if (CGRectIsEmpty(self.originalFrame)) {
+        return [self lc_clampedFloatingFrame:self.view.frame];
+    }
+    UIView *hostView = self.view.superview;
+    CGRect host = hostView ? hostView.bounds : CGRectZero;
+    if (CGRectIsEmpty(host)) {
+        return [self lc_clampedFloatingFrame:CGRectMake(0, 0, self.originalFrame.size.width, self.originalFrame.size.height)];
+    }
+    CGSize size = CGSizeMake(MIN(MAX(50, self.originalFrame.size.width), host.size.width),
+                             MIN(MAX(50, self.originalFrame.size.height), host.size.height));
+    CGFloat travelX = host.size.width - size.width;
+    CGFloat travelY = host.size.height - size.height;
+    CGRect frame = CGRectMake(host.origin.x + MAX(0, MIN(1, self.originalFrame.origin.x)) * travelX,
+                              host.origin.y + MAX(0, MIN(1, self.originalFrame.origin.y)) * travelY,
+                              size.width, size.height);
+    return [self lc_clampedFloatingFrame:frame];
+}
+
+/// Where 小窗 returns to is always a clamped frame: the
+/// empty sentinel (no remembered frame) passes through,
+/// anything else is kept wholly on screen at the moment
+/// it is remembered, whichever path remembered it.
+- (void)setFrameBeforeSnap:(CGRect)frame {
+    _frameBeforeSnap = CGRectIsEmpty(frame) ? frame : [self lc_clampedFloatingFrame:frame];
 }
 
 #pragma mark - Window setup
@@ -1092,11 +1254,9 @@ static CGFloat LCSplitRatio = 0.5;
     }
 
     if (_isMaximized) {
-        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-        // save origin as normalized coordinates
-        frame.origin.x /= maxFrame.size.width;
-        frame.origin.y /= maxFrame.size.height;
-        self.originalFrame = frame;
+        // Remember where the small window would sit, as
+        // travel ratios (see lc_originalFrameForFloatingFrame:).
+        self.originalFrame = [self lc_originalFrameForFloatingFrame:frame];
         // Fill the screen now, not whenever the scene settings
         // next sync: a window that opens maximized must be in
         // its final frame from the start, so the capsule's place
@@ -1110,7 +1270,7 @@ static CGFloat LCSplitRatio = 0.5;
         self.frameBeforeSnap = frame;
         self.view.frame = [self snapFrameForSlot:self.snapSlot];
     } else {
-        self.view.frame = frame;
+        self.view.frame = [self lc_clampedFloatingFrame:frame];
     }
 
     self.view.axis = UILayoutConstraintAxisVertical;
@@ -1540,19 +1700,54 @@ static CGFloat LCSplitRatio = 0.5;
 // Which half a finger at `location` (in the host view) would snap
 // to, or 0 away from the edges: the top 44pt, the bottom 110pt
 // (a finger holding the top strip of a tall window can't reach
-// the bottom edge), 40pt at the sides in landscape.
+// the bottom edge), 40pt at the sides in landscape. While a
+// preview is already showing for a half, that half's zone
+// stretches by the exit hysteresis, so the preview holds
+// until the finger has clearly left — the same rule at
+// drag end, where the preview is still up when this runs.
 - (NSInteger)snapSlotForFingerLocation:(CGPoint)location {
     UIView *hostView = self.view.superview;
     if (!hostView) return 0;
     CGRect host = hostView.bounds;
+    CGFloat topZone = LCSnapTopZone + (self.snapPreviewSlot == 1 ? LCSnapExitHysteresis : 0);
+    CGFloat bottomZone = LCSnapBottomZone + (self.snapPreviewSlot == 2 ? LCSnapExitHysteresis : 0);
+    CGFloat sideZoneFirst = LCSnapSideZone + (self.snapPreviewSlot == 1 ? LCSnapExitHysteresis : 0);
+    CGFloat sideZoneSecond = LCSnapSideZone + (self.snapPreviewSlot == 2 ? LCSnapExitHysteresis : 0);
     if (host.size.height >= host.size.width) {
-        if (location.y <= host.origin.y + LCSnapTopZone) return 1;
-        if (location.y >= CGRectGetMaxY(host) - LCSnapBottomZone) return 2;
+        if (location.y <= host.origin.y + topZone) return 1;
+        if (location.y >= CGRectGetMaxY(host) - bottomZone) return 2;
     } else {
-        if (location.x <= host.origin.x + LCSnapSideZone) return 1;
-        if (location.x >= CGRectGetMaxX(host) - LCSnapSideZone) return 2;
+        if (location.x <= host.origin.x + sideZoneFirst) return 1;
+        if (location.x >= CGRectGetMaxX(host) - sideZoneSecond) return 2;
     }
     return 0;
+}
+
+/// Builds the snap preview once, without putting it on
+/// screen: a drag pre-creates it at its start, so the
+/// first move into a snap zone does not pay for the blur
+/// view's creation mid-drag.
+- (void)lc_ensureSnapPreviewView {
+    if (self.snapPreviewView) return;
+    UIView *preview = [[UIView alloc] initWithFrame:CGRectZero];
+    preview.userInteractionEnabled = NO;
+    preview.alpha = 0;
+    preview.clipsToBounds = YES;
+    preview.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
+    preview.layer.borderWidth = 1;
+    preview.layer.cornerRadius = LCWindowCornerRadius;
+    preview.layer.cornerCurve = kCACornerCurveContinuous;
+    UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
+    glass.frame = preview.bounds;
+    glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [preview addSubview:glass];
+    // A light wash, so it reads as a place for the window
+    // rather than glass alone.
+    UIView *wash = [[UIView alloc] initWithFrame:preview.bounds];
+    wash.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
+    wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [preview addSubview:wash];
+    self.snapPreviewView = preview;
 }
 
 /// The glass outline of where a dragged window would go, as
@@ -1560,31 +1755,18 @@ static CGFloat LCSplitRatio = 0.5;
 /// white wash over it, so the half reads as frosted glass rather
 /// than a clear tint the desktop shows sharply through, and a
 /// white border. It grows into place out of a little smaller,
-/// under the dragged window and over the others.
+/// under the dragged window and over the others. The frame
+/// lands in one step and only transform and alpha animate:
+/// animating the frame re-laid-out and re-blurred the whole
+/// half on every animation frame, which is what stuttered.
 - (void)showSnapPreviewForSlot:(NSInteger)slot {
     UIView *hostView = self.view.superview;
     if (!hostView) return;
-    if (!self.snapPreviewView) {
-        UIView *preview = [[UIView alloc] initWithFrame:CGRectZero];
-        preview.userInteractionEnabled = NO;
-        preview.alpha = 0;
-        preview.clipsToBounds = YES;
-        preview.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.45].CGColor;
-        preview.layer.borderWidth = 1;
-        preview.layer.cornerRadius = LCWindowCornerRadius;
-        preview.layer.cornerCurve = kCACornerCurveContinuous;
-        UIVisualEffectView *glass = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterial]];
-        glass.frame = preview.bounds;
-        glass.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [preview addSubview:glass];
-        // A light wash, so it reads as a place for the window
-        // rather than glass alone.
-        UIView *wash = [[UIView alloc] initWithFrame:preview.bounds];
-        wash.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.12];
-        wash.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        [preview addSubview:wash];
-        self.snapPreviewView = preview;
-    }
+    // Already showing for this half: every drag move inside
+    // the zone lands here, and none of them may touch the
+    // view hierarchy or restart anything.
+    if (slot == self.snapPreviewSlot && self.snapPreviewView.superview == hostView) return;
+    [self lc_ensureSnapPreviewView];
     UIView *preview = self.snapPreviewView;
     NSArray<UIView *> *subviews = hostView.subviews;
     if (preview.superview != hostView || [subviews indexOfObject:preview] > [subviews indexOfObject:self.view]) {
@@ -1592,30 +1774,40 @@ static CGFloat LCSplitRatio = 0.5;
         [hostView insertSubview:preview belowSubview:self.view];
     }
     preview.hidden = NO;
-    if (slot == self.snapPreviewSlot) return;
     BOOL isAppearing = self.snapPreviewSlot == 0;
     self.snapPreviewSlot = slot;
-    CGRect target = [self snapFrameForSlot:slot];
+    // Caught mid-fade-out (model alpha already 0, the fade
+    // still running): kill the fade outright rather than
+    // letting begin-from-current-state blend two animations
+    // over the blur.
+    if (preview.alpha == 0 && preview.layer.animationKeys.count) {
+        [preview.layer removeAllAnimations];
+    }
+    preview.frame = [self snapFrameForSlot:slot];
     if (isAppearing) {
-        // It grows into place, out of a little smaller.
-        preview.frame = CGRectInset(target, target.size.width * 0.04, target.size.height * 0.04);
+        preview.transform = CGAffineTransformMakeScale(0.92, 0.92);
         preview.alpha = 0;
     }
     [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.85 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         preview.alpha = 1;
-        preview.frame = target;
+        preview.transform = CGAffineTransformIdentity;
     } completion:nil];
 }
 
 - (void)hideSnapPreview {
-    if (self.snapPreviewSlot == 0 && !self.snapPreviewView.superview) return;
+    // Not showing: nothing to fade. (A fade-out already
+    // running has slot 0 too, and needs no second one.)
+    if (self.snapPreviewSlot == 0) return;
     self.snapPreviewSlot = 0;
     UIView *preview = self.snapPreviewView;
+    // Alpha only: the frame and transform stay where they
+    // are while it fades, so hiding never re-blurs.
     [UIView animateWithDuration:0.2 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         preview.alpha = 0;
     } completion:^(BOOL finished) {
         if (self.snapPreviewSlot == 0 && preview.alpha == 0) {
             [preview removeFromSuperview];
+            preview.transform = CGAffineTransformIdentity;
         }
     }];
 }
@@ -1682,6 +1874,7 @@ static CGFloat LCSplitRatio = 0.5;
     }
     [self.view.superview bringSubviewToFront:self.view];
     CGRect frame = [self snapFrameForSlot:slot];
+    self.isWindowFrameTransitioning = YES;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
@@ -1691,6 +1884,10 @@ static CGFloat LCSplitRatio = 0.5;
         [self.view layoutIfNeeded];
         [self layoutTrafficLightsAnimated:NO];
     } completion:^(BOOL finished) {
+        self.isWindowFrameTransitioning = NO;
+        if (self.snapSlot != 0 && !self.isMaximized) {
+            self.view.frame = [self snapFrameForSlot:self.snapSlot];
+        }
         [self updateLightsVisibility];
         // Now the frame is final, the safe area it covers is
         // known; tell the guest.
@@ -1840,8 +2037,10 @@ static CGFloat LCSplitRatio = 0.5;
             frame.origin.y -= 10.8;
         }
     }
+    frame = [self lc_clampedFloatingFrame:frame];
     [self.view.superview bringSubviewToFront:self.view];
     [self refreshSplitDivider];
+    self.isWindowFrameTransitioning = YES;
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = frame;
         self.view.layer.borderWidth = 1;
@@ -1851,6 +2050,10 @@ static CGFloat LCSplitRatio = 0.5;
         [self.view layoutIfNeeded];
         [self layoutTrafficLightsAnimated:NO];
     } completion:^(BOOL finished) {
+        // Unconditional: however the animation ended, the
+        // transition is over and the final frame stands.
+        self.isWindowFrameTransitioning = NO;
+        self.view.frame = [self lc_clampedFloatingFrame:frame];
         [self updateLightsVisibility];
         [self updateOriginalFrame];
         __weak typeof(self) weakSelf = self;
@@ -1999,12 +2202,12 @@ static CGFloat LCSplitRatio = 0.5;
         if (self.snapSlot != 0) {
             newFrame = [self snapFrameForSlot:self.snapSlot];
         } else {
-            CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-            newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+            newFrame = [self lc_floatingFrameFromOriginalFrame];
         }
         [self updateVerticalConstraints];
         [self refreshSplitDivider];
         __weak typeof(self) weakSelf = self;
+        self.isWindowFrameTransitioning = YES;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 1;
@@ -2017,6 +2220,17 @@ static CGFloat LCSplitRatio = 0.5;
             [self.view layoutIfNeeded];
             [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
+            // Unconditional clear, and the settled frame
+            // written back over anything a settings sync
+            // tried to place mid-flight.
+            self.isWindowFrameTransitioning = NO;
+            if (self.isMaximized) {
+                CGRect hostBounds = self.view.superview.bounds;
+                if (!CGRectIsEmpty(hostBounds)) self.view.frame = hostBounds;
+            } else if (self.snapSlot == 0) {
+                self.view.frame = [self lc_clampedFloatingFrame:self.view.frame];
+                [self updateOriginalFrame];
+            }
             [self updateLightsVisibility];
             [self refreshSplitDivider];
             [[MultitaskDockManager shared] updateStatusBarFix];
@@ -2027,6 +2241,7 @@ static CGFloat LCSplitRatio = 0.5;
             self.frameBeforeSnap = self.view.frame;
             [self updateOriginalFrame];
         }
+        self.isWindowFrameTransitioning = YES;
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
             self.isMaximized = YES;
             [self setLightsExpanded:NO animated:NO];
@@ -2046,6 +2261,17 @@ static CGFloat LCSplitRatio = 0.5;
             [self.view layoutIfNeeded];
             [self layoutTrafficLightsAnimated:NO];
         } completion:^(BOOL finished) {
+            // Unconditional clear, and the settled frame
+            // written back over anything a settings sync
+            // tried to place mid-flight.
+            self.isWindowFrameTransitioning = NO;
+            if (self.isMaximized) {
+                CGRect hostBounds = self.view.superview.bounds;
+                if (!CGRectIsEmpty(hostBounds)) self.view.frame = hostBounds;
+            } else if (self.snapSlot == 0) {
+                self.view.frame = [self lc_clampedFloatingFrame:self.view.frame];
+                [self updateOriginalFrame];
+            }
             [self updateLightsVisibility];
             [self refreshSplitDivider];
             [[MultitaskDockManager shared] updateStatusBarFix];
@@ -2210,6 +2436,11 @@ static CGFloat LCSplitRatio = 0.5;
         [self dismissLights];
         [self dismissSplitPicker];
         [self raiseWindowForTouch];
+        // Built now, inserted only if a snap zone is
+        // reached: creating the blur view on the first
+        // move into a zone stuttered the drag.
+        [self lc_ensureSnapPreviewView];
+        self.isDraggingFloatingWindow = YES;
         self.dragOriginSlot = self.snapSlot;
         if (self.snapSlot == 0) {
             // The floating frame this drag started from, so a
@@ -2248,7 +2479,9 @@ static CGFloat LCSplitRatio = 0.5;
     [sender setTranslation:CGPointZero inView:self.view.superview];
 
     self.view.center = CGPointMake(self.view.center.x + point.x, self.view.center.y + point.y);
-    [self updateOriginalFrame];
+    // The remembered frame updates once, when the drag
+    // ends — not on every move, where it only fed layout
+    // churn alongside the frame change itself.
 
     if (sender.state == UIGestureRecognizerStateBegan || sender.state == UIGestureRecognizerStateChanged) {
         NSInteger slot = [self snapSlotForFingerLocation:finger];
@@ -2258,8 +2491,11 @@ static CGFloat LCSplitRatio = 0.5;
             [self hideSnapPreview];
         }
     } else if (sender.state == UIGestureRecognizerStateEnded) {
+        // Judged while the preview is still up, so the
+        // exit hysteresis applies to letting go too.
         NSInteger slot = [self snapSlotForFingerLocation:finger];
         [self hideSnapPreview];
+        self.isDraggingFloatingWindow = NO;
         if (slot != 0) {
             // frameBeforeSnap must stay the floating frame from
             // before this drag reached the edge.
@@ -2273,12 +2509,39 @@ static CGFloat LCSplitRatio = 0.5;
             if (!CGRectIsEmpty(floatingFrame)) {
                 self.frameBeforeSnap = floatingFrame;
             }
+        } else {
+            [self lc_settleFloatingWindowAfterDrag];
         }
         self.dragOriginSlot = 0;
     } else if (sender.state == UIGestureRecognizerStateCancelled || sender.state == UIGestureRecognizerStateFailed) {
         [self hideSnapPreview];
+        self.isDraggingFloatingWindow = NO;
+        [self lc_settleFloatingWindowAfterDrag];
         self.dragOriginSlot = 0;
     }
+}
+
+/// A floating drag ended without snapping: the window may
+/// have been pulled partly off screen, so it settles
+/// wholly back inside over 0.25s, and only then is its
+/// remembered frame updated and the capsule re-placed
+/// (layout skipped both while the drag ran).
+- (void)lc_settleFloatingWindowAfterDrag {
+    CGRect settled = [self lc_clampedFloatingFrame:self.view.frame];
+    if (CGRectEqualToRect(settled, self.view.frame)) {
+        [self updateOriginalFrame];
+        [self layoutTrafficLightsAnimated:NO];
+        return;
+    }
+    self.isWindowFrameTransitioning = YES;
+    [UIView animateWithDuration:0.25 delay:0 options:UIViewAnimationOptionCurveEaseOut | UIViewAnimationOptionBeginFromCurrentState animations:^{
+        self.view.frame = settled;
+    } completion:^(BOOL finished) {
+        self.isWindowFrameTransitioning = NO;
+        self.view.frame = [self lc_clampedFloatingFrame:settled];
+        [self updateOriginalFrame];
+        [self layoutTrafficLightsAnimated:NO];
+    }];
 }
 
 - (void)resizeWindow:(UILongPressGestureRecognizer*)sender {
@@ -2300,6 +2563,7 @@ static CGFloat LCSplitRatio = 0.5;
         || sender.state == UIGestureRecognizerStateCancelled
         || sender.state == UIGestureRecognizerStateFailed) {
         self.isResizingWindow = NO;
+        [self updateOriginalFrame];
         return;
     }
     if (sender.state != UIGestureRecognizerStateChanged) return;
@@ -2309,10 +2573,15 @@ static CGFloat LCSplitRatio = 0.5;
     self.lastResizeLocation = location;
 
     CGRect frame = self.view.frame;
-    frame.size.width = MAX(50, frame.size.width + delta.x);
-    frame.size.height = MAX(50, frame.size.height + delta.y);
+    // At least 50, and never past the host's right or
+    // bottom edge: the corner the finger holds stays on
+    // screen, so the window cannot grow off it.
+    CGRect host = self.view.superview ? self.view.superview.bounds : CGRectZero;
+    CGFloat maxWidth = CGRectIsEmpty(host) ? CGFLOAT_MAX : MAX(50, CGRectGetMaxX(host) - frame.origin.x);
+    CGFloat maxHeight = CGRectIsEmpty(host) ? CGFLOAT_MAX : MAX(50, CGRectGetMaxY(host) - frame.origin.y);
+    frame.size.width = MIN(maxWidth, MAX(50, frame.size.width + delta.x));
+    frame.size.height = MIN(maxHeight, MAX(50, frame.size.height + delta.y));
     self.view.frame = frame;
-    [self updateOriginalFrame];
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -2327,8 +2596,12 @@ static CGFloat LCSplitRatio = 0.5;
     }
     for (UITouch *touch in touches) {
         CGPoint location = [touch locationInView:self.view];
+        CGRect capsuleGround = CGRectMake(CGRectGetMinX(self.lightsView.frame) - LCLightsExpandedSlopX,
+                                          CGRectGetMinY(self.lightsView.frame) - LCLightsExpandedSlopY,
+                                          CGRectGetWidth(self.lightsView.frame) + LCLightsExpandedSlopX + LCLightsExpandedSlopRight,
+                                          CGRectGetHeight(self.lightsView.frame) + LCLightsExpandedSlopY + LCLightsExpandedSlopBottom);
         if (!self.lightsView || self.lightsView.hidden
-            || !CGRectContainsPoint(CGRectInset(self.lightsView.frame, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), location)) {
+            || !CGRectContainsPoint(capsuleGround, location)) {
             [self dismissLights];
             break;
         }
@@ -2398,8 +2671,14 @@ static CGFloat LCSplitRatio = 0.5;
 }
 
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, [self updateMaximizedSafeAreaWithSettings:settings]);
-    self.view.frame = maxFrame;
+    // The host's bounds, not the window's frame: the host
+    // is the area windows actually live in, and the two
+    // disagreeing (rotation, a host not yet full size) put
+    // the maximized window off its own stage. The safe
+    // area still goes to the guest as periphery insets.
+    [self updateMaximizedSafeAreaWithSettings:settings];
+    CGRect hostBounds = self.view.superview ? self.view.superview.bounds : CGRectZero;
+    self.view.frame = CGRectIsEmpty(hostBounds) ? self.view.window.frame : hostBounds;
 }
 
 /// What a windowed guest is told about the screen around it: a
@@ -2430,6 +2709,15 @@ static CGFloat LCSplitRatio = 0.5;
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
+    if (self.isWindowFrameTransitioning) {
+        // A restore / maximize / settle animation owns the
+        // frame right now; a settings sync arriving
+        // mid-flight applies its insets and leaves the
+        // frame to the animation, whose completion writes
+        // the settled frame back.
+        [self applyWindowedInsetsToSettings:settings];
+        return;
+    }
     if (self.snapSlot != 0 && !self.isMaximized) {
         // A snapped window keeps to its half, as when the screen
         // rotates; the picker in the other half follows.
@@ -2443,30 +2731,27 @@ static CGFloat LCSplitRatio = 0.5;
         [self layoutTrafficLightsAnimated:NO];
         return;
     }
-    UIEdgeInsets safeAreaInsets = self.view.window.safeAreaInsets;
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, safeAreaInsets);
     [self applyWindowedInsetsToSettings:settings];
-
-    CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
-    CGPoint center = self.view.center;
-    CGRect frame = CGRectZero;
-    frame.size.width = MIN(newFrame.size.width, maxFrame.size.width);
-    frame.size.height = MIN(newFrame.size.height, maxFrame.size.height);
-    CGFloat oobOffset = MAX(30, frame.size.width - 30);
-    frame.origin.x = MAX(maxFrame.origin.x - oobOffset, MIN(CGRectGetMaxX(maxFrame) - frame.size.width + oobOffset, center.x - frame.size.width / 2));
-    frame.origin.y = MAX(maxFrame.origin.y, MIN(center.y - frame.size.height / 2, CGRectGetMaxY(maxFrame) - frame.size.height));
+    // Back where it floated, by travel ratio, wholly on
+    // screen — no out-of-bounds allowance: a window the
+    // settings sync places is never parked off the edge.
+    CGRect frame = [self lc_floatingFrameFromOriginalFrame];
+    self.isWindowFrameTransitioning = YES;
     [UIView animateWithDuration:0.3 animations:^{
         self.view.frame = frame;
+    } completion:^(BOOL finished) {
+        self.isWindowFrameTransitioning = NO;
+        self.view.frame = [self lc_clampedFloatingFrame:frame];
     }];
 }
 
 - (void)updateOriginalFrame {
     // A maximized or snapped window keeps where it last floated.
     if (_isMaximized || self.snapSlot != 0) return;
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-    if (maxFrame.size.width <= 0 || maxFrame.size.height <= 0) return;
-    // save origin as normalized coordinates
-    self.originalFrame = CGRectMake(self.view.frame.origin.x / maxFrame.size.width, self.view.frame.origin.y / maxFrame.size.height, self.view.frame.size.width, self.view.frame.size.height);
+    if (!self.view.superview || CGRectIsEmpty(self.view.superview.bounds)) return;
+    // Clamped first, then stored as travel ratios, so the
+    // remembered frame is always one that fits on screen.
+    self.originalFrame = [self lc_originalFrameForFloatingFrame:self.view.frame];
 }
 
 @end
