@@ -13,6 +13,7 @@ import SwiftUI
 /// also runs HomeRouter's launch checks and links.
 struct HomeScreenView: View {
     @Environment(HomeScreenModel.self) private var model
+    @Environment(HomeRouter.self) private var router
     @Environment(AppLaunchCoordinator.self) private var coordinator
     @Environment(OnboardingModel.self) private var onboarding
     @Namespace private var zoomNamespace
@@ -98,6 +99,7 @@ struct HomeScreenView: View {
             HomeWindowAppearance(isDark: !(model.isCoveredByScreen || model.isAddingWidget || model.isCustomizing || onboarding.coversHomeScreen))
         }
         .homePresentations(zoomNamespace: zoomNamespace)
+        .homeRouting(router, onRoute: model.handle)
         .onReceive(model.appsPublisher, perform: model.syncApps)
         .onReceive(NotificationCenter.default.publisher(for: .LCPhoneSplitDidChange)) { _ in
             model.phoneSplitDidChange()

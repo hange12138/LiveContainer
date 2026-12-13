@@ -9,22 +9,14 @@ import SwiftUI
 /// Home Screen looks: here the app theme, Light, Dark or Automatic, which the
 /// icons and widgets follow, as in Settings > Appearance.
 struct HomeCustomizeSheet: View {
-    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault) private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    @AppStorage(AppAppearance.storageKey, store: LCUtils.appGroupUserDefault) private var appearance = AppAppearance.automatic
     @Environment(HomeScreenModel.self) private var model
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Picker(selection: $appearanceModeRawValue) {
-                        ForEach(AppAppearance.allCases) { choice in
-                            Text(choice.title).tag(choice.lcMode.rawValue)
-                        }
-                    } label: {
-                        Text("zc.home.customize".loc)
-                    }
-                    .pickerStyle(.inline)
-                    .labelsHidden()
+                    AppThemePicker(appearance: $appearance)
                 }
             }
             .navigationTitle("zc.home.customize".loc)

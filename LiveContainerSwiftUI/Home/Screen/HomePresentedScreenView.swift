@@ -16,43 +16,47 @@ struct HomePresentedScreenView: View {
     let screen: HomePresentedScreen
 
     @Environment(HomeScreenModel.self) private var model
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.homeButtonEdge) private var homeButtonEdge
     /// This screen's whole size, measured on iPad only and handed down as
     /// `presentedScreenSize`. It stays nil on iPhone.
     @State private var size: CGSize?
+    /// Whether Settings' list shows the Home button in its own bottom bar.
+    @State private var settingsHasHomeButton = false
 
     var body: some View {
         Group {
             switch screen {
             case .settings:
-                LCSettingsView()
+                SettingsView()
             case .appSettings(let app):
                 HomeAppSettingsScreen(app: app)
             }
         }
-        .homeButtonBar(isShown: true, action: model.goHome)
+        .onPreferenceChange(SettingsBottomBarHomeButton.self) { hasButton in
+            settingsHasHomeButton = hasButton
+        }
+        .homeButtonBar(isShown: showsHomeButtonBar && !settingsHasHomeButton, action: model.goHome)
         .background {
             if !SharedModel.isPhone {
-                // onGeometryChange is iOS 18; on 17.5 the size is read
-                // through a preference instead.
-                if #available(iOS 18.0, *) {
-                    Color.clear
-                        .ignoresSafeArea()
-                        .onGeometryChange(for: CGSize.self, of: { $0.size }, action: sizeChanged)
-                } else {
-                    GeometryReader { proxy in
-                        Color.clear
-                            .onAppear { sizeChanged(proxy.size) }
-                            .onChange(of: proxy.size) { _, newSize in sizeChanged(newSize) }
-                    }
+                Color.clear
                     .ignoresSafeArea()
-                }
+                    .onGeometryChange(for: CGSize.self, of: { $0.size }, action: sizeChanged)
             }
         }
         .environment(\.presentedScreenSize, size)
         // A screen presented over the Home Screen doesn't keep the tint given
         // the window's root, so it's given again: Zeus's pink, switches too.
         .tint(AppAccent.color)
+    }
+
+    /// Whether the Home button shows in a bar across the bottom, which it
+    /// does except where Settings puts it in its sidebar.
+    private var showsHomeButtonBar: Bool {
+        guard case .settings = screen else {
+            return true
+        }
+        return !SettingsSplitView.placesHomeButtonInSidebar(horizontalSizeClass, edge: homeButtonEdge)
     }
 
     private func sizeChanged(_ newSize: CGSize) {

@@ -76,22 +76,7 @@ final class WallpaperStore {
 
     init() {
         dimsInDarkMode = UserDefaults.standard.object(forKey: Self.dimmedKey) as? Bool ?? true
-        Self.migrateForkWallpaper()
         load()
-    }
-
-    /// The fork's old desktop kept a chosen wallpaper in Documents as
-    /// LCHomeWallpaper.jpg; carry it over once so the transplant
-    /// doesn't reset the person's wallpaper (§57).
-    private static func migrateForkWallpaper() {
-        let destination = URL.applicationSupportDirectory.appending(path: "Wallpaper.jpg")
-        guard !FileManager.default.fileExists(atPath: destination.path) else { return }
-        let legacy = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("LCHomeWallpaper.jpg")
-        guard FileManager.default.fileExists(atPath: legacy.path) else { return }
-        try? FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try? FileManager.default.copyItem(at: legacy, to: destination)
     }
 
     /// Makes a photo's data the wallpaper. Throws when it isn't a picture

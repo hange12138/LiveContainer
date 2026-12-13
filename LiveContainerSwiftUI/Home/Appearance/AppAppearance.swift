@@ -14,10 +14,8 @@ enum AppAppearance: String, CaseIterable, Identifiable {
     case light
     case dark
 
-    /// The choice is saved as the fork's LCAppearanceMode (raw Int in
-    /// the app group's defaults), so Customize and Settings > 外观
-    /// share one setting (§57 adapter).
-    static let storageKey = LCAppearance.defaultsKey
+    /// The defaults key the choice is saved under, in the app group's defaults.
+    static let storageKey = "ZCAppearance"
 
     var id: Self {
         self
@@ -49,27 +47,6 @@ enum AppAppearance: String, CaseIterable, Identifiable {
 
     /// The choice saved in Settings, Automatic until one is made.
     static var saved: AppAppearance {
-        switch LCAppearance.mode {
-        case .automatic: return .automatic
-        case .light: return .light
-        case .dark: return .dark
-        }
-    }
-
-    /// The fork mode this choice saves as.
-    var lcMode: LCAppearanceMode {
-        switch self {
-        case .automatic: return .automatic
-        case .light: return .light
-        case .dark: return .dark
-        }
-    }
-
-    init(_ mode: LCAppearanceMode) {
-        switch mode {
-        case .automatic: self = .automatic
-        case .light: self = .light
-        case .dark: self = .dark
-        }
+        LCUtils.appGroupUserDefault.string(forKey: storageKey).flatMap(AppAppearance.init(rawValue:)) ?? .automatic
     }
 }

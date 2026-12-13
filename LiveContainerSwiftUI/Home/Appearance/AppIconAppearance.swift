@@ -12,7 +12,7 @@ import SwiftUI
 /// answer is also saved as LiveContainer's dark icon setting, which its
 /// multitasking windows read.
 struct AppIconAppearance: ViewModifier {
-    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault) private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    @AppStorage(AppAppearance.storageKey, store: LCUtils.appGroupUserDefault) private var appearance = AppAppearance.automatic
     @Environment(SystemAppearance.self) private var system
     @Environment(\.scenePhase) private var scenePhase
     @EnvironmentObject private var sceneDelegate: SceneDelegate
@@ -31,8 +31,8 @@ struct AppIconAppearance: ViewModifier {
             .onChange(of: prefersDark, initial: true) {
                 LCUtils.appGroupUserDefault.set(prefersDark, forKey: Self.liveContainerKey)
             }
-            .onChange(of: appearanceModeRawValue) {
-                system.choose(AppAppearance(LCAppearanceMode(rawValue: appearanceModeRawValue) ?? .automatic))
+            .onChange(of: appearance) {
+                system.choose(appearance)
             }
     }
 

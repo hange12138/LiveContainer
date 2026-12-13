@@ -14,23 +14,19 @@ struct HomeAppSettingsScreen: View {
     let app: LCAppModel
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(HomeScreenModel.self) private var model
-    @Environment(\.prefersDarkAppIcons) private var darkModeIcon
 
     var body: some View {
         NavigationStack {
             LCAppSettingsView(model: app)
+                // On iPad the settings keep their readable column instead.
+                .settingsPageMargins(isOnPad: false)
+                .readableContentWidth(Self.padReadableWidth)
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("lc.common.done".loc, action: close)
                     }
                     ToolbarItem(placement: .primaryAction) {
-                        Button {
-                            model.addToHomeScreen(app, style: darkModeIcon ? .Dark : .Light)
-                        } label: {
-                            Image(systemName: "plus.app")
-                        }
-                        .accessibilityLabel("lc.appBanner.addToHomeScreen".loc)
+                        AddToHomeScreenButton(app: app)
                     }
                 }
         }
@@ -39,4 +35,7 @@ struct HomeAppSettingsScreen: View {
     private func close() {
         dismiss()
     }
+
+    /// The widest the settings get on iPad.
+    private static let padReadableWidth = 700.0
 }

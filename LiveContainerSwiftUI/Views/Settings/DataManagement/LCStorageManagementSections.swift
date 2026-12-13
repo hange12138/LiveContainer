@@ -225,13 +225,7 @@ struct LCStorageSummarySection: View {
 }
 
 struct LCInstalledAppsSection: View {
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
-    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
-    private var darkModeIcon: Bool {
-        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
-                                systemIsDark: colorScheme == .dark)
-    }
+    @Environment(\.prefersDarkAppIcons) private var darkModeIcon
     let breakdown: LCStorageBreakdown?
 
     var body: some View {
@@ -259,7 +253,7 @@ struct LCInstalledAppsSection: View {
             LCAppStorageDetailView(appItem: appItem)
         } label: {
             HStack(spacing: 12) {
-                IconImageView(icon: appItem.appModel.appInfo.iconIsDarkIcon(darkModeIcon))
+                IconImageView(icon: appItem.appModel.appInfo.homeScreenIconIsDarkIcon(darkModeIcon) ?? UIImage())
                     .frame(width: 28, height: 28)
 
                 VStack(alignment: .leading, spacing: 2) {
@@ -292,17 +286,11 @@ private struct LCAppStorageSummaryHeaderView: View {
     let appItem: LCAppStorageItem
 
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 58
-    @Environment(\.colorScheme) private var colorScheme
-    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
-    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
-    private var darkModeIcon: Bool {
-        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
-                                systemIsDark: colorScheme == .dark)
-    }
+    @Environment(\.prefersDarkAppIcons) private var darkModeIcon
     
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
-            IconImageView(icon: appItem.appModel.appInfo.iconIsDarkIcon(darkModeIcon))
+            IconImageView(icon: appItem.appModel.appInfo.homeScreenIconIsDarkIcon(darkModeIcon) ?? UIImage())
                 .frame(width: iconSize, height: iconSize)
 
             VStack(alignment: .leading) {
@@ -349,7 +337,6 @@ private struct LCAppStorageDetailView: View {
                         Spacer(minLength: 12)
 
                         Text(formatStorageSize(bundleSize))
-                            .strikethrough(appItem.appModel.appInfo is BuiltInSideStoreAppInfo)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
                     }

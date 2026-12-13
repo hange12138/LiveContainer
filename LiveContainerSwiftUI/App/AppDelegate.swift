@@ -1,6 +1,5 @@
 import UIKit
 import SwiftUI
-import Intents
 
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
         
@@ -30,52 +29,22 @@ import Intents
             LCUtils.appGroupUserDefault.removeObject(forKey: "symbolOffsetCache")
             LCUtils.appGroupUserDefault.setValue(UIDevice.current.buildVersion, forKey: "LCLastIOSBuildVersion")
         }
-
-        // zh 式两件套保活：宿主侧装观察者；游客侧 dylib 按开关部署
-        // （重装后不打开设置页也要部署到位）。宿主自加载时由
-        // LCBootstrap 排除这个 dylib——宿主有本体保活，不需要它。
-        CZFHostKeepAlive.shared.install()
-        CZFHostKeepAlive.syncGuestModule(enabled: UserDefaults.standard.object(forKey: "LCKeepAliveEnabled") as? Bool ?? true)
-
-        // 内置 SideStore 翻译插件的部署（仅二合一包带 base64 资源，
-        // 独立版自动跳过）。
-        LCBundledSideStoreTranslator.sync()
-
+        
         return true
     }
     
-    /// Background download events (resumable downloads, Ann
-    /// 2026-11-24): when iOS relaunches the app to deliver a
-    /// finished background download, hand the completion handler
-    /// to DownloadHelper — it calls it once its session has
-    /// delivered every pending event.
-    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String, completionHandler: @escaping () -> Void) {
-        if identifier == DownloadHelper.backgroundSessionIdentifier {
-            DownloadHelper.backgroundEventsCompletionHandler = completionHandler
-        } else {
-            completionHandler()
-        }
-    }
-
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = SceneDelegate.self
         return configuration
     }
     
-    func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
-        switch intent {
-        case is ViewAppIntent: return ViewAppIntentHandler()
-        default:
-            return nil
-        }
-    }
 }
 
 class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make SceneDelegate conform ObservableObject
     var window: UIWindow?
     /// Which way the scene shows its interface, which an iPad's Home button
-    /// follows: see HomeButtonEdge (old zc SceneDelegate).
+    /// follows: see HomeButtonEdge.
     @Published private(set) var interfaceOrientation = UIInterfaceOrientation.portrait
     private var geometryObservation: NSKeyValueObservation?
 
@@ -91,17 +60,8 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
                 }
             }
         }
-        // Appearance mode: stamp the stored
-        // automatic/light/dark choice onto every
-        // window as scenes connect (and once more on
-        // the next runloop turn, in case SwiftUI's
-        // window lands after willConnectTo).
-        LCAppearance.applyToAllWindows()
-        DispatchQueue.main.async {
-            LCAppearance.applyToAllWindows()
-        }
     }
-    
+
 }
 
 
@@ -113,20 +73,19 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
         options: UIScene.ActivationRequestOptions?,
         errorHandler: ((any Error) -> Void)? = nil
     ) {
+        // Full screen when the window in front is. With several scenes no
+        // window may be key, such as while a restored app window reopens the
+        // main one at launch, and then the options go through as they are.
+        let scenes = connectedScenes.compactMap { $0 as? UIWindowScene }
+        let frontScene = scenes.first { $0.activationState == .foregroundActive && $0.keyWindow != nil }
+            ?? scenes.first { $0.keyWindow != nil }
         var newOptions = options
-        if newOptions == nil {
-            newOptions = UIScene.ActivationRequestOptions()
+        if let frontScene, let frontWindow = frontScene.keyWindow {
+            let fullScreenOptions = options ?? UIScene.ActivationRequestOptions()
+            fullScreenOptions._setRequestFullscreen(frontWindow.bounds == frontScene.screen.bounds)
+            newOptions = fullScreenOptions
         }
-        newOptions!._setRequestFullscreen(UIScreen.main.bounds == self.keyWindow!.bounds)
         self.hook_requestSceneSessionActivation(sceneSession, userActivity: userActivity, options: newOptions, errorHandler: errorHandler)
     }
     
-}
-
-public class ViewAppIntentHandler: NSObject, ViewAppIntentHandling
-{
-    public func provideAppOptionsCollection(for intent: ViewAppIntent, with completion: @escaping (INObjectCollection<App>?, Error?) -> Void)
-    {
-        completion(INObjectCollection(items:[]), nil)
-    }
 }

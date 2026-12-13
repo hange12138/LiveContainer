@@ -36,7 +36,7 @@ struct HomeSearchView: View {
     /// Spotlight's does, and on iPad the Home button goes.
     @State private var isKeyboardUp = false
     /// How tall the sections in iPad's panel are, for the panel to fit them.
-    @State private var padSectionsHeight: CGFloat = 0
+    @State private var padSectionsHeight = 0.0
 
     var body: some View {
         Group {
@@ -122,7 +122,7 @@ struct HomeSearchView: View {
             ZStack(alignment: .top) {
                 closesOnTap
 
-                padPanel(columns: columns, sectionsHeight: Double(max(min(padSectionsHeight, sectionsRoom), 0)))
+                padPanel(columns: columns, sectionsHeight: max(min(padSectionsHeight, sectionsRoom), 0))
                     .frame(width: panelWidth)
                     .padding(.top, HomeDesign.padSearchPanelTop)
 
@@ -156,7 +156,9 @@ struct HomeSearchView: View {
             ScrollView {
                 sections(columns: columns)
                     .padding(.horizontal, HomeDesign.padSearchMargin)
-                    .modifier(PadSectionsHeightReader(height: $padSectionsHeight))
+                    .onGeometryChange(for: CGFloat.self, of: \.size.height) { height in
+                        padSectionsHeight = height
+                    }
             }
             .scrollIndicators(.hidden)
             .scrollDismissesKeyboard(.interactively)
@@ -321,29 +323,6 @@ private struct HomeSearchPanelShadow: UIViewRepresentable {
         override func layoutSubviews() {
             super.layoutSubviews()
             layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cornerRadius).cgPath
-        }
-    }
-}
-
-/// Reads the pad search sections' height: onGeometryChange from
-/// iOS 18, a background geometry reader before that (deployment
-/// target 17.5).
-private struct PadSectionsHeightReader: ViewModifier {
-    @Binding var height: CGFloat
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.onGeometryChange(for: CGFloat.self, of: \.size.height) { newHeight in
-                height = newHeight
-            }
-        } else {
-            content.background {
-                GeometryReader { proxy in
-                    Color.clear
-                        .onAppear { height = proxy.size.height }
-                        .onChange(of: proxy.size.height) { _, newHeight in height = newHeight }
-                }
-            }
         }
     }
 }

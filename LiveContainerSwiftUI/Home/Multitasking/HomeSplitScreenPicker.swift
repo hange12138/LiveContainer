@@ -110,7 +110,7 @@ struct HomeSplitScreenPicker: View {
 
     /// The gap between the two halves, where the divider goes. As in
     /// LCWindowSnapManager.
-    private static let gap = Double(DecoratedAppSceneViewController.splitGap)
+    private static let gap = 10.0
 
     /// Whether the halves are stacked top and bottom, as in portrait.
     private static func stacksVertically(_ size: CGSize) -> Bool {
