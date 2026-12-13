@@ -75,7 +75,16 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView,
                       context: Context) {
         context.coordinator.parent = self
-        context.coordinator.hosting?.rootView = content
+        // Mid-glide (edge page turn while dragging),
+        // replacing rootView rebuilds the pages and
+        // can cancel the dragged icon's gesture,
+        // freezing the drag half-turned. The target
+        // page is adjacent and already rendered;
+        // fresh content applies on the next update
+        // after the glide settles.
+        if context.coordinator.animatingTarget == nil {
+            context.coordinator.hosting?.rootView = content
+        }
         scroll.isScrollEnabled = isScrollEnabled
         layout(scroll, coordinator: context.coordinator,
                animated: true)
@@ -100,8 +109,19 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
                                  max(pageCount - 1, 0)))
             * size.width
         if abs(scroll.contentOffset.x - target) > 1 {
-            scroll.setContentOffset(
-                CGPoint(x: target, y: 0), animated: animated)
+            // One glide per target: updateUIView runs
+            // on every drag-hover render, and re-issuing
+            // setContentOffset(animated:) each time
+            // restarted the page-turn animation under
+            // the finger -- dragging a widget to the
+            // next page froze mid-turn.
+            if coordinator.animatingTarget != target {
+                coordinator.animatingTarget = target
+                scroll.setContentOffset(
+                    CGPoint(x: target, y: 0), animated: animated)
+            }
+        } else {
+            coordinator.animatingTarget = nil
         }
     }
 
@@ -109,6 +129,7 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
         UIScrollViewDelegate {
         var parent: LCHomePagingScrollHost<Content>
         var hosting: UIHostingController<Content>?
+        var animatingTarget: CGFloat?
         init(parent: LCHomePagingScrollHost<Content>) {
             self.parent = parent
         }
@@ -120,9 +141,11 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
         }
         func scrollViewWillBeginDragging(
             _ scroll: UIScrollView) {
+            animatingTarget = nil
             parent.onPagingChanged(true)
         }
         private func settled(_ scroll: UIScrollView) {
+            animatingTarget = nil
             let page = min(
                 max(Int((scroll.contentOffset.x
                          / max(parent.size.width, 1))

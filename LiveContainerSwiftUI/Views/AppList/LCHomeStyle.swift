@@ -3656,9 +3656,14 @@ struct LCHomeResizeArc: View {
     @Environment(\.colorScheme) private var colorScheme
 
     /// The handle view's side: the corner's square
-    /// grown by half the line width each side.
+    /// grown by half the line width each side, but
+    /// never smaller than the arc's own extent —
+    /// on a small folder (corner radius under the
+    /// arc's 19pt stand-off) the stroked round ends
+    /// reached past the view and were cut flat.
     private var side: CGFloat {
-        cornerRadius + LCHomeDesign.resizeHandleLineWidth
+        max(cornerRadius, arcRadius + 1)
+            + LCHomeDesign.resizeHandleLineWidth
     }
     private var arcRadius: CGFloat {
         LCHomeDesign.resizeHandleArcRadius
@@ -3696,14 +3701,16 @@ struct LCHomeResizeArc: View {
             // drag itself refuses touches that start
             // in this square, so the arc owns them.
             .simultaneousGesture(drag)
-            // Placed so the arc's centre is the
-            // tile corner's centre (see shape).
-            .position(x: tileSize.width - cornerRadius
-                      + arcRadius + 1
+            // Placed so the arc's centre stands 19pt
+            // from each tile edge, hugging the corner
+            // itself (old zc), whatever the tile's
+            // corner radius: tying it to the corner
+            // centre pulled the arc inside large
+            // tiles, whose radius outgrows 19pt.
+            .position(x: tileSize.width
                       + LCHomeDesign.resizeHandleLineWidth / 2
                       - side / 2,
-                      y: tileSize.height - cornerRadius
-                      + arcRadius + 1
+                      y: tileSize.height
                       + LCHomeDesign.resizeHandleLineWidth / 2
                       - side / 2)
             .frame(width: tileSize.width, height: tileSize.height,

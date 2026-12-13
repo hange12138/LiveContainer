@@ -507,6 +507,9 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// does not make the ghost and every judgement
     /// jump to the finger.
     private var grabOffset: CGSize = .zero
+    /// Last finger place, for the catch-up below.
+    private var lastFinger: CGPoint = .zero
+    private var catchUpWork: DispatchWorkItem?
     /// The Dock slot the drag hovers, worked out by
     /// the grid (it owns the geometry): an insertion
     /// index, or the slot a full Dock would swap with.
@@ -646,6 +649,20 @@ final class LCHomeDragCoordinator: ObservableObject {
         grabOffset = iconCenter.map {
             CGSize(width: $0.x - location.x, height: $0.y - location.y)
         } ?? .zero
+        lastFinger = location
+        // Menu drag: the finger has already travelled
+        // from the icon when the drag picks it up, so
+        // the offset is large and the icon would trail
+        // that far behind the finger for the whole
+        // drag. As on iOS, it catches up: the offset
+        // decays to zero over ~0.25s, ghost gliding
+        // onto the finger. A normal pickup (offset
+        // within the icon) keeps its grab point.
+        catchUpWork?.cancel()
+        catchUpWork = nil
+        if hypot(grabOffset.width, grabOffset.height) > 40 {
+            scheduleCatchUp()
+        }
         ghost.set(CGPoint(x: location.x + grabOffset.width,
                           y: location.y + grabOffset.height))
         dockHoverIndex = nil
@@ -654,14 +671,42 @@ final class LCHomeDragCoordinator: ObservableObject {
         folderTargetID = nil
     }
 
+    private func scheduleCatchUp() {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.draggingItemID != nil,
+                  self.landing == nil else { return }
+            self.grabOffset = CGSize(
+                width: self.grabOffset.width * 0.72,
+                height: self.grabOffset.height * 0.72)
+            if hypot(self.grabOffset.width,
+                     self.grabOffset.height) < 1 {
+                self.grabOffset = .zero
+            }
+            self.ghost.set(CGPoint(
+                x: self.lastFinger.x + self.grabOffset.width,
+                y: self.lastFinger.y + self.grabOffset.height))
+            if self.grabOffset != .zero {
+                self.scheduleCatchUp()
+            } else {
+                self.catchUpWork = nil
+            }
+        }
+        catchUpWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.016, execute: work)
+    }
+
     func update(location: CGPoint) {
         guard landing == nil else { return }
+        lastFinger = location
         ghost.set(CGPoint(x: location.x + grabOffset.width,
                           y: location.y + grabOffset.height))
     }
 
     func end(location: CGPoint) {
         guard draggingItemID != nil, landing == nil else { return }
+        catchUpWork?.cancel()
+        catchUpWork = nil
         dropLocation = CGPoint(x: location.x + grabOffset.width,
                                y: location.y + grabOffset.height)
         onDrop?()
@@ -708,6 +753,8 @@ final class LCHomeDragCoordinator: ObservableObject {
         if draggingItemID != nil { draggingItemID = nil }
         if landing != nil { landing = nil }
         grabOffset = .zero
+        catchUpWork?.cancel()
+        catchUpWork = nil
         dockHoverIndex = nil
         folderCandidateID = nil
         folderPreviewID = nil

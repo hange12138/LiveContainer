@@ -618,35 +618,6 @@ struct LCAppGridView: View {
         // above does not.
         registerHoverHandler()
         return ZStack {
-            // Empty desktop behind the pages: a long
-            // press there starts edit mode, as on iOS.
-            // It sits under the pages, so icons keep
-            // their own touches and menus; only where
-            // no icon stands does the press land here.
-            Color.clear
-                .contentShape(Rectangle())
-                .onLongPressGesture(minimumDuration: 0.5) {
-                    if !isEditMode, openFolderID == nil {
-                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                        onEnterEditMode()
-                    }
-                }
-                // Editing, a tap on empty desktop ends
-                // edit mode, as on iOS. Icons keep
-                // their own taps (they sit above this),
-                // and an open folder keeps its own
-                // dismissal. The caller ignores a tap
-                // in the first beat after entering, so
-                // the long press that entered edit mode
-                // cannot bounce straight back out on
-                // release.
-                .onTapGesture {
-                    if isEditMode, openFolderID == nil {
-                        onExitEditMode()
-                    }
-                }
-                .accessibilityHidden(true)
-
             // The pages in a row, offset to the one
             // showing. Every page stays in the hierarchy
             // (a handful of pages of icons is cheap), so
@@ -886,7 +857,7 @@ struct LCAppGridView: View {
         } else if showsExtraPage && page == normalPageCount {
             // The fresh page an icon is being dragged
             // to: empty until the drop makes it real.
-            Color.clear
+            blankDesktopLayer
         } else {
             hiddenPage(page - normalPageCount - (showsExtraPage ? 1 : 0))
         }
@@ -909,6 +880,31 @@ struct LCAppGridView: View {
     /// is clean, and edit mode is still a long press
     /// on the blank desktop behind the pages, which
     /// an empty page lets straight through.
+    /// Blank desktop inside each page, under the
+    /// icons: long press starts edit mode, tap ends
+    /// it, as on iOS. It must live inside the page:
+    /// the paging scroll view covers the whole
+    /// screen, so a layer behind it never receives
+    /// the press (blank long press died with the
+    /// native paging host). Icons sit above and
+    /// keep their own touches and menus.
+    private var blankDesktopLayer: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .onLongPressGesture(minimumDuration: 0.5) {
+                if !isEditMode, openFolderID == nil {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onEnterEditMode()
+                }
+            }
+            .onTapGesture {
+                if isEditMode, openFolderID == nil {
+                    onExitEditMode()
+                }
+            }
+            .accessibilityHidden(true)
+    }
+
     private func desktopPage(_ page: Int) -> some View {
         // Resolved once for the whole page: the
         // entries, and the dragged icon's place the
@@ -917,6 +913,7 @@ struct LCAppGridView: View {
         let entries = pageItems(page)
         let previewAnchors = previewAnchorsByID()
         return ZStack {
+            blankDesktopLayer
             ForEach(entries) { entry in
                 // The centre once per cell, for both
                 // the placement and its animation. A
@@ -1023,6 +1020,7 @@ struct LCAppGridView: View {
         let isShowing = normalPageCount + (showsExtraPage ? 1 : 0)
             + hiddenPage == currentPage
         return ZStack {
+            blankDesktopLayer
             ForEach(Array(pageApps.enumerated()), id: \.offset) { index, app in
                 Group {
                     if isHiddenUnlocked {
@@ -1883,22 +1881,21 @@ struct LCAppGridView: View {
                        y: icon.y - layout.iconSize / 2 + cellHeight / 2)
     }
 
-    /// A tile's drawn size spans exactly the icon
-    /// positions it covers: width is the first
-    /// column's icon left edge to the last column's
-    /// icon right edge (icon + column pitch per
-    /// extra column), height the first row's icon
-    /// top to the last row's icon bottom (icon +
-    /// row pitch per extra row, label room inside
-    /// the pitch). On 402x874: 2x2 = 156.55x164.33,
-    /// 4x2 = 341.66x164.33, 4x4 = 341.66x364.99.
+    /// Square-unit tile (iOS widget): both axes use
+    /// the column pitch as the unit, so 2x2 is a
+    /// square whose left/right edges align with the
+    /// two icons it spans and whose top aligns with
+    /// the anchor row's icon top. On 402x874
+    /// (icon 64, column pitch 92.55): 2x2 =
+    /// 156.55x156.55, 4x2 = 341.66x156.55,
+    /// 4x4 = 341.66x341.66.
     private func tileSize(cols: Int, rows: Int) -> CGSize {
         CGSize(
             width: cols > 1
                 ? CGFloat(cols) * cellWidth - (cellWidth - layout.iconSize)
                 : layout.iconSize,
             height: layout.iconSize
-                + CGFloat(max(rows - 1, 0)) * layout.rowPitch)
+                + CGFloat(max(rows - 1, 0)) * cellWidth)
     }
 
     /// The placement centre of an item anchored at
@@ -1910,9 +1907,10 @@ struct LCAppGridView: View {
         var center = cellCenter(index: anchor, page: page)
         center.x += cellWidth * CGFloat(cols - 1) / 2
         // Half the tile's extra height below the
-        // anchor cell's — a row pitch per extra row,
-        // matching tileSize.
-        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
+        // anchor cell's — a column pitch (square
+        // unit) per extra row, matching tileSize,
+        // so the tile top aligns the anchor icon top.
+        center.y += cellWidth * CGFloat(rows - 1) / 2
         return center
     }
 
@@ -1925,7 +1923,7 @@ struct LCAppGridView: View {
                                  page: Int) -> CGPoint {
         var center = slotCenter(index: anchor, page: page)
         center.x += cellWidth * CGFloat(cols - 1) / 2
-        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
+        center.y += cellWidth * CGFloat(rows - 1) / 2
         return center
     }
 
@@ -2090,7 +2088,7 @@ struct LCAppGridView: View {
         guard cols > 1 || rows > 1 else { return location }
         return CGPoint(
             x: location.x - cellWidth * CGFloat(cols - 1) / 2,
-            y: location.y - layout.rowPitch * CGFloat(rows - 1) / 2)
+            y: location.y - cellWidth * CGFloat(rows - 1) / 2)
     }
 
     /// The grid slot nearest a point on the page
@@ -3239,12 +3237,13 @@ struct LCAppGridView: View {
             reflowWorkItem?.cancel()
             reflowWorkItem = nil
             setFolderCandidate(nil)
-            withAnimation(LCHomeDesign.pageSettle) {
-                currentPage = target
-                pagingModel.update(
-                    offset: -CGFloat(target) * screenSize.width,
-                    progress: Double(target))
-            }
+            // No SwiftUI animation here: the scroll
+            // host owns the glide to the new page and
+            // reports offset/progress per frame.
+            // Animating currentPage/pagingModel too
+            // fought the scroll animation and froze
+            // the drag mid-turn.
+            currentPage = target
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
                 onPagingChanged(false)
             }
