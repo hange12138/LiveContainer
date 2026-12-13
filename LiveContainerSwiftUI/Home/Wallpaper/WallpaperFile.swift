@@ -40,7 +40,87 @@ enum WallpaperFile {
     /// iPads, which fills their screens in both orientations, and a tall one
     /// for iPhones. `Scripts/zc/art/wallpaper` renders both.
     static func loadDefault(isPad: Bool) -> UIImage? {
-        UIImage(named: isPad ? "DefaultWallpaperPad" : "DefaultWallpaperPhone")?.preparingForDisplay()
+        if let bundled = UIImage(named: isPad ? "DefaultWallpaperPad" : "DefaultWallpaperPhone") {
+            return bundled.preparingForDisplay()
+        }
+        // The bundled halo PNGs are binary assets that don't always travel
+        // with the source (§58); draw the same halo in code so there's
+        // always a default wallpaper.
+        return haloWallpaper(isPad: isPad).preparingForDisplay()
+    }
+
+    /// The default halo drawn procedurally: near-black base, a soft plum
+    /// backlight, and the arch of light sweeping from Zeus pink on the
+    /// left to violet on the right, matching the bundled artwork's colors.
+    private static func haloWallpaper(isPad: Bool) -> UIImage {
+        let size = isPad ? CGSize(width: 1600, height: 1600) : CGSize(width: 900, height: 1950)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        return UIGraphicsImageRenderer(size: size, format: format).image { renderer in
+            let context = renderer.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            UIColor(red: 0.016, green: 0.012, blue: 0.024, alpha: 1).setFill()
+            context.fill(rect)
+
+            let space = CGColorSpace(name: CGColorSpace.sRGB)!
+            func radial(center: CGPoint, radius: CGFloat, colors: [UIColor], locations: [CGFloat]) {
+                guard let gradient = CGGradient(
+                    colorsSpace: space,
+                    colors: colors.map(\.cgColor) as CFArray,
+                    locations: locations
+                ) else { return }
+                context.drawRadialGradient(
+                    gradient, startCenter: center, startRadius: 0,
+                    endCenter: center, endRadius: radius,
+                    options: [.drawsAfterEndLocation])
+            }
+
+            // Plum backlight behind the middle, and a warm pool at the base.
+            radial(
+                center: CGPoint(x: size.width / 2, y: size.height * 0.42),
+                radius: size.width * 0.95,
+                colors: [UIColor(red: 0.48, green: 0.13, blue: 0.50, alpha: 0.34), .clear],
+                locations: [0, 1])
+            radial(
+                center: CGPoint(x: size.width / 2, y: size.height * 1.02),
+                radius: size.width * 0.9,
+                colors: [UIColor(red: 0.69, green: 0.14, blue: 0.50, alpha: 0.26), .clear],
+                locations: [0, 1])
+
+            // The arch: an ellipse ring stroked with a left-to-right
+            // pink-to-violet gradient, layered wide and faint under a
+            // narrower brighter core so its edges stay soft.
+            let arch = CGRect(
+                x: -size.width * 0.28, y: size.height * 0.06,
+                width: size.width * 1.56, height: size.height * 0.94)
+            let archColors = [
+                UIColor(red: 0.87, green: 0.14, blue: 0.55, alpha: 1),
+                UIColor(red: 0.93, green: 0.23, blue: 0.61, alpha: 1),
+                UIColor(red: 0.79, green: 0.31, blue: 0.82, alpha: 1),
+                UIColor(red: 0.63, green: 0.29, blue: 0.91, alpha: 1),
+                UIColor(red: 0.54, green: 0.24, blue: 0.94, alpha: 1),
+            ]
+            guard let archGradient = CGGradient(
+                colorsSpace: space,
+                colors: archColors.map(\.cgColor) as CFArray,
+                locations: [0, 0.3, 0.55, 0.8, 1]
+            ) else { return }
+            for (width, alpha) in [(size.width * 0.30, 0.10), (size.width * 0.17, 0.16), (size.width * 0.085, 0.34), (size.width * 0.038, 0.55)] {
+                context.saveGState()
+                context.setAlpha(alpha)
+                context.addEllipse(in: arch)
+                context.setLineWidth(width)
+                context.replacePathWithStrokedPath()
+                context.clip()
+                context.drawLinearGradient(
+                    archGradient,
+                    start: CGPoint(x: 0, y: size.height * 0.35),
+                    end: CGPoint(x: size.width, y: size.height * 0.35),
+                    options: [.drawsBeforeStartLocation, .drawsAfterEndLocation])
+                context.restoreGState()
+            }
+        }
     }
 
     /// Makes a wallpaper from a photo's data: the picture decoded for
