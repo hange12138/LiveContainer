@@ -164,7 +164,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // whether the search pill is showing its page
     // dots because the pages just moved.
     @StateObject private var homeDragCoordinator = LCHomeDragCoordinator()
-    @State private var pillDotsVisible = false
     @State private var pillDotsWorkItem: DispatchWorkItem?
     /// A swipe's offset and fractional page: written
     /// by the grid's page swipe, observed only by
@@ -172,7 +171,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// frame re-renders neither this list nor the
     /// grid. (It was @State here, and every frame of
     /// every swipe re-evaluated both trees.)
-    @StateObject private var homePagingModel = LCHomePagingModel()
+    @State private var homePagingModel = LCHomePagingModel()
     // No Settings rebound state: the panel's one
     // close spring overshoots into a briefly
     // swollen gear and settles as the plain icon
@@ -308,9 +307,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// guest window, where the grid's own onChange
     /// can be coalesced away.
     private func syncHomeLayout(with apps: [LCAppModel]) {
-        let visibleAppIDs: [String] = apps.compactMap {
-            $0.appInfo.relativeBundlePath
-        }
+        // Hidden apps included: reconcile prunes
+        // what it is not told about, and hiding an
+        // app must not erase its desktop place
+        // (later icons shifted a page forward).
+        let visibleAppIDs: [String] = (apps + sharedModel.hiddenApps)
+            .compactMap { $0.appInfo.relativeBundlePath }
         // Animated like the grid's own reconcile, so
         // an install finishing under Settings or a
         // guest window still settles its icon in with
@@ -763,9 +765,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         // open; back in a short fade once
                         // the shrink has landed (the grid
                         // calls this at those moments).
+                        // Closing: no opacity fade on
+                        // the Dock's glass — intermediate
+                        // alpha loses the backdrop and
+                        // renders black until it lands.
                         withAnimation(open
                                       ? LCHomeDesign.folderZoom
-                                      : .easeOut(duration: 0.13)) {
+                                      : .linear(duration: 0.01)) {
                             isFolderOpen = open
                         }
                     },
@@ -959,7 +965,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             foregroundColor: .white,
             pageCount: pageCount,
             currentPage: min(homePage, max(pageCount - 1, 0)),
-            showsDots: isHomeEditMode || pillDotsVisible,
+            editShowsDots: isHomeEditMode,
             tapOpensSearch: !isHomeEditMode,
             action: {
                 withAnimation(LCHomeDesign.modeChange) {
@@ -982,7 +988,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(LCHomeDesign.pageSettle) {
                         homePage = page
-                        homePagingModel.progress = Double(page)
+                        homePagingModel.update(progress: Double(page))
                     }
                 }
             }
@@ -1021,9 +1027,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// once) invalidated this list each time for no
     /// change.
     func showPillDots() {
-        if !pillDotsVisible {
-            pillDotsVisible = true
-        }
+        homePagingModel.setDotsVisible(true)
         schedulePillDotsHide()
     }
 
@@ -1031,9 +1035,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// timer while it runs — a long pull must not
     /// lose its dots mid-swipe.
     func holdPillDots() {
-        if !pillDotsVisible {
-            pillDotsVisible = true
-        }
+        homePagingModel.setDotsVisible(true)
         pillDotsWorkItem?.cancel()
         pillDotsWorkItem = nil
     }
@@ -1041,15 +1043,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// The swipe ended: the dots linger a beat, then
     /// the search pill comes back.
     func releasePillDots() {
-        if pillDotsVisible {
+        if homePagingModel.dotsVisible {
             schedulePillDotsHide()
         }
     }
 
     private func schedulePillDotsHide() {
         pillDotsWorkItem?.cancel()
-        let work = DispatchWorkItem {
-            pillDotsVisible = false
+        let work = DispatchWorkItem { [homePagingModel] in
+            homePagingModel.setDotsVisible(false)
         }
         pillDotsWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.4, execute: work)
@@ -3013,7 +3015,7 @@ struct LCHomePillHost: View {
     var foregroundColor: Color = .white
     let pageCount: Int
     let currentPage: Int
-    let showsDots: Bool
+    let editShowsDots: Bool
     let tapOpensSearch: Bool
     let action: () -> Void
     var onLongHold: (() -> Void)? = nil
@@ -3025,7 +3027,7 @@ struct LCHomePillHost: View {
             pageCount: pageCount,
             currentPage: currentPage,
             pageProgress: paging.progress,
-            showsDots: showsDots,
+            showsDots: editShowsDots || paging.dotsVisible,
             tapOpensSearch: tapOpensSearch,
             action: action,
             onLongHold: onLongHold,

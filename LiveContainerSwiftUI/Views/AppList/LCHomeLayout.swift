@@ -426,8 +426,22 @@ final class LCHomeGhostModel: ObservableObject {
 /// per frame instead of the list and grid trees that
 /// used to carry both values as @State.
 final class LCHomePagingModel: ObservableObject {
-    @Published var offset: CGFloat = 0
-    @Published var progress: Double = 0
+    // Plain values + one revision publish per frame:
+    // two @Published writes per swipe frame sent two
+    // invalidations to the row and pill. Readers
+    // observe the object; update() sends once.
+    private(set) var offset: CGFloat = 0
+    private(set) var progress: Double = 0
+    @Published private(set) var dotsVisible = false
+    @Published private var revision = 0
+    func update(offset: CGFloat? = nil, progress: Double? = nil) {
+        if let offset { self.offset = offset }
+        if let progress { self.progress = progress }
+        revision &+= 1
+    }
+    func setDotsVisible(_ visible: Bool) {
+        if dotsVisible != visible { dotsVisible = visible }
+    }
 }
 
 /// The drag diagnostics readout (Settings'

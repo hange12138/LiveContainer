@@ -773,7 +773,6 @@ struct LCHomeSettingsArtwork: View {
     let size: CGFloat
     var isDark = false
 
-    @ObservedObject private var systemIcon = LCHomeSystemSettingsIcon.shared
 
     private static let teeth = 36
 
@@ -787,15 +786,18 @@ struct LCHomeSettingsArtwork: View {
     /// past it.
     @MainActor
     static func uiImage(size: CGFloat, isDark: Bool) -> UIImage {
-        let system = LCHomeSystemSettingsIcon.shared.image(isDark: isDark)
-        let key = "\(size)-\(isDark)-\(system.map { ObjectIdentifier($0).hashValue } ?? 0)"
+        // Drawn artwork wins outright: the private
+        // generation routes hand back wrong variants
+        // (old silver / monochrome) that pass content
+        // checks and cover the measured zc/iOS grey
+        // tile + white double gear. Deterministic
+        // drawn art is the icon, not a stand-in.
+        let key = "\(size)-\(isDark)-drawn"
         if let cached = imageCache[key] {
             return cached
         }
         let image: UIImage
-        if let system {
-            image = system
-        } else if #available(iOS 16.0, *) {
+        if #available(iOS 16.0, *) {
             let renderer = ImageRenderer(
                 content: LCHomeSettingsArtwork(size: size, isDark: isDark))
             renderer.scale = UIScreen.main.scale
@@ -836,25 +838,28 @@ struct LCHomeSettingsArtwork: View {
                     x: (size - gearSize.width) / 2,
                     y: (size - gearSize.height) / 2,
                     width: gearSize.width, height: gearSize.height))
+                let innerConfig = UIImage.SymbolConfiguration(
+                    pointSize: size * 0.38, weight: .regular)
+                if let inner = UIImage(systemName: "gearshape.fill",
+                                       withConfiguration: innerConfig)?
+                    .withTintColor(UIColor(white: isDark ? 0.42 : 0.58,
+                                           alpha: 1),
+                                   renderingMode: .alwaysOriginal) {
+                    let innerSize = inner.size
+                    inner.draw(in: CGRect(
+                        x: (size - innerSize.width) / 2,
+                        y: (size - innerSize.height) / 2,
+                        width: innerSize.width,
+                        height: innerSize.height))
+                }
             }
         }
     }
 
     var body: some View {
-        ZStack {
-            // The drawn stand-in always stands under
-            // the system image: if a route ever hands
-            // back a tile with clear or missing parts
-            // that slipped the content check, the
-            // gear shows through instead of wallpaper
-            // or black.
-            drawnArtwork
-            if let image = systemIcon.image(isDark: isDark) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-            }
-        }
+        // Drawn only (see uiImage): no system image
+        // ever covers the measured double gear.
+        drawnArtwork
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
         .overlay {
@@ -863,7 +868,6 @@ struct LCHomeSettingsArtwork: View {
             RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction)
                 .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.5)
         }
-        .onAppear { systemIcon.load() }
         .accessibilityHidden(true)
     }
 
