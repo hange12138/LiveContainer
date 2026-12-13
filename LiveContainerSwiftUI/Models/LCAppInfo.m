@@ -201,7 +201,19 @@
     // generate and save icon cache to disk
     if(!uiIcon) {
         uiIcon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:isDarkIcon hasBorder:YES];
-        saveCGImage([uiIcon CGImage], cachedIconUrl);
+        // Before iOS 18 there is no dark icon variant:
+        // generateIcon forces the light style there, so
+        // persisting that artwork as LCAppIconDark.png
+        // would poison the cache — after an iOS 18
+        // upgrade it would be served as the dark icon.
+        // Keep it in memory only on those systems.
+        BOOL canPersist = !isDarkIcon;
+        if(@available(iOS 18.0, *)) {
+            canPersist = YES;
+        }
+        if(canPersist) {
+            saveCGImage([uiIcon CGImage], cachedIconUrl);
+        }
     }
     
     // cache icon to memory

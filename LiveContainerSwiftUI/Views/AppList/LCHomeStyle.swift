@@ -1007,16 +1007,6 @@ final class LCHomeWallpaperStore: ObservableObject {
 
     @Published private(set) var image: UIImage?
     @Published private(set) var isCustom = false
-    /// Average luminance (0...1) of the wallpaper as
-    /// shown behind the edit controls (top band) and
-    /// behind the search pill, sampled when the
-    /// wallpaper is set or loaded, so their glyphs
-    /// and text can go black on a bright photo and
-    /// stay white on a dark one. Nil for the default
-    /// wallpaper, which is dark by construction.
-    @Published private(set) var topLuminance: Double?
-    @Published private(set) var pillLuminance: Double?
-
     private var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("LCHomeWallpaper.jpg")
@@ -1030,12 +1020,9 @@ final class LCHomeWallpaperStore: ObservableObject {
         let url = fileURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return }
-            let luminance = Self.sampleLuminance(of: image)
             DispatchQueue.main.async {
                 self?.image = image
                 self?.isCustom = true
-                self?.topLuminance = luminance.top
-                self?.pillLuminance = luminance.pill
             }
         }
     }
@@ -1057,12 +1044,9 @@ final class LCHomeWallpaperStore: ObservableObject {
             if let jpeg = resized.jpegData(compressionQuality: 0.85) {
                 try? jpeg.write(to: self.fileURL, options: .atomic)
             }
-            let luminance = Self.sampleLuminance(of: resized)
             DispatchQueue.main.async {
                 self.image = resized
                 self.isCustom = true
-                self.topLuminance = luminance.top
-                self.pillLuminance = luminance.pill
             }
         }
     }
@@ -1071,85 +1055,8 @@ final class LCHomeWallpaperStore: ObservableObject {
         try? FileManager.default.removeItem(at: fileURL)
         image = nil
         isCustom = false
-        topLuminance = nil
-        pillLuminance = nil
     }
 
-    /// The shown wallpaper's average luminance in the
-    /// two bands the desktop's own chrome stands over:
-    /// the top 60pt (edit capsules) and the search
-    /// pill's band above the Dock. The photo shows
-    /// scaledToFill full screen, so a band's screen
-    /// rows map into the image through the fill crop
-    /// (centred); sampling a 48pt-wide thumbnail's
-    /// rows in those bands is plenty for a black-or-
-    /// white decision and costs nothing per frame —
-    /// it runs once per wallpaper change, off the
-    /// main queue with the decode that feeds it.
-    private static func sampleLuminance(of image: UIImage) -> (top: Double?, pill: Double?) {
-        let screen = UIScreen.main.bounds.size
-        guard screen.width > 0, screen.height > 0,
-              image.size.width > 0, image.size.height > 0 else {
-            return (nil, nil)
-        }
-        let layout = LCHomeDesign.layout(screenSize: screen)
-        let pillCenterY = screen.height - layout.dockInset
-            - layout.dockHeight - layout.pillAboveDock
-        // Band edges as fractions of the screen height.
-        let bands: [(Double, Double)] = [
-            (0, 60 / screen.height),
-            ((pillCenterY - 15) / screen.height,
-             (pillCenterY + 15) / screen.height),
-        ]
-        // scaledToFill crop: a wider image fills the
-        // height (rows map 1:1); a taller one is
-        // centre-cropped vertically.
-        let imageAspect = image.size.width / image.size.height
-        let screenAspect = screen.width / screen.height
-        let visibleFraction = imageAspect >= screenAspect
-            ? 1.0 : Double(imageAspect / screenAspect)
-        let cropTop = (1 - visibleFraction) / 2
-
-        let thumbWidth = 48
-        let thumbHeight = max(1, Int((CGFloat(thumbWidth)
-            * image.size.height / image.size.width).rounded()))
-        var pixels = [UInt8](repeating: 0, count: thumbWidth * thumbHeight * 4)
-        guard let context = CGContext(
-            data: &pixels, width: thumbWidth, height: thumbHeight,
-            bitsPerComponent: 8, bytesPerRow: thumbWidth * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let cgImage = image.cgImage else {
-            return (nil, nil)
-        }
-        context.draw(cgImage, in: CGRect(x: 0, y: 0,
-                                         width: thumbWidth,
-                                         height: thumbHeight))
-        func average(_ band: (Double, Double)) -> Double? {
-            // Image rows run bottom-up in the context;
-            // band fractions run top-down on screen.
-            let topFraction = cropTop + band.0 * visibleFraction
-            let bottomFraction = cropTop + band.1 * visibleFraction
-            let rowFromTop = Int((topFraction * Double(thumbHeight)).rounded(.down))
-            let rowToTop = Int((bottomFraction * Double(thumbHeight)).rounded(.up))
-            let rows = max(rowFromTop, 0)..<min(max(rowToTop, rowFromTop + 1), thumbHeight)
-            guard !rows.isEmpty else { return nil }
-            var sum = 0.0
-            var count = 0
-            for row in rows {
-                let contextRow = thumbHeight - 1 - row
-                for column in 0..<thumbWidth {
-                    let offset = (contextRow * thumbWidth + column) * 4
-                    sum += 0.299 * Double(pixels[offset])
-                        + 0.587 * Double(pixels[offset + 1])
-                        + 0.114 * Double(pixels[offset + 2])
-                    count += 1
-                }
-            }
-            return count > 0 ? sum / Double(count) / 255 : nil
-        }
-        return (average(bands[0]), average(bands[1]))
-    }
 }
 
 /// Full-screen wallpaper behind the home screen: the
@@ -1805,7 +1712,14 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// only the release decision reads it.
     private var edgeDragTranslation: CGFloat = 0
     let iconFrame: CGRect?
-    let isDarkIcon: Bool
+    /// The Settings artwork variant as it stands NOW,
+    /// not as captured when the panel opened: changing
+    /// the appearance inside Settings flips the desktop
+    /// icon behind the panel, and the gear shrinking
+    /// back into it must wear the new variant. The
+    /// close spring publishes progress, so the content
+    /// re-reads this as the shrink runs.
+    var isDarkIcon: Bool { LCAppearance.isDarkIcon }
     var onProgress: ((Double) -> Void)?
     /// The shrink finished: dismiss the host.
     var onFinish: (() -> Void)?
@@ -1833,7 +1747,10 @@ private final class LCSettingsZoomModel: ObservableObject {
 
     init(iconFrame: CGRect?, isDarkIcon: Bool) {
         self.iconFrame = iconFrame
-        self.isDarkIcon = isDarkIcon
+        // isDarkIcon is read live (above); the argument
+        // stays so the presentation keeps handing over
+        // the variant the icon wore when tapped.
+        _ = isDarkIcon
     }
 
     func requestOpen() {
@@ -2502,5 +2419,298 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
     private func smoothstep(from: Double, to: Double, _ value: Double) -> Double {
         let t = min(max((value - from) / (to - from), 0), 1)
         return t * t * (3 - 2 * t)
+    }
+}
+
+// MARK: - Widgets (clock / calendar faces, resize arc)
+
+/// Edit mode's corner resize grabber: a short
+/// glass arc hugging the tile's bottom-right
+/// corner, as the reference shows on zc's clock
+/// widget. Drawn, not a system control, so it
+/// reads the same on every iOS version.
+struct LCHomeResizeArc: View {
+    var body: some View {
+        Canvas { context, size in
+            let radius: CGFloat = 15
+            let center = CGPoint(x: size.width - 6 - radius,
+                                 y: size.height - 6 - radius)
+            var path = Path()
+            path.addArc(center: center, radius: radius,
+                        startAngle: .degrees(8),
+                        endAngle: .degrees(82),
+                        clockwise: false)
+            context.stroke(path,
+                           with: .color(.black.opacity(0.22)),
+                           style: StrokeStyle(lineWidth: 11,
+                                              lineCap: .round))
+            context.stroke(path,
+                           with: .color(.white.opacity(0.8)),
+                           style: StrokeStyle(lineWidth: 10,
+                                              lineCap: .round))
+        }
+        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The clock widget's face: black tile, white
+/// dial, black hands and the orange second hand,
+/// as the reference screenshot stands. Ticks once
+/// a second; the second hand steps like iOS's
+/// clock icon.
+struct LCHomeClockFace: View {
+    let size: CGSize
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { timeline in
+            content(date: timeline.date)
+        }
+        .frame(width: size.width, height: size.height)
+        .background(Color.black)
+        .clipShape(RoundedRectangle(
+            cornerRadius: min(size.width, size.height, 180) * 0.17))
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private func content(date: Date) -> some View {
+        if size.width > size.height * 1.4 {
+            // Medium: dial left, digital time right.
+            HStack(spacing: 0) {
+                dial(date: date)
+                    .frame(width: size.height, height: size.height)
+                digital(date: date)
+                    .frame(maxWidth: .infinity)
+            }
+        } else if size.height > 260 {
+            // Large: dial above, digital below.
+            VStack(spacing: 0) {
+                dial(date: date)
+                    .frame(width: size.width,
+                           height: size.height * 0.78)
+                digital(date: date)
+                    .frame(maxHeight: .infinity)
+            }
+        } else {
+            dial(date: date)
+        }
+    }
+
+    private func digital(date: Date) -> some View {
+        let time = DateFormatter()
+        time.dateFormat = "HH:mm"
+        let day = DateFormatter()
+        day.dateFormat = "M月d日 EEEE"
+        return VStack(spacing: 4) {
+            Text(time.string(from: date))
+                .font(.system(size: min(size.height, 180) * 0.3,
+                              weight: .semibold, design: .rounded))
+                .foregroundStyle(.white)
+            Text(day.string(from: date))
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color(white: 0.75))
+        }
+    }
+
+    private func dial(date: Date) -> some View {
+        let calendar = Calendar.current
+        let second = Double(calendar.component(.second, from: date))
+        let minute = Double(calendar.component(.minute, from: date))
+            + second / 60
+        let hour = Double(calendar.component(.hour, from: date) % 12)
+            + minute / 60
+        return Canvas { context, canvasSize in
+            let side = min(canvasSize.width, canvasSize.height)
+            let center = CGPoint(x: canvasSize.width / 2,
+                                 y: canvasSize.height / 2)
+            let dialRadius = side * 0.44
+            context.fill(
+                Path(ellipseIn: CGRect(
+                    x: center.x - dialRadius, y: center.y - dialRadius,
+                    width: dialRadius * 2, height: dialRadius * 2)),
+                with: .color(.white))
+            // Minute ticks and hour numerals.
+            for tick in 0..<60 {
+                let angle = Double(tick) / 60 * 2 * .pi
+                let outer = dialRadius * 0.97
+                let inner = dialRadius * (tick % 5 == 0 ? 0.88 : 0.92)
+                var path = Path()
+                path.move(to: CGPoint(
+                    x: center.x + CGFloat(sin(angle)) * inner,
+                    y: center.y - CGFloat(cos(angle)) * inner))
+                path.addLine(to: CGPoint(
+                    x: center.x + CGFloat(sin(angle)) * outer,
+                    y: center.y - CGFloat(cos(angle)) * outer))
+                context.stroke(path, with: .color(.black),
+                               lineWidth: tick % 5 == 0 ? 1.6 : 0.8)
+            }
+            if side > 90 {
+                for numeral in 1...12 {
+                    let angle = Double(numeral) / 12 * 2 * .pi
+                    let radius = dialRadius * 0.74
+                    let text = Text("\(numeral)")
+                        .font(.system(size: side * 0.11, weight: .semibold))
+                        .foregroundColor(.black)
+                    context.draw(text, at: CGPoint(
+                        x: center.x + CGFloat(sin(angle)) * radius,
+                        y: center.y - CGFloat(cos(angle)) * radius))
+                }
+            }
+            func hand(fraction: Double, length: CGFloat,
+                      width: CGFloat, color: Color) {
+                let angle = fraction * 2 * .pi
+                var path = Path()
+                path.move(to: center)
+                path.addLine(to: CGPoint(
+                    x: center.x + CGFloat(sin(angle)) * length,
+                    y: center.y - CGFloat(cos(angle)) * length))
+                context.stroke(path, with: .color(color),
+                               style: StrokeStyle(lineWidth: width,
+                                                  lineCap: .round))
+            }
+            hand(fraction: hour / 12, length: dialRadius * 0.52,
+                 width: max(side * 0.035, 2.5), color: .black)
+            hand(fraction: minute / 60, length: dialRadius * 0.78,
+                 width: max(side * 0.028, 2), color: .black)
+            hand(fraction: second / 60, length: dialRadius * 0.86,
+                 width: max(side * 0.012, 1.2),
+                 color: Color(red: 0.98, green: 0.55, blue: 0.1))
+            let hub = max(side * 0.035, 3)
+            context.fill(
+                Path(ellipseIn: CGRect(x: center.x - hub / 2,
+                                       y: center.y - hub / 2,
+                                       width: hub, height: hub)),
+                with: .color(Color(red: 0.98, green: 0.55, blue: 0.1)))
+        }
+    }
+}
+
+/// The calendar widget's face: white tile, red
+/// weekday over the day number, as iOS's calendar
+/// icon and widget stand. Redraws at midnight via
+/// the minute timeline.
+struct LCHomeCalendarFace: View {
+    let size: CGSize
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            face(date: timeline.date)
+        }
+        .frame(width: size.width, height: size.height)
+        .background(colorScheme == .dark
+                    ? Color(red: 0.2, green: 0.2, blue: 0.21)
+                    : Color.white)
+        .clipShape(RoundedRectangle(
+            cornerRadius: min(size.width, size.height, 180) * 0.17))
+        .accessibilityHidden(true)
+    }
+
+    private var primary: Color {
+        colorScheme == .dark ? .white : .black
+    }
+
+    @ViewBuilder
+    private func face(date: Date) -> some View {
+        if size.width > size.height * 1.4 {
+            HStack(spacing: 0) {
+                dateBlock(date: date, side: size.height)
+                    .frame(width: size.width * 0.38)
+                LCHomeMonthGrid(date: date, primary: primary)
+                    .padding(.vertical, 14)
+                    .padding(.trailing, 16)
+            }
+        } else if size.height > 260 {
+            VStack(spacing: 0) {
+                dateBlock(date: date, side: 170)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                LCHomeMonthGrid(date: date, primary: primary)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 18)
+            }
+        } else {
+            dateBlock(date: date, side: min(size.width, size.height))
+        }
+    }
+
+    private func dateBlock(date: Date, side: CGFloat) -> some View {
+        let calendar = Calendar.current
+        let weekday = calendar.component(.weekday, from: date)
+        let day = calendar.component(.day, from: date)
+        let names = ["星期日", "星期一", "星期二", "星期三",
+                     "星期四", "星期五", "星期六"]
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(names[max(min(weekday - 1, 6), 0)])
+                .font(.system(size: side * 0.09, weight: .semibold))
+                .foregroundStyle(Color(red: 0.9, green: 0.2, blue: 0.2))
+            Text("\(day)")
+                .font(.system(size: side * 0.34, weight: .light))
+                .foregroundStyle(primary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if size.width <= size.height * 1.4, size.height <= 260 {
+                Text("今天没有活动")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color(white: 0.55))
+            }
+        }
+        .padding(side * 0.11)
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: .topLeading)
+    }
+}
+
+/// The month grid a medium/large calendar widget
+/// shows beside/under the date (old zc's fallback
+/// when the week ahead is empty): weekday letters,
+/// day numbers, today in a red circle.
+struct LCHomeMonthGrid: View {
+    let date: Date
+    let primary: Color
+
+    var body: some View {
+        let calendar = Calendar.current
+        let month = calendar.component(.month, from: date)
+        let today = calendar.component(.day, from: date)
+        let first = calendar.date(
+            from: calendar.dateComponents([.year, .month], from: date))
+            ?? date
+        let lead = calendar.component(.weekday, from: first) - 1
+        let days = calendar.range(of: .day, in: .month, for: date)?.count ?? 30
+        let cells = lead + days
+        let rows = (cells + 6) / 7
+        let letters = ["日", "一", "二", "三", "四", "五", "六"]
+        return VStack(alignment: .leading, spacing: 6) {
+            Text("\(month)月")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color(red: 0.9, green: 0.2, blue: 0.2))
+            HStack(spacing: 0) {
+                ForEach(0..<7, id: \.self) { column in
+                    Text(letters[column])
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Color(white: 0.55))
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: 0) {
+                    ForEach(0..<7, id: \.self) { column in
+                        let day = row * 7 + column - lead + 1
+                        Text(day >= 1 && day <= days ? "\(day)" : " ")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(day == today ? Color.white : primary)
+                            .frame(maxWidth: .infinity)
+                            .background(
+                                Circle()
+                                    .fill(day == today
+                                          ? Color(red: 0.9, green: 0.2, blue: 0.2)
+                                          : Color.clear)
+                                    .frame(width: 22, height: 22))
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
     }
 }

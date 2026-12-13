@@ -972,64 +972,103 @@ static CGFloat LCSplitRatio = 0.5;
 
 /// A status bar tap never reaches this window as a touch — the
 /// system intercepts the whole status bar band, which the
-/// capsule now overlaps (its top sits a few points inside the
-/// band, just under the clock). So the tap is sorted out here.
-/// Expanded, any status bar tap shrinks the controls and is
-/// consumed, the clock's ground included: the buttons below
-/// the band are precise enough to tap as drawn (32x44 hit
-/// frames, split at the nearest centre), and a tap on the
-/// clock must not run whichever button happens to sit under
-/// its x. The capsule's top 12 points lie in the band, so a
-/// tap aimed at a dot and landing a little high shrinks the
-/// controls instead of running the button — the accepted
-/// price of the clock never maximising (or closing) the
-/// window. With the
-/// small capsule showing under the clock (full screen, or the
-/// top half of a split), a tap in the left stretch — the clock
-/// and the capsule's own ground — expands the controls and is
-/// consumed, the way tapping the clock revealed them before
-/// they became always-showing; without this, aiming at the
-/// capsule and landing a few points high scrolled the guest
-/// to the top instead. A tap further right stays the guest's
-/// scroll-to-top, as in a plain full-screen app.
+/// capsule overlaps (its top sits a few points inside the
+/// band, just under the clock). So the tap is sorted out here,
+/// and only the capsule's own ground in the band is ours: the
+/// clock and the rest of the band neither expand the small
+/// capsule nor shrink the expanded controls — the capsule is
+/// always showing, and the tap stays the guest's scroll-to-top,
+/// as in a plain full-screen app. (Shrinking on an outside tap
+/// still happens for every touch below the band, through the
+/// host observer and the guest's own touch report.)
+///
+/// Telling the capsule's sliver in the band from the clock
+/// above it needs the tap's y: the two share their x stretch,
+/// so x alone cannot separate a tap on the clock from a tap
+/// on a button's top, and guessing by x is what once ran the
+/// green button for a clock tap. The action is only known to
+/// carry xPosition (the private key the old tap-the-clock
+/// reveal read); a yPosition, if the system ever sends one,
+/// is read the same guarded way and range-checked against
+/// the band. Without a y, no band tap is claimed at all: the
+/// capsule's centre and most of its height sit below the
+/// band, where its ordinary hit test — the small window's
+/// own, nearest button centre and all — takes the tap
+/// precisely, and the sliver inside the band scrolls the
+/// guest instead of risking the clock. With a y, a tap inside
+/// the capsule's frame (its horizontal slop included, as
+/// below the band) runs the nearest button expanded, or
+/// expands the small capsule, exactly as the same tap a few
+/// points lower would.
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
-    if (self.view.hidden) return NO;
+    if (self.view.hidden || !self.lightsView) return NO;
+    // While the capsule's menu is up a band tap is neither the
+    // guest's scroll-to-top nor an outside tap shrinking the
+    // controls under the menu; it is simply swallowed, as
+    // before.
     if (self.lightsMenuUp) return YES;
-    // The tap's x, when the action carries it (the private
-    // key the old tap-the-clock reveal read).
+    // Only a capsule standing under the clock owns the band's
+    // exemption: full screen, or the first half of a split
+    // (the top half in portrait, the left in landscape). For
+    // any other window — floating, or the second half — the
+    // band is simply outside its capsule, so expanded
+    // controls shrink for the tap as they do for any outside
+    // touch below the band, and the guest does not scroll.
+    if (!self.isMaximized && self.snapSlot != 1) {
+        if (!self.lightsExpanded) return NO;
+        [self dismissLights];
+        return YES;
+    }
+    CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
+    UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
+    if (windowTop >= 1 || !statusBar || statusBar.isStatusBarHidden) return NO;
     NSNumber *tapX = nil;
+    NSNumber *tapY = nil;
     @try {
         id value = [action valueForKey:@"xPosition"];
         if ([value isKindOfClass:NSNumber.class]) tapX = value;
     } @catch (NSException *exception) {
     }
-    if (self.lightsExpanded) {
-        // No x-segment execution in the band: a tap on the
-        // clock shrinks the controls like a tap anywhere else
-        // in the band, never runs the button under its x.
-        // The buttons themselves keep their precise hit
-        // frames below the band. Consumed either way, so the
-        // guest never scrolls to the top for it.
-        [self dismissLights];
+    @try {
+        id value = [action valueForKey:@"yPosition"];
+        if ([value isKindOfClass:NSNumber.class]) tapY = value;
+    } @catch (NSException *exception) {
+    }
+    // No y, no claim (see above): the clock's ground and the
+    // capsule's sliver are the same x stretch, and the tap
+    // belongs to the guest either way.
+    if (!tapX || !tapY) return NO;
+    CGFloat bandHeight = CGRectGetHeight(statusBar.statusBarFrame);
+    if (tapY.doubleValue < 0 || tapY.doubleValue > bandHeight) return NO;
+    CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
+    // The capsule's own frame vertically — the clock sits
+    // above it — with the same horizontal slop its hit test
+    // allows below the band: 16 expanded, 12 closed.
+    CGFloat slopX = self.lightsExpanded ? LCLightsExpandedSlopX : 12;
+    CGRect capsuleGround = CGRectMake(CGRectGetMinX(capsule) - slopX, CGRectGetMinY(capsule),
+                                      CGRectGetWidth(capsule) + slopX * 2, CGRectGetHeight(capsule));
+    if (!CGRectContainsPoint(capsuleGround, CGPointMake(tapX.doubleValue, tapY.doubleValue))) return NO;
+    if (!self.lightsExpanded) {
+        [self lightsCapsuleTapped];
         return YES;
     }
-    // Only a capsule standing under the clock owns the left
-    // stretch: full screen, or the top half of a split.
-    if (!self.isMaximized && self.snapSlot != 1) return NO;
-    CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
-    UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
-    if (windowTop >= 1 || !statusBar || statusBar.isStatusBarHidden) return NO;
-    // Without the tap's x the whole band is consumed: never
-    // scrolling the guest from the capsule's ground matters
-    // more than keeping the right stretch's scroll-to-top on
-    // such a system.
-    CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
-    // The clock plus the expanded capsule's hit ground and a
-    // margin; follows the capsule when a landscape safe area
-    // pushes it right.
-    CGFloat threshold = MAX(110, CGRectGetMinX(capsule) - 9 + 80 + 12);
-    if (tapX && tapX.doubleValue > threshold) return NO;
-    [self lightsCapsuleTapped];
+    // Expanded: the nearest button by centre x, as the
+    // capsule's hit test splits them below the band. The
+    // buttons' own actions run, so close / minimize / full
+    // screen behave exactly as a tap on the dot itself.
+    [self raiseWindowForTouch];
+    UIButton *nearest = nil;
+    CGFloat nearestDistance = CGFLOAT_MAX;
+    for (UIButton *button in self.trafficButtons) {
+        CGFloat centerX = [self.lightsView convertPoint:button.center toView:nil].x;
+        CGFloat distance = fabs(tapX.doubleValue - centerX);
+        if (distance < nearestDistance) {
+            nearestDistance = distance;
+            nearest = button;
+        }
+    }
+    if (!nearest) return NO;
+    [nearest sendActionsForControlEvents:UIControlEventTouchUpInside];
     return YES;
 }
 

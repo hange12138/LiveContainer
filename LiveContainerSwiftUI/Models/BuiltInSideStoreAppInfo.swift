@@ -44,7 +44,15 @@ final class BuiltInSideStoreAppInfo : LCAppInfo {
         }
         
         ans = UIImage.generateIcon(forBundleURL: URL(fileURLWithPath: bundlePath()), style: isDarkIcon ? .Dark : .Light, hasBorder: true)
-        if let ans {
+        // Same iOS 18 gate as LCAppInfo: before it the
+        // "dark" artwork is really the light icon, and
+        // persisting it would poison the dark cache for
+        // after an iOS 18 upgrade.
+        var canPersist = !isDarkIcon
+        if #available(iOS 18.0, *) {
+            canPersist = true
+        }
+        if let ans, canPersist {
             saveCGImage(ans.cgImage, cachedIconURL)
         }
         

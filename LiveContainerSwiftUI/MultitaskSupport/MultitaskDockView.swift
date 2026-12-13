@@ -3269,7 +3269,12 @@ struct AppIconView: View {
     @State private var isLoading = true
     @EnvironmentObject var dockManager: MultitaskDockManager
     @Environment(\.colorScheme) private var colorScheme
-    private var darkModeIcon: Bool { colorScheme == .dark }
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
     
     private var iconSize: CGFloat {
         return dockManager.adaptiveIconSize
@@ -3353,12 +3358,12 @@ struct AppIconView: View {
         .onAppear {
             loadAppIcon()
         }
-        // Appearance switched: reload so the dock icon
-        // follows light/dark instead of keeping the
-        // variant it first loaded (the cache key
-        // carries the appearance, so this cannot hit
-        // the stale entry).
-        .onChange(of: colorScheme) { _ in
+        // Appearance switched — the setting itself, or
+        // the system under automatic: reload so the dock
+        // icon follows instead of keeping the variant it
+        // first loaded (the cache key carries the
+        // appearance, so this cannot hit the stale entry).
+        .onChange(of: darkModeIcon) { _ in
             loadAppIcon()
         }
         // Long-press closes the app, through the very same path as the
@@ -3425,6 +3430,10 @@ struct AppIconView: View {
             }
             
             DispatchQueue.main.async {
+                // A load for the other variant may have
+                // started while this one was in flight;
+                // the stale answer must not land over it.
+                guard self.darkModeIcon == darkModeIcon else { return }
                 self.isLoading = false
                 if let icon = finalIcon {
                     self.appIcon = icon

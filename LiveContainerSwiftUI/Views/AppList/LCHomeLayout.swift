@@ -32,6 +32,66 @@ struct LCHomeFolder: Codable, Equatable, Identifiable {
     var id: String
     var name: String
     var appIDs: [String]
+    /// 1 for a plain icon-sized tile, 2 for the
+    /// 2x2 large folder (edit mode's corner drag,
+    /// as zc's widget resize). Layouts saved before
+    /// large folders have no size and decode as 1.
+    var size: Int = 1
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, appIDs, size
+    }
+
+    init(id: String, name: String, appIDs: [String], size: Int = 1) {
+        self.id = id
+        self.name = name
+        self.appIDs = appIDs
+        self.size = size
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        appIDs = try container.decode([String].self, forKey: .appIDs)
+        size = try container.decodeIfPresent(Int.self, forKey: .size) ?? 1
+    }
+}
+
+/// One home-screen widget (old zc's clock and
+/// calendar): a kind and a size level -- 2 small
+/// (2x2), 3 medium (4x2), 4 large (4x4), old zc's
+/// HomeWidgetSize. Widgets stand on the desktop like
+/// folders -- dragged, removed with the minus
+/// badge, resized from the corner in edit mode --
+/// but hold no apps and never enter the Dock.
+struct LCHomeWidget: Codable, Equatable, Identifiable {
+    var id: String
+    var kind: String
+    var size: Int = 2
+
+    static let clock = "clock"
+    static let calendar = "calendar"
+
+    var isClock: Bool { kind == Self.clock }
+    var title: String { isClock ? "时钟" : "日历" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, kind, size
+    }
+
+    init(id: String, kind: String, size: Int = 2) {
+        self.id = id
+        self.kind = kind
+        self.size = size
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        kind = try container.decode(String.self, forKey: .kind)
+        size = try container.decodeIfPresent(Int.self, forKey: .size) ?? 2
+    }
 }
 
 /// One place on the home screen or in the Dock: a
@@ -43,6 +103,7 @@ struct LCHomeFolder: Codable, Equatable, Identifiable {
 enum LCHomeLayoutItem: Equatable, Identifiable {
     case app(String)
     case folder(LCHomeFolder)
+    case widget(LCHomeWidget)
     case settings
     case empty(String)
 
@@ -54,6 +115,8 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
             return "app:\(appID)"
         case .folder(let folder):
             return "folder:\(folder.id)"
+        case .widget(let widget):
+            return "widget:\(widget.id)"
         case .settings:
             return "settings"
         case .empty(let slotID):
@@ -69,6 +132,39 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
     var folder: LCHomeFolder? {
         if case .folder(let folder) = self { return folder }
         return nil
+    }
+
+    var widget: LCHomeWidget? {
+        if case .widget(let widget) = self { return widget }
+        return nil
+    }
+
+    /// Grid cells across: a large folder or small
+    /// widget spans two, a medium/large widget the
+    /// whole row, everything else one. Packing
+    /// (below) turns the order into places.
+    var spanCols: Int {
+        switch self {
+        case .folder(let folder):
+            return folder.size >= 2 ? 2 : 1
+        case .widget(let widget):
+            return widget.size >= 3 ? 4 : 2
+        case .app, .settings, .empty:
+            return 1
+        }
+    }
+
+    /// Grid cells down: large folder/small/medium
+    /// two, large widget four, everything else one.
+    var spanRows: Int {
+        switch self {
+        case .folder(let folder):
+            return folder.size >= 2 ? 2 : 1
+        case .widget(let widget):
+            return widget.size >= 4 ? 4 : 2
+        case .app, .settings, .empty:
+            return 1
+        }
     }
 
     var isSettings: Bool {
@@ -87,7 +183,7 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
         switch self {
         case .app, .settings:
             return true
-        case .folder, .empty:
+        case .folder, .widget, .empty:
             return false
         }
     }
@@ -100,10 +196,74 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
             return [appID]
         case .folder(let folder):
             return folder.appIDs
-        case .settings, .empty:
+        case .widget, .settings, .empty:
             return []
         }
     }
+}
+
+/// Turns the layout order into grid places: each
+/// item's anchor slot (its top-left cell, in
+/// row-major slot numbering across pages) with
+/// 2x2 items occupying their block and the items
+/// after them flowing into the free cells around
+/// it, as iOS packs widgets and large folders.
+/// The order itself never changes here -- packing
+/// is derived, so the drag judgement keeps working
+/// in order indices and only rendering and the
+/// nearest-spot search read anchors. A 2x2 item
+/// that would cross a page's last row or column
+/// starts on the next row (or page), leaving the
+/// gap iOS leaves. Returns the anchors parallel
+/// to `items` and the total slots occupied.
+func lcHomePack(items: [LCHomeLayoutItem], columns: Int,
+                rows: Int) -> (anchors: [Int], slotCount: Int) {
+    let perPage = columns * rows
+    var occupied = Set<Int>()
+    var anchors: [Int] = []
+    anchors.reserveCapacity(items.count)
+    // Old zc's HomePageGrid: a 1x1 item takes the
+    // first free cell after the last 1x1 (filling
+    // the cells around blocks), a multi-cell item
+    // the first block that fits whole, its left
+    // edge on an even column -- a 2x2 stands on the
+    // left or right half, a 4-wide fills the row.
+    var lastSingle = -1
+    for item in items {
+        let cols = min(item.spanCols, columns)
+        let spanRows = min(item.spanRows, rows)
+        var anchor = cols == 1 && spanRows == 1 ? lastSingle + 1 : 0
+        while true {
+            let local = anchor % perPage
+            let column = local % columns
+            let row = local / columns
+            if cols > 1, column % 2 != 0 {
+                anchor += 1
+                continue
+            }
+            if column > columns - cols || row > rows - spanRows {
+                anchor += columns - column
+                continue
+            }
+            var fits = true
+            for dy in 0..<spanRows {
+                for dx in 0..<cols
+                where occupied.contains(anchor + dy * columns + dx) {
+                    fits = false
+                }
+            }
+            if fits { break }
+            anchor += 1
+        }
+        for dy in 0..<spanRows {
+            for dx in 0..<cols {
+                occupied.insert(anchor + dy * columns + dx)
+            }
+        }
+        anchors.append(anchor)
+        if cols == 1 && spanRows == 1 { lastSingle = anchor }
+    }
+    return (anchors, (occupied.max() ?? -1) + 1)
 }
 
 // Hand-written Codable (a flat record per item) rather
@@ -112,7 +272,7 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
 // without orphaning layouts already saved.
 extension LCHomeLayoutItem: Codable {
     private enum CodingKeys: String, CodingKey {
-        case kind, appID, folder, slotID
+        case kind, appID, folder, widget, slotID
     }
 
     init(from decoder: Decoder) throws {
@@ -121,6 +281,8 @@ extension LCHomeLayoutItem: Codable {
         switch kind {
         case "folder":
             self = .folder(try container.decode(LCHomeFolder.self, forKey: .folder))
+        case "widget":
+            self = .widget(try container.decode(LCHomeWidget.self, forKey: .widget))
         case "settings":
             self = .settings
         case "empty":
@@ -139,6 +301,9 @@ extension LCHomeLayoutItem: Codable {
         case .folder(let folder):
             try container.encode("folder", forKey: .kind)
             try container.encode(folder, forKey: .folder)
+        case .widget(let widget):
+            try container.encode("widget", forKey: .kind)
+            try container.encode(widget, forKey: .widget)
         case .settings:
             try container.encode("settings", forKey: .kind)
         case .empty(let slotID):
@@ -531,7 +696,7 @@ final class LCHomeLayoutStore: ObservableObject {
                         settingsPlaced = true
                         nextDock.append(item)
                     }
-                case .folder, .empty:
+                case .folder, .widget, .empty:
                     break
                 }
             }
@@ -556,6 +721,8 @@ final class LCHomeLayoutStore: ObservableObject {
                         // and the app stands in its place.
                         next.append(.app(only))
                     }
+                case .widget:
+                    next.append(item)
                 case .settings:
                     if !settingsPlaced {
                         settingsPlaced = true
@@ -651,7 +818,7 @@ final class LCHomeLayoutStore: ObservableObject {
                     items.append(.folder(folder))
                 }
                 result = folder.id
-            case .settings, .empty:
+            case .widget, .settings, .empty:
                 break
             }
         }
@@ -766,6 +933,60 @@ final class LCHomeLayoutStore: ObservableObject {
         }
     }
 
+    /// Adds a widget at the desktop's end (edit
+    /// mode's plus menu, as zc's widget picker
+    /// drops it on the page being edited; the end
+    /// is where a new app lands too, and it can be
+    /// dragged from there).
+    /// Adds a small widget at the front of the page
+    /// showing, as old zc's gallery does; the rest
+    /// reflows around it and overflow spills on.
+    func addWidget(kind: String, page: Int = 0) {
+        update { items, _ in
+            let widget = LCHomeLayoutItem.widget(LCHomeWidget(
+                id: UUID().uuidString, kind: kind, size: 2))
+            let packed = lcHomePack(items: items, columns: 4, rows: 6)
+            if let place = packed.anchors.firstIndex(
+                where: { $0 / 24 >= page }) {
+                items.insert(widget, at: place)
+            } else {
+                items.append(widget)
+            }
+        }
+    }
+
+    /// Removes a widget where it stands (its minus
+    /// badge in edit mode).
+    func removeWidget(widgetID: String) {
+        update { items, _ in
+            items.removeAll { $0.widget?.id == widgetID }
+        }
+    }
+
+    /// A folder's or widget's size from edit mode's
+    /// corner drag (folder 1x1/2x2, widget small/
+    /// medium/large), persisted with the layout.
+    /// Packing reflows the neighbours.
+    func setFolderSize(folderID: String, size: Int) {
+        update { items, _ in
+            guard let place = items.firstIndex(
+                where: { $0.folder?.id == folderID }),
+                  var folder = items[place].folder else { return }
+            folder.size = min(max(size, 1), 2)
+            items[place] = .folder(folder)
+        }
+    }
+
+    func setWidgetSize(widgetID: String, size: Int) {
+        update { items, _ in
+            guard let place = items.firstIndex(
+                where: { $0.widget?.id == widgetID }),
+                  var widget = items[place].widget else { return }
+            widget.size = min(max(size, 2), 4)
+            items[place] = .widget(widget)
+        }
+    }
+
     func folder(withID folderID: String) -> LCHomeFolder? {
         items.compactMap { $0.folder }.first { $0.id == folderID }
     }
@@ -858,7 +1079,12 @@ final class LCHomeLayoutStore: ObservableObject {
                       !items[from].isEmpty else { return }
                 item = items.remove(at: from)
             }
-            while items.count % perPage != 0 {
+            // Pad by packed slots, so a 2x2 item
+            // earlier on the page does not leave the
+            // fresh page starting mid-grid.
+            let rows = max(perPage / 4, 1)
+            while lcHomePack(items: items, columns: 4,
+                             rows: rows).slotCount % perPage != 0 {
                 items.append(.empty(UUID().uuidString))
             }
             items.append(item)
@@ -872,14 +1098,22 @@ final class LCHomeLayoutStore: ObservableObject {
     func removeEmptyPages(perPage: Int) {
         guard perPage > 0 else { return }
         update { items, _ in
+            // By packed place: a page holding only
+            // empty slots (a 2x2 item's block counts
+            // for its page) loses those slots.
+            let rows = max(perPage / 4, 1)
+            let packed = lcHomePack(items: items, columns: 4, rows: rows)
+            var livePages = Set<Int>()
+            for (index, item) in items.enumerated() where !item.isEmpty {
+                livePages.insert(packed.anchors[index] / perPage)
+            }
             var next: [LCHomeLayoutItem] = []
-            var index = 0
-            while index < items.count {
-                let page = Array(items[index..<min(index + perPage, items.count)])
-                if !page.allSatisfy({ $0.isEmpty }) {
-                    next.append(contentsOf: page)
+            for (index, item) in items.enumerated() {
+                if item.isEmpty,
+                   !livePages.contains(packed.anchors[index] / perPage) {
+                    continue
                 }
-                index += perPage
+                next.append(item)
             }
             while let last = next.last, last.isEmpty {
                 next.removeLast()

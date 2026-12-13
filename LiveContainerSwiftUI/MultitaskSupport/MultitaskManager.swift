@@ -223,6 +223,13 @@ private struct SplitScreenPickerView: View {
 private struct SplitScreenPickerCell: View {
     let app: LCAppModel
     @State private var icon: UIImage?
+    @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -245,15 +252,17 @@ private struct SplitScreenPickerCell: View {
                 .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        .onAppear {
-            guard icon == nil else { return }
+        // Keyed on the variant, so an appearance change
+        // while the picker is up reloads the other
+        // artwork instead of keeping the first load.
+        .task(id: darkModeIcon) {
             let appInfo = app.appInfo
-            let darkIcon = LCAppearance.isDarkIcon
-            DispatchQueue.global(qos: .userInitiated).async {
-                let loaded = appInfo.iconIsDarkIcon(darkIcon)
-                DispatchQueue.main.async {
-                    icon = loaded
-                }
+            let darkIcon = darkModeIcon
+            let loaded = await Task.detached(priority: .userInitiated) {
+                appInfo.iconIsDarkIcon(darkIcon)
+            }.value
+            if !Task.isCancelled {
+                icon = loaded
             }
         }
     }

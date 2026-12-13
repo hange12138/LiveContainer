@@ -61,6 +61,13 @@ struct LCAppGridActions {
 /// until the next one.
 struct LCHomeGridSnapshot {
     let items: [LCHomeLayoutItem]
+    /// Each item's packed anchor slot (see
+    /// lcHomePack), parallel to items, and the
+    /// total slots the packing occupies: a 2x2
+    /// folder or widget anchors at its block's
+    /// top-left and the order flows around it.
+    let anchors: [Int]
+    let slotCount: Int
     let appByID: [String: LCAppModel]
     /// Desktop place by item id.
     let indexByID: [String: Int]
@@ -328,7 +335,7 @@ struct LCAppGridView: View {
             case .folder(var folder):
                 folder.appIDs = folder.appIDs.filter { byID[$0] != nil }
                 return folder.appIDs.isEmpty ? nil : .folder(folder)
-            case .settings, .empty:
+            case .widget, .settings, .empty:
                 return item
             }
         }
@@ -341,7 +348,11 @@ struct LCAppGridView: View {
         for item in layoutStore.dockItems where itemByID[item.id] == nil {
             itemByID[item.id] = item
         }
-        return LCHomeGridSnapshot(items: resolved, appByID: byID,
+        let packed = lcHomePack(items: resolved, columns: columns,
+                                rows: rows)
+        return LCHomeGridSnapshot(items: resolved, anchors: packed.anchors,
+                                  slotCount: packed.slotCount,
+                                  appByID: byID,
                                   indexByID: indexByID, itemByID: itemByID)
     }
 
@@ -370,7 +381,8 @@ struct LCAppGridView: View {
         // from the moment the install starts, even
         // when that slot opens a fresh page (old zc
         // HomeScreenModel.pageCount).
-        let count = items.count + (installingProgress != nil ? 1 : 0)
+        let count = snapshot.slotCount
+            + (installingProgress != nil ? 1 : 0)
         return max(1, (count + perPage - 1) / perPage)
     }
 
@@ -384,9 +396,11 @@ struct LCAppGridView: View {
 
     /// The same count for the search pill's dots,
     /// computed by the caller that owns the pill.
-    static func pageCount(itemCount: Int, hiddenCount: Int, hiddenVisible: Bool, screenSize: CGSize) -> Int {
-        let perPage = 4 * LCHomeDesign.rows(screenSize: screenSize)
-        let normal = max(1, (itemCount + perPage - 1) / perPage)
+    static func pageCount(items: [LCHomeLayoutItem], hiddenCount: Int, hiddenVisible: Bool, screenSize: CGSize) -> Int {
+        let rows = LCHomeDesign.rows(screenSize: screenSize)
+        let perPage = 4 * rows
+        let slots = lcHomePack(items: items, columns: 4, rows: rows).slotCount
+        let normal = max(1, (slots + perPage - 1) / perPage)
         let hidden = hiddenVisible && hiddenCount > 0 ? (hiddenCount + perPage - 1) / perPage : 0
         return normal + hidden
     }
@@ -816,14 +830,13 @@ struct LCAppGridView: View {
         // preview centres shift around — each cell
         // used to search the layout for it again.
         let entries = pageItems(page)
-        let dragIndex = dragCoordinator.draggingItemID
-            .flatMap { snapshot.indexByID[$0] }
+        let previewAnchors = previewAnchorsByID()
         return ZStack {
             ForEach(entries) { entry in
                 // The centre once per cell, for both
                 // the placement and its animation.
                 let center = previewCellCenter(index: entry.index, page: page,
-                                               dragIndex: dragIndex)
+                                               previewAnchors: previewAnchors)
                 itemCell(entry.item, index: entry.index, page: page)
                     .id(entry.item.id)
                     .transition(.opacity
@@ -845,7 +858,7 @@ struct LCAppGridView: View {
                     .transition(.opacity
                         .combined(with: .scale(scale: 0.8)))
                     .id("installing")
-                    .position(cellCenter(index: items.count, page: page))
+                    .position(cellCenter(index: snapshot.slotCount, page: page))
             }
         }
         .frame(width: screenSize.width, height: screenSize.height)
@@ -864,13 +877,12 @@ struct LCAppGridView: View {
     /// This page's items with their layout indices,
     /// empty slots left out (they render nothing).
     private func pageItems(_ page: Int) -> [PageEntry] {
-        let start = page * perPage
-        let end = min(start + perPage, items.count)
-        guard start < end else { return [] }
-        return (start..<end).compactMap { index in
-            items[index].isEmpty
-                ? nil
-                : PageEntry(index: index, item: items[index])
+        items.enumerated().compactMap { index, item in
+            guard !item.isEmpty,
+                  snapshot.anchors[index] / perPage == page else {
+                return nil
+            }
+            return PageEntry(index: index, item: item)
         }
     }
 
@@ -878,7 +890,7 @@ struct LCAppGridView: View {
     /// slot (just past the last item) is on this page.
     private func installingEntry(page: Int) -> Double? {
         guard let installingProgress,
-              items.count / perPage == page else { return nil }
+              snapshot.slotCount / perPage == page else { return nil }
         return installingProgress
     }
 
@@ -983,7 +995,11 @@ struct LCAppGridView: View {
                             && page == currentPage,
                         artworkScale: mergeScale(item: item,
                                                  isMergeTarget: isMergeTarget))
-        .frame(width: cellWidth, height: cellHeight)
+        .frame(width: cellWidth * CGFloat(item.spanCols),
+               height: item.spanRows > 1
+                   ? layout.rowPitch * CGFloat(item.spanRows - 1)
+                       + cellHeight
+                   : cellHeight)
         // The glass of the folder that would form,
         // grown out behind the target icon, at full
         // size from the candidate's first moment: a
@@ -1061,6 +1077,8 @@ struct LCAppGridView: View {
                            isFolderCandidate: isFolderCandidate,
                            isJiggling: isJiggling,
                            artworkScale: artworkScale)
+            case .widget(let widget):
+                widgetCell(widget, isJiggling: isJiggling)
             case .settings:
                 settingsCell(isDragging: isDragging,
                              isFolderCandidate: isFolderCandidate,
@@ -1191,10 +1209,16 @@ struct LCAppGridView: View {
                             isJiggling: Bool = false,
                             artworkScale: CGFloat = 1) -> some View {
         let folderApps = folder.appIDs.compactMap { appByID[$0] }
+        let span = folder.size >= 2 ? 2 : 1
+        let tile = tileSize(cols: span, rows: span)
         let content = VStack(spacing: LCHomeDesign.labelSpacing) {
             // The tile alone grows as a merge target;
-            // the name and minus badge stay put.
-            LCHomeFolderTile(apps: folderApps, iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
+            // the name and minus badge stay put. A
+            // large folder's tile is the 2x2 block,
+            // its minis scaled with it.
+            LCHomeFolderTile(apps: folderApps, iconSize: tile.width,
+                            tileHeight: tile.height,
+                            darkModeIcon: darkModeIcon)
                 .scaleEffect(artworkScale)
             Text(folder.name)
                 .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
@@ -1270,12 +1294,133 @@ struct LCAppGridView: View {
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
-                .offset(x: (cellWidth - layout.iconSize) / 2 - 8, y: -8)
+                .offset(x: (cellWidth * CGFloat(span) - tile.width) / 2 - 8,
+                        y: -8)
                 .transition(.scale(scale: 0.4).combined(with: .opacity))
                 .accessibilityLabel(Text("解散文件夹"))
             }
         }
+        .overlay(alignment: .bottomTrailing) {
+            if isEditMode {
+                resizeHandle(level: span, minLevel: 1, maxLevel: 2) { newSpan in
+                    withAnimation(LCHomeDesign.reflow) {
+                        layoutStore.setFolderSize(folderID: folder.id,
+                                                  size: newSpan)
+                    }
+                }
+                .offset(x: -(cellWidth * CGFloat(span) - tile.width) / 2 + 6,
+                        y: -(LCHomeDesign.labelSpacing
+                             + LCHomeDesign.labelLineHeight) + 6)
+            }
+        }
         .lcHomeJiggle(isActive: isJiggling, seed: lcHomeStableSeed(folder.id))
+    }
+
+    /// A widget standing on the desktop: its face,
+    /// its name under it, the minus badge removing
+    /// it and the corner arc resizing it in edit
+    /// mode, as zc's widgets stand. A tap does
+    /// nothing (zc's clock/calendar are faces, not
+    /// doors); a long press offers edit/remove.
+    private func widgetCell(_ widget: LCHomeWidget,
+                            isJiggling: Bool) -> some View {
+        let span = widget.size >= 3 ? 4 : 2
+        let tile = tileSize(cols: span,
+                            rows: widget.size >= 4 ? 4 : 2)
+        let content = VStack(spacing: LCHomeDesign.labelSpacing) {
+            Group {
+                if widget.isClock {
+                    LCHomeClockFace(size: tile)
+                } else {
+                    LCHomeCalendarFace(size: tile)
+                }
+            }
+            Text(widget.title)
+                .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
+                .foregroundStyle(.white)
+                .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                .lineLimit(1)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
+        }
+        .contentShape(Rectangle())
+        .accessibilityLabel(Text(widget.title))
+
+        return Group {
+            if isEditMode {
+                content
+            } else {
+                content
+                    .contextMenu {
+                        Button(action: onEnterEditModeAfterMenu) {
+                            Label("编辑主屏幕", systemImage: "pencil")
+                        }
+                        Button(role: .destructive) {
+                            withAnimation(LCHomeDesign.reflow) {
+                                layoutStore.removeWidget(widgetID: widget.id)
+                            }
+                        } label: {
+                            Label("移除小组件", systemImage: "minus.circle")
+                        }
+                    }
+                    .onDrag {
+                        dragCoordinator.offerMenuDrag(itemID: "widget:\(widget.id)")
+                        return LCHomeMenuDrag.provider()
+                    } preview: {
+                        Color.clear.frame(width: 1, height: 1)
+                    }
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if isEditMode {
+                Button {
+                    withAnimation(LCHomeDesign.reflow) {
+                        layoutStore.removeWidget(widgetID: widget.id)
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
+                        .background(Color(white: 0.85), in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .offset(x: (cellWidth * CGFloat(span) - tile.width) / 2 - 8,
+                        y: -8)
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
+                .accessibilityLabel(Text("移除小组件"))
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if isEditMode {
+                resizeHandle(level: widget.size, minLevel: 2, maxLevel: 4) { newSize in
+                    withAnimation(LCHomeDesign.reflow) {
+                        layoutStore.setWidgetSize(widgetID: widget.id,
+                                                  size: newSize)
+                    }
+                }
+                .offset(x: -(cellWidth * CGFloat(span) - tile.width) / 2 + 6,
+                        y: -(LCHomeDesign.labelSpacing
+                             + LCHomeDesign.labelLineHeight) + 6)
+            }
+        }
+        .lcHomeJiggle(isActive: isJiggling, seed: lcHomeStableSeed(widget.id))
+    }
+
+    /// Edit mode's corner resize arc, the glass
+    /// grabber at a large tile's bottom-right as
+    /// the reference shows on zc's clock: dragging
+    /// it out grows the tile to 2x2, dragging it
+    /// in shrinks it back to 1x1, snapping at the
+    /// halfway travel. Its own high-priority drag
+    /// so the cell's move drag never takes it.
+    private func resizeHandle(level: Int, minLevel: Int,
+                              maxLevel: Int,
+                              onResize: @escaping (Int) -> Void)
+        -> some View {
+        LCHomeResizeHandle(level: level, minLevel: minLevel,
+                           maxLevel: maxLevel, onResize: onResize)
     }
 
     // MARK: Dragging (edit mode)
@@ -1306,6 +1451,42 @@ struct LCAppGridView: View {
                        y: icon.y - layout.iconSize / 2 + cellHeight / 2)
     }
 
+    /// A 2x2 tile's drawn size: two columns wide
+    /// less the cell slack, and from the first
+    /// row's icon top to the second row's icon
+    /// bottom, as the reference screenshot's clock
+    /// stands. A 1x1 tile is the icon size.
+    private func tileSize(cols: Int, rows: Int) -> CGSize {
+        guard cols > 1 || rows > 1 else {
+            return CGSize(width: layout.iconSize, height: layout.iconSize)
+        }
+        return CGSize(
+            width: CGFloat(cols) * cellWidth - (cellWidth - layout.iconSize),
+            height: CGFloat(rows - 1) * layout.rowPitch + layout.iconSize)
+    }
+
+    /// The placement centre of an item anchored at
+    /// `anchor`: the anchor cell's centre shifted
+    /// half a block right and down, so the whole
+    /// cell (tile over label) stands over its block.
+    private func blockCellCenter(anchor: Int, cols: Int, rows: Int,
+                                 page: Int) -> CGPoint {
+        var center = cellCenter(index: anchor, page: page)
+        center.x += cellWidth * CGFloat(cols - 1) / 2
+        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
+        return center
+    }
+
+    /// The tile centre of an item anchored at
+    /// `anchor` (the judgement centre).
+    private func blockIconCenter(anchor: Int, cols: Int, rows: Int,
+                                 page: Int) -> CGPoint {
+        var center = slotCenter(index: anchor, page: page)
+        center.x += cellWidth * CGFloat(cols - 1) / 2
+        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
+        return center
+    }
+
     /// Where an icon actually shows right now: the
     /// icon centre of its preview position, which
     /// the make-way preview may have shifted a
@@ -1314,10 +1495,16 @@ struct LCAppGridView: View {
     /// same preview order through nearestSpot.
     private func visualCenter(index: Int, page: Int,
                               dragIndex: Int? = nil) -> CGPoint {
-        let cell = previewCellCenter(index: index, page: page,
-                                     dragIndex: dragIndex)
+        let cell = previewCellCenter(index: index, page: page)
+        let item = index < items.count ? items[index] : nil
+        let cols = item?.spanCols ?? 1
+        let rows = item?.spanRows ?? 1
+        let cellH = rows > 1
+            ? layout.rowPitch * CGFloat(rows - 1) + cellHeight
+            : cellHeight
         return CGPoint(x: cell.x,
-                       y: cell.y - cellHeight / 2 + layout.iconSize / 2)
+                       y: cell.y - cellH / 2
+                           + tileSize(cols: cols, rows: rows).height / 2)
     }
 
     /// The layout as the drag preview shows it, old
@@ -1372,12 +1559,28 @@ struct LCAppGridView: View {
         let row = min(max(Int(((location.y - first.y)
                                / layout.rowPitch).rounded()), 0),
                       rows - 1)
-        let previewIndex = currentPage * perPage
-            + row * columns + column
+        let slot = currentPage * perPage + row * columns + column
         let preview = previewItems(draggingID: draggingID)
-        guard previewIndex < preview.count else { return nil }
-        return (preview[previewIndex], previewIndex,
-                slotCenter(index: previewIndex, page: currentPage))
+        let packed = lcHomePack(items: preview, columns: columns,
+                                rows: rows)
+        // The preview item whose block covers the
+        // nearest cell: a 2x2 folder or widget is
+        // the spot from any of its four cells, with
+        // its block centre as the judged centre.
+        for (index, item) in preview.enumerated() {
+            let anchor = packed.anchors[index]
+            guard anchor / perPage == currentPage else { continue }
+            let anchorColumn = (anchor % perPage) % columns
+            let anchorRow = (anchor % perPage) / columns
+            if column >= anchorColumn, column < anchorColumn + item.spanCols,
+               row >= anchorRow, row < anchorRow + item.spanRows {
+                return (item, index,
+                        blockIconCenter(anchor: anchor, cols: item.spanCols,
+                                        rows: item.spanRows,
+                                        page: currentPage))
+            }
+        }
+        return nil
     }
 
     /// Whether the dragged icon's centre is over the
@@ -1385,10 +1588,22 @@ struct LCAppGridView: View {
     /// zc's isOverIcon: within mergeZone of an icon's
     /// size of its centre, across and down.
     private func isOverIcon(_ center: CGPoint,
-                            at location: CGPoint) -> Bool {
-        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
-        return abs(location.x - center.x) <= reach
-            && abs(location.y - center.y) <= reach
+                            at location: CGPoint,
+                            item: LCHomeLayoutItem? = nil) -> Bool {
+        // A multi-cell target's middle is its whole
+        // block less a margin, so holding over the
+        // large folder anywhere near its centre
+        // folds in.
+        let cols = item?.spanCols ?? 1
+        let rows = item?.spanRows ?? 1
+        let reachX = cols > 1
+            ? cellWidth * CGFloat(cols) * 0.4
+            : layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        let reachY = rows > 1
+            ? layout.rowPitch * CGFloat(rows) * 0.4
+            : layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        return abs(location.x - center.x) <= reachX
+            && abs(location.y - center.y) <= reachY
     }
 
     /// The place a drop would land, old zc's
@@ -1439,11 +1654,13 @@ struct LCAppGridView: View {
         }
         let before = index
         let after = index + 1
-        if isOverIcon(spot.center, at: location),
+        if isOverIcon(spot.center, at: location, item: spot.item),
            let hoverIndex, hoverIndex == before || hoverIndex == after {
             return hoverIndex
         }
-        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        let reach = spot.item.spanRows > 1
+            ? layout.rowPitch * CGFloat(spot.item.spanRows) * 0.4
+            : layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
         let spotMergeable = spot.item.appID != nil
             || spot.item.folder != nil
         let draggedMergeable =
@@ -1458,63 +1675,52 @@ struct LCAppGridView: View {
         return location.x < spot.center.x ? before : after
     }
 
-    /// The slot a neighbor stands in while a drag
-    /// previews landing at hoverIndex: everything
-    /// between the dragged icon's place and the
-    /// hovered place shifts one slot toward the gap.
-    /// An icon coming from the Dock, or let out of a
-    /// folder, has no desktop place, so everything
-    /// from the hovered place on shifts one slot to
-    /// make room. While a folder candidate is held
-    /// the preview stays exactly as displayed — old
-    /// zc keeps its preview layout and cancels only
-    /// the pending reflow — so the target stands
-    /// where the finger sees it instead of sliding
-    /// back to its slot. (The candidate freezes the
-    /// preview by scheduleReflow refusing to move
-    /// hoverIndex while one is held; this reads the
-    /// hoverIndex that stands.)
-    private func previewSlotIndex(index: Int, page: Int,
-                                  dragIndex: Int? = nil) -> Int {
+    /// The preview's packed anchors by item id:
+    /// the preview order (previewItems) packed the
+    /// same way the standing layout packs, so a
+    /// neighbour making room travels to its packed
+    /// place around a 2x2 block instead of shifting
+    /// one slot into it. Standing still (no drag,
+    /// no hover yet, over the Dock, landing) the
+    /// preview is the layout as it stands -- and
+    /// while a folder candidate is held the hover
+    /// stands frozen (scheduleReflow refuses to
+    /// move it), so the target stays where the
+    /// finger sees it.
+    private func previewAnchorsByID() -> [String: Int] {
         guard dragCoordinator.isDragging,
               dragCoordinator.dockHoverIndex == nil,
               dragCoordinator.landing == nil,
-              let hoverIndex, !items.isEmpty else { return index }
-        if dragCoordinator.source == .dock
-            || (dragCoordinator.source.folderID != nil && folderLetOut) {
-            if page == currentPage, index >= hoverIndex {
-                return index + 1
-            }
-        } else if dragCoordinator.source == .desktop,
-                  // The caller that walks a whole page
-                  // passes the dragged place it resolved
-                  // once; a lone judgement looks it up
-                  // in the snapshot's table. Either way
-                  // no cell searches the layout again.
-                  let dragIndex = dragIndex
-                    ?? dragCoordinator.draggingItemID
-                        .flatMap({ snapshot.indexByID[$0] }),
-                  index != dragIndex, page == currentPage {
-            let hover = min(hoverIndex, items.count - 1)
-            if dragIndex < hover, index > dragIndex, index <= hover {
-                return index - 1
-            } else if hover < dragIndex, index >= hover, index < dragIndex {
-                return index + 1
-            }
+              hoverIndex != nil,
+              let draggingID = dragCoordinator.draggingItemID else {
+            return Dictionary(uniqueKeysWithValues:
+                zip(items.map { $0.id }, snapshot.anchors))
         }
-        return index
+        let preview = previewItems(draggingID: draggingID)
+        let packed = lcHomePack(items: preview, columns: columns,
+                                rows: rows)
+        return Dictionary(uniqueKeysWithValues:
+            zip(preview.map { $0.id }, packed.anchors))
     }
 
     /// Where placement puts a cell: its preview
-    /// slot's centre. A preview across the page
-    /// boundary reads as sliding off the page's edge
-    /// (the wrap term), as the offset rendering did.
+    /// anchor's block centre. A preview across the
+    /// page boundary reads as sliding off the
+    /// page's edge (the wrap term), as the offset
+    /// rendering did.
     private func previewCellCenter(index: Int, page: Int,
-                                   dragIndex: Int? = nil) -> CGPoint {
-        let preview = previewSlotIndex(index: index, page: page,
-                                       dragIndex: dragIndex)
-        var center = cellCenter(index: preview, page: page)
-        let wrap = preview / perPage - index / perPage
+                                   previewAnchors: [String: Int]? = nil)
+        -> CGPoint {
+        let item = index < items.count ? items[index] : nil
+        let anchor = item.flatMap {
+            (previewAnchors ?? previewAnchorsByID())[$0.id]
+        } ?? (index < snapshot.anchors.count
+              ? snapshot.anchors[index] : index)
+        var center = blockCellCenter(anchor: anchor,
+                                     cols: item?.spanCols ?? 1,
+                                     rows: item?.spanRows ?? 1,
+                                     page: page)
+        let wrap = anchor / perPage - page
         center.x += CGFloat(wrap) * CGFloat(columns) * cellWidth
         return center
     }
@@ -1750,7 +1956,7 @@ struct LCAppGridView: View {
         let spotMergeable = spot.map {
             $0.item.appID != nil || $0.item.folder != nil
         } ?? false
-        let over = spot.map { isOverIcon($0.center, at: location) }
+        let over = spot.map { isOverIcon($0.center, at: location, item: $0.item) }
             ?? false
         let blockedHit = spot.flatMap { $0.item.folder?.id } != nil
             && spot?.item.folder?.id == blockedMergeFolderID
@@ -1794,7 +2000,8 @@ struct LCAppGridView: View {
                                      draggingID: draggingID),
               spot.item.id != draggingID,
               spot.item.appID != nil || spot.item.folder != nil,
-              isOverIcon(spot.center, at: location) else {
+              isOverIcon(spot.center, at: location,
+                         item: spot.item) else {
             return nil
         }
         return spot.item.id
@@ -2305,33 +2512,28 @@ struct LCAppGridView: View {
             intoDock = true
         } else if let folderTarget, draggedAppID != nil,
                   let targetIndex = snapshot.indexByID[folderTarget] {
-            if sourceFolderID != nil {
-                // Let out of a folder, the commit first
-                // inserts the icon after that folder,
-                // shifting places unpredictably; the
-                // tile as it stands is the aim point.
-                landingCenter = visualCenter(index: targetIndex, page: currentPage)
-            } else {
-                // The folder stands where the target
-                // stands once the dragged icon's own
-                // place is removed from before it.
-                let dragIndex = snapshot.indexByID[draggingID]
-                let finalIndex = targetIndex
-                    - ((dragIndex ?? targetIndex) < targetIndex ? 1 : 0)
-                landingCenter = landingSlotCenter(index: finalIndex)
-            }
+            // The tile as it stands in the frozen
+            // preview is the aim point (a large
+            // folder's block centre included).
+            landingCenter = visualCenter(index: targetIndex, page: currentPage)
             intoFolder = true
         } else if onExtraPage {
             // The first slot of the fresh page, which
             // is the page showing.
             landingCenter = slotCenter(index: currentPage * perPage,
                                        page: currentPage)
-        } else if location.y < dockTop - 10, let hover {
-            let finalIndex = letOutFinalIndex
-                ?? (source == .dock
-                    ? hover
-                    : min(hover, max(items.count - 1, 0)))
-            landingCenter = landingSlotCenter(index: finalIndex)
+        } else if location.y < dockTop - 10, hover != nil {
+            // The dragged item's packed place in the
+            // preview order is where it lands (its
+            // block centre for a 2x2).
+            if let anchor = previewAnchorsByID()[draggingID] {
+                let dragged = snapshot.itemByID[draggingID]
+                landingCenter = blockIconCenter(
+                    anchor: anchor, cols: dragged?.spanCols ?? 1,
+                    rows: dragged?.spanRows ?? 1, page: currentPage)
+                landingCenter.x += CGFloat(anchor / perPage - currentPage)
+                    * CGFloat(columns) * cellWidth
+            }
         } else if let sourceFolderID, folderLetOut,
                   let folderIndex = snapshot.indexByID["folder:\(sourceFolderID)"] {
             landingCenter = visualCenter(index: folderIndex, page: currentPage)
@@ -2451,18 +2653,6 @@ struct LCAppGridView: View {
                 openFolder(folder, editing: isEditMode)
             }
         }
-    }
-
-    /// An icon centre for a landing slot, in the
-    /// showing page's coordinates: a slot on the
-    /// next page sits off the right edge by the same
-    /// wrap the preview slides by, so the ghost
-    /// flies out the way the neighbors made room.
-    private func landingSlotCenter(index: Int) -> CGPoint {
-        var center = slotCenter(index: index, page: currentPage)
-        center.x += CGFloat(index / perPage - currentPage)
-            * CGFloat(columns) * cellWidth
-        return center
     }
 
     /// Ends a drag with the ghost's flight: hover
@@ -2680,11 +2870,14 @@ struct LCAppGridView: View {
     /// frame at the panel's center.
     private func folderTileFrame(_ folder: LCHomeFolder) -> CGRect {
         if let index = snapshot.indexByID["folder:\(folder.id)"],
-           index / perPage == currentPage {
+           index < snapshot.anchors.count,
+           snapshot.anchors[index] / perPage == currentPage {
             let center = visualCenter(index: index, page: currentPage)
-            return CGRect(x: center.x - layout.iconSize / 2,
-                          y: center.y - layout.iconSize / 2,
-                          width: layout.iconSize, height: layout.iconSize)
+            let span = folder.size >= 2 ? 2 : 1
+            let size = tileSize(cols: span, rows: span)
+            return CGRect(x: center.x - size.width / 2,
+                          y: center.y - size.height / 2,
+                          width: size.width, height: size.height)
         }
         let panel = folderPanelRect
         return CGRect(x: panel.midX - layout.iconSize / 2,
@@ -2912,18 +3105,19 @@ struct LCAppGridView: View {
     /// place empty: the ghost is under the finger.
     private func folderZoomIcons(_ folderApps: [LCAppModel], tile: CGRect,
                                  panel: CGRect, showsPanel: Bool) -> some View {
-        let scale = max(layout.iconSize / 68, 1)
-        let mini = LCHomeDesign.folderMiniSize * scale
-        let gap = LCHomeDesign.folderMiniGap * scale
+        let tileScale = max(tile.width / 68, 1)
+        let mini = LCHomeDesign.folderMiniSize * tileScale
+        let gap = LCHomeDesign.folderMiniGap * tileScale
         let grid = 3 * mini + 2 * gap
-        let tileInset = (layout.iconSize - grid) / 2
+        let tileInset = (tile.width - grid) / 2
+        let tileInsetY = (tile.height - grid) / 2
         return ZStack(alignment: .topLeading) {
             ForEach(Array(folderApps.prefix(9).enumerated()), id: \.element) { index, app in
                 let column = CGFloat(index % 3)
                 let row = CGFloat(index / 3)
                 let miniCenter = CGPoint(
                     x: tile.minX + tileInset + mini / 2 + column * (mini + gap),
-                    y: tile.minY + tileInset + mini / 2 + row * (mini + gap))
+                    y: tile.minY + tileInsetY + mini / 2 + row * (mini + gap))
                 let panelCenter = CGPoint(
                     x: panel.minX + folderPanelInset + layout.iconSize / 2
                         + column * cellWidth,
@@ -3231,9 +3425,49 @@ func lcHomeRunUninstallFlow(app: LCAppModel, actions: LCAppGridActions) {
 /// HomeFolderIcon). The same tile previews a folder
 /// forming while an icon is held over another, with
 /// both icons' minis inside it.
+/// Edit mode's corner resize arc with its drag:
+/// the arc follows the finger a little and swells
+/// under it (old zc's handle press), and letting
+/// go past the halfway travel steps the tile one
+/// size up or down -- folder 1x1/2x2, widget
+/// small/medium/large. Its own high-priority drag
+/// so the cell's move drag never takes it.
+struct LCHomeResizeHandle: View {
+    let level: Int
+    let minLevel: Int
+    let maxLevel: Int
+    let onResize: (Int) -> Void
+    @GestureState private var drag: CGSize = .zero
+
+    var body: some View {
+        LCHomeResizeArc()
+            .frame(width: 44, height: 44)
+            .scaleEffect(drag == .zero ? 1 : 1.2)
+            .offset(x: min(max(drag.width, -24), 24),
+                    y: min(max(drag.height, -24), 24))
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                    .updating($drag) { value, state, _ in
+                        state = value.translation
+                    }
+                    .onEnded { value in
+                        let travel = value.translation.width
+                            + value.translation.height
+                        if travel > 36, level < maxLevel {
+                            onResize(level + 1)
+                        } else if travel < -36, level > minLevel {
+                            onResize(level - 1)
+                        }
+                    })
+            .accessibilityLabel(Text("调整大小"))
+    }
+}
+
 struct LCHomeFolderTile: View {
     let apps: [LCAppModel]
     let iconSize: CGFloat
+    var tileHeight: CGFloat? = nil
     let darkModeIcon: Bool
 
     var body: some View {
@@ -3241,8 +3475,14 @@ struct LCHomeFolderTile: View {
         // size, in proportion on bigger icons
         // (HomeDesign.folderMini).
         let scale = max(iconSize / 68, 1)
-        let mini = LCHomeDesign.folderMiniSize * scale
-        let gap = LCHomeDesign.folderMiniGap * scale
+        // A large (2x2) folder's minis grow to fill
+        // the tile iOS-style, not merely scale up.
+        let mini = iconSize > 90
+            ? iconSize * 0.255
+            : LCHomeDesign.folderMiniSize * scale
+        let gap = iconSize > 90
+            ? iconSize * 0.04
+            : LCHomeDesign.folderMiniGap * scale
         let shown = Array(apps.prefix(9))
         return VStack(spacing: gap) {
             ForEach(0..<3, id: \.self) { row in
@@ -3263,9 +3503,9 @@ struct LCHomeFolderTile: View {
                 }
             }
         }
-        .frame(width: iconSize, height: iconSize)
-        .lcFolderGlass(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction)
-        .clipShape(RoundedRectangle(cornerRadius: iconSize * LCHomeDesign.iconCornerFraction))
+        .frame(width: iconSize, height: tileHeight ?? iconSize)
+        .lcFolderGlass(cornerRadius: min(iconSize, tileHeight ?? iconSize) * (iconSize > 90 ? 0.17 : LCHomeDesign.iconCornerFraction))
+        .clipShape(RoundedRectangle(cornerRadius: min(iconSize, tileHeight ?? iconSize) * (iconSize > 90 ? 0.17 : LCHomeDesign.iconCornerFraction)))
         .accessibilityHidden(true)
     }
 }

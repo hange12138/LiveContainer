@@ -314,18 +314,13 @@ static const CGFloat LCSplitDetentReach = 0.05;
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
     DecoratedAppSceneViewController *decoratedVC = [self frontmostWindowVC];
     if (!decoratedVC) return NO;
-    // The frontmost window answers first: expanded controls
-    // shrink on any status bar tap, and a small capsule under
-    // the clock expands on a tap in its left stretch instead
-    // of scrolling the guest to the top (see Decorated).
-    if ([decoratedVC handleStatusBarTapAction:action]) {
-        return YES;
-    }
-    // In a split the bottom half can be frontmost while the
-    // capsule under the clock belongs to the top half: offer
-    // the tap there too, so aiming at that capsule still
-    // expands it rather than scrolling the bottom guest. A
-    // floating window in front keeps the tap for itself —
+    // In a split the second half can be frontmost while the
+    // capsule under the clock belongs to the first half, so
+    // that capsule is asked first: a tap on its ground in
+    // the band runs its button or expands it, and its menu
+    // swallows the tap, before the frontmost half can treat
+    // the band as an outside tap shrinking its own controls.
+    // A floating window in front keeps the tap for itself —
     // the covered split window must not answer through it.
     if (decoratedVC.snapSlot == 2 && !decoratedVC.isMaximized) {
         for (UIView *subview in self.subviews.reverseObjectEnumerator) {
@@ -341,6 +336,16 @@ static const CGFloat LCSplitDetentReach = 0.05;
             }
         }
     }
+    // The frontmost window then answers for itself: full
+    // screen or in the first half, only a tap on its
+    // capsule's own ground inside the band (or its menu)
+    // claims the tap, and the clock neither expands nor
+    // shrinks its controls; floating or in the second half,
+    // the band is outside its capsule and expanded controls
+    // shrink for it (see Decorated).
+    if ([decoratedVC handleStatusBarTapAction:action]) {
+        return YES;
+    }
     // shouldForwardTapAction goes NO whenever a touch hit-tests
     // to this host view itself — which a touch on a full-screen
     // guest does, since scene touches go straight to the guest
@@ -348,12 +353,15 @@ static const CGFloat LCSplitDetentReach = 0.05;
     // tap of a window that opened maximized (its first touches
     // are all on the guest), while a window maximized by hand
     // had just been touched on its capsule and still forwarded.
-    // A maximized frontmost window always answers the status
-    // bar; the gate only keeps a desktop tap from scrolling a
-    // small or split guest to the top. Whatever neither window
-    // consumed — the right stretch of the band included — is
-    // the guest's scroll-to-top, as in a plain full-screen app.
-    if (!self.shouldForwardTapAction && !decoratedVC.isMaximized) return NO;
+    // A window filling the screen or a half of it always
+    // answers the status bar — the band stands over its guest,
+    // clock included — so the gate only keeps a status bar tap
+    // meant for the desktop from scrolling a floating small
+    // window's guest to the top. Whatever neither window
+    // claimed as capsule ground is the frontmost guest's
+    // scroll-to-top, as in a plain full-screen app, and the
+    // controls neither expand nor shrink for it.
+    if (!self.shouldForwardTapAction && !decoratedVC.isMaximized && decoratedVC.snapSlot == 0) return NO;
     [decoratedVC.appSceneVC handleStatusBarTapAction:action];
     return YES;
 }

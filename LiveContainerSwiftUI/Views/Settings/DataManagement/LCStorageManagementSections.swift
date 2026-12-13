@@ -226,7 +226,12 @@ struct LCStorageSummarySection: View {
 
 struct LCInstalledAppsSection: View {
     @Environment(\.colorScheme) private var colorScheme
-    private var darkModeIcon: Bool { colorScheme == .dark }
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
     let breakdown: LCStorageBreakdown?
 
     var body: some View {
@@ -288,7 +293,12 @@ private struct LCAppStorageSummaryHeaderView: View {
 
     @ScaledMetric(relativeTo: .title) private var iconSize: CGFloat = 58
     @Environment(\.colorScheme) private var colorScheme
-    private var darkModeIcon: Bool { colorScheme == .dark }
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
     
     var body: some View {
         HStack(alignment: .center, spacing: 10) {

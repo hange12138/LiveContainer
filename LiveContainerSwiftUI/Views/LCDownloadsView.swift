@@ -55,6 +55,12 @@ struct LCDownloadsView<SegmentPicker: View>: View {
     @EnvironmentObject private var downloadHelper: DownloadHelper
     @AppStorage("dynamicColors") private var dynamicColors = true
     @Environment(\.colorScheme) private var colorScheme
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
     @State private var showClearAllConfirm = false
     @State private var packageToShare: LCDownloadedPackage?
     /// The package whose install is waiting on the
@@ -333,7 +339,7 @@ struct LCDownloadsView<SegmentPicker: View>: View {
                 .scaledToFill()
         } else if let bundleID = record.bundleID,
                   let app = (sharedModel.apps + sharedModel.hiddenApps).first(where: { $0.appInfo.bundleIdentifier() == bundleID }) {
-            Image(uiImage: app.appInfo.iconIsDarkIcon(colorScheme == .dark) ?? UIImage())
+            Image(uiImage: app.appInfo.iconIsDarkIcon(darkModeIcon) ?? UIImage())
                 .resizable()
                 .scaledToFill()
         } else if let iconURLString = record.iconURL, let url = URL(string: iconURLString) {

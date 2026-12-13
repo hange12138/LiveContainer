@@ -44,7 +44,10 @@ struct LCAppearanceSettingsView: View {
     var body: some View {
         Form {
             Section {
-                HStack(spacing: 48) {
+                // Reference centres sit ~169pt apart
+                // (116/285 on a 402pt screen); with
+                // 70pt cards that is a 99pt gap.
+                HStack(spacing: 99) {
                     appearanceOption(isDark: false, title: "浅色")
                     appearanceOption(isDark: true, title: "深色")
                 }
@@ -117,10 +120,8 @@ struct LCAppearanceSettingsView: View {
     }
 
     /// One preview card: the current wallpaper at
-    /// 74×166 with the lock-screen time and two
-    /// placeholder bars (the dark card dimmed by the
-    /// same 0.22 black veil the desktop wallpaper
-    /// wears in dark mode), its label, and the pink
+    /// 70×150 with the lock-screen time and two
+    /// placeholder bars, its label, and the pink
     /// check circle. Tapping selects this appearance
     /// and turns automatic off.
     private func appearanceOption(isDark: Bool, title: String) -> some View {
@@ -173,25 +174,72 @@ struct LCAppearanceSettingsView: View {
                     endRadius: 110
                 )
             }
+            // The dark card's wallpaper sits under the
+            // same 0.22 black veil the desktop
+            // wallpaper wears in dark mode (measured
+            // dark/light luminance ratio 0.78 in the
+            // reference). The veil stays below the
+            // time and bars so both stay at full
+            // strength on either card.
             if isDark {
                 Color.black.opacity(0.22)
             }
-            VStack(spacing: 6) {
+            VStack(spacing: 0) {
                 Text("09:41")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(.white)
                     .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                Capsule()
-                    .fill(Color.white.opacity(0.85))
-                    .frame(width: 44, height: 7)
-                Capsule()
-                    .fill(Color.white.opacity(0.6))
-                    .frame(width: 32, height: 7)
-                Spacer()
+                Spacer(minLength: 0)
             }
-            .padding(.top, 16)
+            .padding(.top, 17)
+            // Placeholder bars in fixed (non-adaptive)
+            // colours sampled from the reference:
+            // light beige on the light card, dark grey
+            // on the dark card. They must not use a
+            // material or a colour-scheme-adaptive
+            // colour — both cards render in the same
+            // ambient scheme, so either would make
+            // the two cards identical again (as the
+            // old shared white capsules did, invisible
+            // entirely over the default black
+            // wallpaper, where the veil has nothing to
+            // dim). Slight translucency lets the
+            // wallpaper tint them like the reference's
+            // blurred material.
+            VStack(spacing: 3) {
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(barColor(isDark: isDark, second: false))
+                    .frame(width: 65, height: 21)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(barColor(isDark: isDark, second: true))
+                    .frame(width: 65, height: 21)
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 53)
         }
-        .frame(width: 74, height: 166)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .frame(width: 70, height: 150)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+        // Pin the card to the appearance it previews,
+        // so nothing inside can follow the ambient
+        // scheme and collapse the light/dark pair.
+        .environment(\.colorScheme, isDark ? .dark : .light)
+    }
+
+    /// Fixed placeholder-bar colours, sampled from
+    /// the reference screenshot (light #D5CCC3 /
+    /// #E1DAD2, dark #80776E / #8B847C; the second
+    /// bar sits over brighter wallpaper there, so it
+    /// reads a step lighter on both cards).
+    private func barColor(isDark: Bool, second: Bool) -> Color {
+        switch (isDark, second) {
+        case (false, false):
+            return Color(red: 0xD5 / 255, green: 0xCC / 255, blue: 0xC3 / 255).opacity(0.94)
+        case (false, true):
+            return Color(red: 0xE1 / 255, green: 0xDA / 255, blue: 0xD2 / 255).opacity(0.94)
+        case (true, false):
+            return Color(red: 0x80 / 255, green: 0x77 / 255, blue: 0x6E / 255).opacity(0.94)
+        case (true, true):
+            return Color(red: 0x8B / 255, green: 0x84 / 255, blue: 0x7C / 255).opacity(0.94)
+        }
     }
 }

@@ -12,10 +12,14 @@
 //  ignored) and applied at window level through
 //  overrideUserInterfaceStyle, so the whole host UI —
 //  desktop, settings, dock — switches together and
-//  SwiftUI's colorScheme follows. Desktop icons read
-//  the same effective appearance: views derive it
-//  from colorScheme, non-view callers use
-//  LCAppearance.isDarkIcon.
+//  SwiftUI's colorScheme follows. Icons do NOT rely
+//  on that override reaching their window: every icon
+//  source observes the stored mode itself and resolves
+//  it through isDarkIcon(modeRawValue:systemIsDark:)
+//  (manual light/dark answer directly, automatic
+//  follows the system), so a mode change re-renders
+//  them at once even where colorScheme has not moved.
+//  Non-view callers use LCAppearance.isDarkIcon.
 //
 
 import SwiftUI
@@ -54,28 +58,39 @@ enum LCAppearance {
         LCAppearanceMode(rawValue: LCUtils.appGroupUserDefault.integer(forKey: defaultsKey)) ?? .automatic
     }
 
-    /// Whether guest/desktop icons should use their
-    /// dark variant right now. Explicit light/dark
-    /// answer directly; automatic resolves against
-    /// the current window's trait collection (which
-    /// already carries the system appearance), falling
-    /// back to the ambient trait collection when no
-    /// window exists yet.
-    static var isDarkIcon: Bool {
-        switch mode {
+    /// The one icon-variant rule, shared by every icon
+    /// source: explicit light/dark answer directly and
+    /// never consult the system; automatic follows it.
+    /// Views pass their colorScheme as systemIsDark —
+    /// in automatic the window carries no override, so
+    /// colorScheme IS the system appearance there.
+    static func isDarkIcon(modeRawValue: Int, systemIsDark: Bool) -> Bool {
+        switch LCAppearanceMode(rawValue: modeRawValue) ?? .automatic {
         case .light:
             return false
         case .dark:
             return true
         case .automatic:
-            let windows = UIApplication.shared.connectedScenes
-                .compactMap { $0 as? UIWindowScene }
-                .flatMap { $0.windows }
-            let style = (windows.first { $0.isKeyWindow } ?? windows.first)?
-                .traitCollection.userInterfaceStyle
-                ?? UITraitCollection.current.userInterfaceStyle
-            return style == .dark
+            return systemIsDark
         }
+    }
+
+    /// Whether guest/desktop icons should use their
+    /// dark variant right now, for callers without a
+    /// view. Automatic resolves against the scene's
+    /// trait collection — the system appearance,
+    /// untouched by any window override a previous
+    /// manual choice may still be wearing — falling
+    /// back to the ambient trait collection when no
+    /// scene exists yet.
+    static var isDarkIcon: Bool {
+        let sceneStyle = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .first?.traitCollection.userInterfaceStyle
+        let systemIsDark = (sceneStyle
+            ?? UITraitCollection.current.userInterfaceStyle) == .dark
+        return isDarkIcon(modeRawValue: mode.rawValue,
+                          systemIsDark: systemIsDark)
     }
 
     /// Applies the stored mode to every window of

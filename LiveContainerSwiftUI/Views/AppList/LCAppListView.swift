@@ -205,46 +205,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // off forces it off in the settings UI).
     @AppStorage("LCSaveDownloadedPackages") var saveDownloadedPackages = true
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
-    // Icons follow the appearance: dark artwork in
-    // Dark Mode, light in Light Mode. Derived from
-    // the environment (the appearance round drives
-    // colorScheme), not a stored toggle of its own.
+    // Icons follow the appearance setting itself:
+    // manual light/dark pick that artwork whatever the
+    // system (or this window's override) says, automatic
+    // follows the system through colorScheme. Observing
+    // the stored mode here is what makes the desktop,
+    // Dock, folders and search flip the moment the
+    // setting changes, with no restart and no waiting
+    // for the window override to reach this view.
     @Environment(\.colorScheme) private var colorScheme
-    private var darkModeIcon: Bool { colorScheme == .dark }
-    // The wallpaper store, observed so the edit
-    // controls' and search pill's adaptive colour
-    // (sampled from the wallpaper under them) updates
-    // the moment the wallpaper changes.
-    @ObservedObject private var wallpaperStore = LCHomeWallpaperStore.shared
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault)
+    private var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
+    private var darkModeIcon: Bool {
+        LCAppearance.isDarkIcon(modeRawValue: appearanceModeRawValue,
+                                systemIsDark: colorScheme == .dark)
+    }
     // Settings' drag-diagnostics toggle, off by
     // default: while on, a small readout at the
     // desktop's top shows the drag judgement's
     // coordinates and candidate state for screenshots.
     @AppStorage("LCHomeDragDiagnostics") private var homeDragDiagnostics = false
 
-    /// Black on a bright wallpaper region, white on a
-    /// dark one: the sampled luminance of the region
-    /// the control stands over, dimmed as the
-    /// wallpaper itself is in Dark Mode. The default
-    /// wallpaper samples as nil and keeps white, as
-    /// before. One colour for edit mode and out of
-    /// it: the search pill is the same capsule in
-    /// both, so its text follows the same rule rather
-    /// than flipping as edit mode starts.
-    private func homeChromeColor(luminance: Double?) -> Color {
-        guard let luminance else { return .white }
-        let shown = colorScheme == .dark ? luminance * (1 - 0.22) : luminance
-        return shown > 0.55 ? .black : .white
-    }
-
-    private var editChromeColor: Color {
-        homeChromeColor(luminance: wallpaperStore.topLuminance)
-    }
-
-    private var pillChromeColor: Color {
-        homeChromeColor(luminance: wallpaperStore.pillLuminance)
-    }
-    
     @State private var isViewAppeared = false
     
     // StateObject for the same reason as in LCSourcesView: an
@@ -696,7 +677,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             && (!strictHiding || sharedModel.isHiddenAppUnlocked)
         let visibleIDs = Set(sortedApps.compactMap { $0.appInfo.relativeBundlePath })
         let resolvableItems = homeLayoutStore.items.filter { item in
-            item.isSettings || item.isEmpty
+            item.isSettings || item.isEmpty || item.widget != nil
                 || item.allAppIDs.contains { visibleIDs.contains($0) }
         }
         // An install in flight holds its landing slot
@@ -717,7 +698,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // progress overshoots past both ends.
         let settingsSink = min(max(settingsBackdropProgress, 0), 1)
         let pageCount: Int = LCAppGridView.pageCount(
-            itemCount: resolvableItems.count + (isInstalling ? 1 : 0),
+            items: resolvableItems
+                + (isInstalling ? [.empty("installing")] : []),
             hiddenCount: sharedModel.hiddenApps.count,
             hiddenVisible: hiddenVisible,
             screenSize: size
@@ -972,7 +954,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // list (or the Dock beside it) re-rendering.
         LCHomePillHost(
             paging: homePagingModel,
-            foregroundColor: pillChromeColor,
+            foregroundColor: .white,
             pageCount: pageCount,
             currentPage: min(homePage, max(pageCount - 1, 0)),
             showsDots: isHomeEditMode || pillDotsVisible,
@@ -1117,6 +1099,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 return app?.displayName ?? ""
             case .folder(let folder):
                 return folder.name
+            case .widget(let widget):
+                return widget.title
             case .settings:
                 return "lc.tabView.settings".loc
             case .empty, nil:
@@ -1127,10 +1111,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // following the finger re-renders the ghost,
         // not this list. The landing still arrives
         // from the coordinator's discrete state.
+        let ghostCols = item?.spanCols ?? 1
+        let ghostRows = item?.spanRows ?? 1
+        let ghostCellWidth = layout.columnPitch(screenWidth: size.width)
+        let ghostTile = CGSize(
+            width: ghostCols > 1
+                ? CGFloat(ghostCols) * ghostCellWidth
+                    - (ghostCellWidth - layout.iconSize)
+                : layout.iconSize,
+            height: ghostRows > 1
+                ? CGFloat(ghostRows - 1) * layout.rowPitch
+                    + layout.iconSize
+                : layout.iconSize)
         return LCHomeGhostHost(
             ghost: homeDragCoordinator.ghost,
             iconSize: layout.iconSize,
-            cellWidth: layout.columnPitch(screenWidth: size.width),
+            tileSize: ghostTile,
+            cellWidth: max(ghostCellWidth, ghostTile.width),
             title: title,
             landing: homeDragCoordinator.landing
         ) {
@@ -1149,7 +1146,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 case .folder(let folder):
                     LCHomeFolderTile(
                         apps: folder.appIDs.compactMap { appByID[$0] },
-                        iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
+                        iconSize: ghostTile.width,
+                        tileHeight: ghostTile.height,
+                        darkModeIcon: darkModeIcon)
+                case .widget(let widget):
+                    if widget.isClock {
+                        LCHomeClockFace(size: ghostTile)
+                    } else {
+                        LCHomeCalendarFace(size: ghostTile)
+                    }
                 case .settings:
                     LCHomeSettingsArtwork(size: layout.iconSize, isDark: darkModeIcon)
                 case .empty, nil:
@@ -1520,6 +1525,20 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     }
                     Section {
+                        Button("添加时钟小组件", systemImage: "clock", action: {
+                            withAnimation(LCHomeDesign.reflow) {
+                                homeLayoutStore.addWidget(
+                                    kind: LCHomeWidget.clock, page: homePage)
+                            }
+                        })
+                        Button("添加日历小组件", systemImage: "calendar", action: {
+                            withAnimation(LCHomeDesign.reflow) {
+                                homeLayoutStore.addWidget(
+                                    kind: LCHomeWidget.calendar, page: homePage)
+                            }
+                        })
+                    }
+                    Section {
                         Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
                             choosingIPA = true
                         })
@@ -1538,7 +1557,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // glass — it morphs nowhere.
                     editIconButton(systemName: "plus", isInteractive: false)
                 }
-                .tint(editChromeColor)
+                .tint(.white)
                 .accessibilityLabel(Text("编辑"))
             }
             Spacer()
@@ -1561,12 +1580,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func editIconButton(systemName: String, isInteractive: Bool = true) -> some View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
-            // Black over a bright wallpaper top, white
-            // over a dark one (sampled; see
-            // homeChromeColor): the clear glass lets
-            // the wallpaper through, so a fixed white
-            // glyph vanished on a light photo.
-            .foregroundStyle(editChromeColor)
+            .foregroundStyle(.white)
             .frame(width: LCHomeDesign.editCapsuleWidth,
                    height: LCHomeDesign.editCapsuleHeight)
             .lcHomeGlass(cornerRadius: LCHomeDesign.editCapsuleHeight / 2,
@@ -2934,6 +2948,7 @@ struct LCHomeDiagnosticsOverlay: View {
 struct LCHomeGhostHost<Icon: View>: View {
     @ObservedObject var ghost: LCHomeGhostModel
     let iconSize: CGFloat
+    var tileSize: CGSize? = nil
     let cellWidth: CGFloat
     let title: String
     let landing: LCHomeLanding?
@@ -2942,6 +2957,7 @@ struct LCHomeGhostHost<Icon: View>: View {
     var body: some View {
         LCHomeDragGhost(
             iconSize: iconSize,
+            tileSize: tileSize,
             cellWidth: cellWidth,
             title: title,
             center: landing?.center ?? ghost.location,
@@ -2960,8 +2976,6 @@ struct LCHomeGhostHost<Icon: View>: View {
 /// discrete and arrives as values.
 struct LCHomePillHost: View {
     @ObservedObject var paging: LCHomePagingModel
-    /// The pill's adaptive text/dot colour, sampled
-    /// from the wallpaper behind it by the caller.
     var foregroundColor: Color = .white
     let pageCount: Int
     let currentPage: Int
@@ -2999,6 +3013,7 @@ struct LCHomePillHost: View {
 /// folder), the shadow out and the name back in.
 struct LCHomeDragGhost<Icon: View>: View {
     let iconSize: CGFloat
+    var tileSize: CGSize? = nil
     let cellWidth: CGFloat
     let title: String
     /// The icon's centre on screen: the finger while
@@ -3011,8 +3026,12 @@ struct LCHomeDragGhost<Icon: View>: View {
     /// since it was picked up.
     @State private var isRaised = false
 
+    private var tileHeight: CGFloat {
+        tileSize?.height ?? iconSize
+    }
+
     private var cellHeight: CGFloat {
-        iconSize + LCHomeDesign.labelSpacing + LCHomeDesign.labelLineHeight
+        tileHeight + LCHomeDesign.labelSpacing + LCHomeDesign.labelLineHeight
     }
 
     private var isUp: Bool {
@@ -3043,13 +3062,13 @@ struct LCHomeDragGhost<Icon: View>: View {
         .frame(width: cellWidth, height: cellHeight, alignment: .top)
         .scaleEffect(scale,
                      anchor: UnitPoint(x: 0.5,
-                                       y: iconSize / 2 / cellHeight))
+                                       y: tileHeight / 2 / cellHeight))
         .opacity((landing?.intoFolder ?? false) ? 0 : 1)
         .shadow(color: .black.opacity(isUp ? LCHomeDesign.liftedShadowOpacity : 0),
                 radius: LCHomeDesign.liftedShadowRadius,
                 y: LCHomeDesign.liftedShadowOffset)
         .position(x: center.x,
-                  y: center.y - iconSize / 2 + cellHeight / 2)
+                  y: center.y - tileHeight / 2 + cellHeight / 2)
         .onAppear {
             withAnimation(LCHomeDesign.lift) {
                 isRaised = true
