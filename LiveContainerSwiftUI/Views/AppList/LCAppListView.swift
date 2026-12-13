@@ -769,9 +769,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         // the Dock's glass — intermediate
                         // alpha loses the backdrop and
                         // renders black until it lands.
-                        withAnimation(open
-                                      ? LCHomeDesign.folderZoom
-                                      : .linear(duration: 0.01)) {
+                        withAnimation(LCHomeDesign.folderZoom) {
                             isFolderOpen = open
                         }
                     },
@@ -820,7 +818,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // would cancel that same gesture.
                 if !isSearching {
                     homeDockAndPill(layout: layout, size: size, pageCount: pageCount)
-                        .opacity(isFolderOpen ? 0 : 1)
+                        .blur(radius: isFolderOpen ? 18 : 0)
+                        .scaleEffect(isFolderOpen ? 0.97 : 1)
                         .allowsHitTesting(!isFolderOpen
                             || homeDragCoordinator.isDragging)
                         .accessibilityHidden(isFolderOpen)
@@ -849,7 +848,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // both ends; the icon layer's sink clamps
             // to it, so the layer never grows past
             // its rest size on the close overshoot.
-            .scaleEffect(min(1 - settingsSink * 0.10, 1))
+            .scaleEffect(min(1 - settingsSink * 0.10, 1.015))
             .opacity(1 - settingsSink * 0.12)
             // Search stepping aside fades under
             // modeChange; the folder's Dock fade is
@@ -998,7 +997,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(LCHomeDesign.pageSettle) {
                         homePage = page
-                        homePagingModel.update(progress: Double(page))
+                        homePagingModel.update(offset: -CGFloat(page) * size.width,
+                                               progress: Double(page))
                     }
                 }
             }

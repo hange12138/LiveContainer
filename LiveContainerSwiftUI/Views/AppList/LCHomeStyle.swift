@@ -2343,7 +2343,7 @@ private final class LCSettingsZoomModel: ObservableObject {
             didHideIcon = true
             onIconHiddenChange?(true)
         }
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.76)) {
             progress = 1
             dragOffset = 0
             dragOffsetY = 0
@@ -2382,7 +2382,7 @@ private final class LCSettingsZoomModel: ObservableObject {
         // zc's close has none. The left-edge swipe
         // release lands here too, so both ways out
         // share the one spring.
-        withAnimation(.spring(response: 0.40, dampingFraction: 0.72)) {
+        withAnimation(.spring(response: 0.44, dampingFraction: 0.62)) {
             progress = 0
             // An edge swipe that earned the close
             // leaves the panel pulled right; the
@@ -3250,7 +3250,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // translucent second image over the settings
             // content (the double image on device).
             let gearSize: CGFloat = p < 0
-                ? icon.width * (1 + min(abs(p) * 5.5, 0.12))
+                ? icon.width * (1 + min(abs(p) * 7.0, 0.18))
                 : min(width, icon.width * 1.5)
 
             ZStack {

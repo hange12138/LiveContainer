@@ -211,7 +211,7 @@ struct LCHomePagesRow<Content: View>: View {
         // its own coordinates, so the incoming page was
         // cut off mid-swipe.
         content
-            .offset(x: -CGFloat(currentPage) * size.width + paging.offset)
+            .offset(x: paging.offset)
             .frame(width: size.width, height: size.height, alignment: .leading)
             .clipped()
     }
@@ -395,6 +395,7 @@ struct LCAppGridView: View {
     /// hand: the block must not re-centre under the
     /// finger because the count changed mid-drag.
     @State private var folderFrozenCount: Int?
+    @State private var folderPage = 0
 
     private enum FolderPhase {
         case closed, opening, open, closing, letOut
@@ -726,13 +727,8 @@ struct LCAppGridView: View {
                         // place as clear spacers; an icon
                         // drag turns one page at a time,
                         // so its cell is always adjacent.
-                        if abs(page - currentPage) <= 1 {
-                            pageView(page)
-                                .frame(width: screenSize.width, height: screenSize.height)
-                        } else {
-                            Color.clear
-                                .frame(width: screenSize.width, height: screenSize.height)
-                        }
+                        pageView(page)
+                            .frame(width: screenSize.width, height: screenSize.height)
                     }
                 }
             }
@@ -889,9 +885,12 @@ struct LCAppGridView: View {
         if currentPage < 0 {
             currentPage = 0
         }
-        if pagingModel.progress != Double(currentPage) {
+        let rest = -CGFloat(currentPage) * screenSize.width
+        if pagingModel.progress != Double(currentPage)
+            || pagingModel.offset != rest {
             withAnimation(LCHomeDesign.pageSettle) {
-                pagingModel.update(progress: Double(currentPage))
+                pagingModel.update(offset: rest,
+                                   progress: Double(currentPage))
             }
         }
     }
@@ -933,7 +932,7 @@ struct LCAppGridView: View {
     private func pageSettleAnimation(travel: CGFloat, predicted: CGFloat,
                                      target: Int) -> Animation {
         let width = screenSize.width
-        let startX = -CGFloat(currentPage) * width + pagingModel.offset
+        let startX = pagingModel.offset
         let distance = -CGFloat(target) * width - startX
         let velocity = (predicted - travel) / 0.5
         let relative = abs(distance) > 1
@@ -969,7 +968,7 @@ struct LCAppGridView: View {
         transaction.disablesAnimations = true
         withTransaction(transaction) {
             currentPage = target
-            pagingModel.update(offset: 0, progress: Double(target))
+            pagingModel.update(progress: Double(target))
         }
     }
 
@@ -985,8 +984,9 @@ struct LCAppGridView: View {
                 }
                 guard !dragCoordinator.isDragging, openFolderID == nil,
                       resizeSession == nil else {
-                    if pagingModel.offset != 0 {
-                        pagingModel.update(offset: 0)
+                    let rest = -CGFloat(currentPage) * screenSize.width
+                    if pagingModel.offset != rest {
+                        pagingModel.update(offset: rest)
                     }
                     return
                 }
@@ -1027,7 +1027,7 @@ struct LCAppGridView: View {
                     || (currentPage >= pageCount - 1 && travel < 0)
                     ? rubberBand(travel) : travel
                 pagingModel.update(
-                    offset: offset,
+                    offset: -CGFloat(currentPage) * screenSize.width + offset,
                     progress: Double(currentPage)
                         - Double(offset / screenSize.width))
             }
@@ -1042,11 +1042,12 @@ struct LCAppGridView: View {
                 let predicted = pageTravel(value.predictedEndTranslation.width,
                                            lockTravel: lockTravel)
                 guard wasHorizontal, !dragCoordinator.isDragging else {
-                    if pagingModel.offset != 0 {
+                    let rest = -CGFloat(currentPage) * screenSize.width
+                    if pagingModel.offset != rest {
                         withAnimation(pageSettleAnimation(
                             travel: travel, predicted: predicted,
                             target: currentPage)) {
-                            pagingModel.update(offset: 0,
+                            pagingModel.update(offset: rest,
                                                progress: Double(currentPage))
                         }
                     }
@@ -1091,8 +1092,7 @@ struct LCAppGridView: View {
                     travel: travel, predicted: predicted,
                     target: target)) {
                     pagingModel.update(
-                        offset: -CGFloat(target - currentPage)
-                            * screenSize.width,
+                        offset: -CGFloat(target) * screenSize.width,
                         progress: Double(target))
                 }
                 let work = DispatchWorkItem { commitPageSettle() }
@@ -3303,6 +3303,7 @@ struct LCAppGridView: View {
         // one short fade with the zoom minis fading
         // out — they used to return at the shrink's
         // start, under a panel still travelling home.
+        onFolderOpenChanged(false)
         withAnimation(LCHomeDesign.folderZoom) {
             folderZoomedOut = false
         }
@@ -3311,12 +3312,11 @@ struct LCAppGridView: View {
             if folderLetOut, !folderZoomedOut {
                 folderLetOutHidden = true
                 folderTileHidden = false
-                onFolderOpenChanged(false)
             }
         }
         folderZoomWorkItem = work
         DispatchQueue.main.asyncAfter(
-            deadline: .now() + 0.27,
+            deadline: .now() + 0.42,
             execute: work)
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         updateDragHover(at: dragCoordinator.location)
@@ -3547,7 +3547,9 @@ struct LCAppGridView: View {
             setFolderCandidate(nil)
             withAnimation(LCHomeDesign.pageSettle) {
                 currentPage = target
-                pagingModel.update(progress: Double(target))
+                pagingModel.update(
+                    offset: -CGFloat(target) * screenSize.width,
+                    progress: Double(target))
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) {
                 onPagingChanged(false)
@@ -3955,6 +3957,9 @@ struct LCAppGridView: View {
                     && folderTarget == nil
                 if !madePage, currentPage >= normalPageCount {
                     currentPage = max(normalPageCount - 1, 0)
+                    pagingModel.update(
+                        offset: -CGFloat(currentPage) * screenSize.width,
+                        progress: Double(currentPage))
                 }
             }
             reopenFolderID = (sourceFolderID != nil && folderLetOut && !landed
@@ -4061,6 +4066,9 @@ struct LCAppGridView: View {
                 showsExtraPage = false
                 if currentPage >= normalPageCount {
                     currentPage = max(normalPageCount - 1, 0)
+                    pagingModel.update(
+                        offset: -CGFloat(currentPage) * screenSize.width,
+                        progress: Double(currentPage))
                 }
             }
             // A folder that let the icon out is
@@ -4162,6 +4170,7 @@ struct LCAppGridView: View {
         folderPhase = .opening
         folderZoomFadingOut = false
         hoverBox.folderScrollOffset = 0
+        folderPage = 0
         folderFrozenCount = folder.appIDs.count
             + (dragEnteredFolderID == folder.id ? 1 : 0)
         if openFolderID != folder.id {
@@ -4240,7 +4249,8 @@ struct LCAppGridView: View {
         // of waiting out the full settle delay: the
         // tile and Dock used to pop in ~0.55s after
         // the desktop was already exposed.
-        let shrinkDelay = folderZoomedOut ? 0.27 : 0.05
+        let shrinkDelay = folderZoomedOut ? 0.42 : 0.05
+        onFolderOpenChanged(false)
         withAnimation(LCHomeDesign.folderZoom) {
             folderZoomedOut = false
         }
@@ -4256,20 +4266,13 @@ struct LCAppGridView: View {
             // fading minis: animating a Liquid Glass
             // tile's opacity loses its backdrop and
             // it renders black until alpha reaches 1.
+            // Same-frame swap: minis have landed on
+            // the tile, tile shows as panel unmounts.
+            // The old overlap (tile at 0.27 under
+            // still-shrinking minis + fade) flashed.
+            folderZoomFadingOut = false
             folderTileHidden = false
-            withAnimation(.easeOut(duration: 0.13)) {
-                folderZoomFadingOut = true
-            }
-            onFolderOpenChanged(false)
-            let unmount = DispatchWorkItem {
-                guard self.openFolderID == openFolderID,
-                      folderPhase == .closed, !folderZoomedOut else { return }
-                folderZoomFadingOut = false
-                setOpenFolder(nil)
-            }
-            folderZoomWorkItem = unmount
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15,
-                                          execute: unmount)
+            setOpenFolder(nil)
         }
         folderZoomWorkItem = work
         DispatchQueue.main.asyncAfter(
@@ -4338,8 +4341,7 @@ struct LCAppGridView: View {
     /// capped so title + panel stay in the visible
     /// area; past that the grid scrolls inside.
     private var folderPanelHeight: CGFloat {
-        let wanted = folderContentHeight(
-            count: folderGeometryCount)
+        let wanted = folderContentHeight(count: 9)
             + folderPanelPadding * 2
         let visible = screenSize.height - layout.firstRowTop
             - layout.dockInset - layout.dockHeight
@@ -4443,9 +4445,9 @@ struct LCAppGridView: View {
                                   scrolled: Bool = false) -> CGPoint {
         let first = folderFirstIconCenter
         return CGPoint(
-            x: first.x + CGFloat(index % folderColumns)
+            x: first.x + CGFloat((index % 9) % folderColumns)
                 * folderCellWidth,
-            y: first.y + CGFloat(index / folderColumns)
+            y: first.y + CGFloat((index % 9) / folderColumns)
                 * folderRowPitch
                 - (scrolled ? hoverBox.folderScrollOffset : 0))
     }
@@ -4501,7 +4503,7 @@ struct LCAppGridView: View {
                          folderColumns - 1)
         let row = max(Int(((location.y + hoverBox.folderScrollOffset
                             - first.y) / folderRowPitch).rounded()), 0)
-        return min(row * folderColumns + column, maxIndex)
+        return min(folderPage * 9 + row * folderColumns + column, maxIndex)
     }
 
     /// The apps the folder's grid shows: the folder's
@@ -4587,13 +4589,13 @@ struct LCAppGridView: View {
             // full-screen blur radius (which stuttered
             // on device when the desktop tried it).
             ZStack {
-                // A lighter blur than it first wore
-                // (28 / 1.12 / 0.22 read as a smear):
-                // the wallpaper still stands behind
-                // the block, softened.
-                LCHomeWallpaperView()
-                    .blur(radius: 12)
-                    .scaleEffect(1.07)
+                // The whole desktop blurred, icons and
+                // all (material over the pages; the
+                // Dock blurs in step in the parent):
+                // shrinking home, everything is still
+                // there under the blur and simply
+                // sharpens — nothing pops back in.
+                Rectangle().fill(.ultraThinMaterial)
                 Color.black.opacity(0.08)
             }
             .frame(width: screenSize.width, height: screenSize.height)
@@ -4668,82 +4670,63 @@ struct LCAppGridView: View {
     private func folderGrid(_ members: [LCHomeFolderMember],
                             folder: LCHomeFolder,
                             showsContent: Bool) -> some View {
-        let contentHeight = folderContentHeight(count: members.count)
-        let availableHeight = max(folderPanelRect.maxY
-                                  - folderPanelPadding - folderGridTop,
-                                  folderCellHeight)
-        let frameHeight = min(contentHeight, availableHeight)
-        return ScrollView {
-            LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(folderCellWidth), spacing: 0),
-                               count: folderColumns),
-                spacing: folderRowPitch - folderCellHeight
-            ) {
-                ForEach(Array(members.enumerated()),
-                        id: \.element.id) { index, member in
-                    Group {
-                        switch member {
-                        case .app(let app):
-                            folderAppCell(app, folder: folder,
-                                          index: index,
-                                          cellWidth: folderCellWidth)
-                        case .settings:
-                            folderSettingsCell(folder: folder,
-                                               index: index,
-                                               cellWidth: folderCellWidth)
+        let pageCount = max((members.count + 8) / 9, 1)
+        let frameHeight = folderContentHeight(count: 9)
+        return ZStack(alignment: .bottom) {
+            TabView(selection: $folderPage) {
+                ForEach(0..<pageCount, id: \.self) { page in
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.fixed(folderCellWidth), spacing: 0),
+                                       count: folderColumns),
+                        spacing: folderRowPitch - folderCellHeight
+                    ) {
+                        ForEach(Array(members.dropFirst(page * 9).prefix(9).enumerated()),
+                                id: \.element.id) { offset, member in
+                            let index = page * 9 + offset
+                            Group {
+                                switch member {
+                                case .app(let app):
+                                    folderAppCell(app, folder: folder,
+                                                  index: index,
+                                                  cellWidth: folderCellWidth)
+                                case .settings:
+                                    folderSettingsCell(folder: folder,
+                                                       index: index,
+                                                       cellWidth: folderCellWidth)
+                                }
+                            }
+                            .id(member.id)
                         }
                     }
-                    .id(member.id)
+                    .frame(width: folderPanelWidth - folderPanelPadding * 2,
+                           height: frameHeight, alignment: .topLeading)
+                    .tag(page)
                 }
             }
-            // The desktop's own side padding, so the
-            // first icon's centre lands exactly on
-            // folderFirstIconCenter.
-            .padding(.horizontal,
-                     folderPanelRect.minX + folderPanelPadding)
-            .background {
-                // The scroll offset, for the slot
-                // judgement past a screenful: the
-                // content's top against the scroll
-                // view's own space. Written to the
-                // box, so a scroll frame publishes
-                // nothing.
-                GeometryReader { geo in
-                    Color.clear
-                        .onAppear {
-                            hoverBox.folderScrollOffset =
-                                max(-geo.frame(in: .named("LCHomeFolderScroll")).minY, 0)
-                        }
-                        .onChange(of: geo.frame(in: .named("LCHomeFolderScroll")).minY) { minY in
-                            hoverBox.folderScrollOffset = max(-minY, 0)
-                        }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(width: folderPanelWidth, height: frameHeight)
+            if pageCount > 1 {
+                HStack(spacing: 6) {
+                    ForEach(0..<pageCount, id: \.self) { page in
+                        Circle()
+                            .fill(Color.white.opacity(page == folderPage ? 0.95 : 0.4))
+                            .frame(width: 6, height: 6)
+                    }
                 }
+                .offset(y: 18)
             }
         }
-        .coordinateSpace(name: "LCHomeFolderScroll")
-        .frame(width: screenSize.width, height: frameHeight,
-               alignment: .top)
-        // No scrolling while the content fits: there
-        // is nothing to scroll to and the pan only
-        // fought the icon drags. Past a screenful it
-        // scrolls — the later icons have to be
-        // reachable — but not while an icon is
-        // actually being dragged.
-        .lcScrollDisabled(contentHeight <= availableHeight
-            || dragCoordinator.isDragging)
+        .frame(width: folderPanelWidth, height: frameHeight)
         .position(x: screenSize.width / 2,
                   y: folderGridTop + frameHeight / 2)
         .opacity(showsContent ? 1 : 0)
-        // The settled handover is a short crossfade
-        // with the zoom icons in the same places,
-        // not a same-frame swap.
         .animation(.easeInOut(duration: 0.08), value: showsContent)
-        // Not while it zooms, but always while an
-        // icon from it is dragged: the drag gesture
-        // lives in these cells and must keep the
-        // finger as the folder shrinks home.
         .allowsHitTesting(showsContent
             || dragCoordinator.source.folderID == folder.id)
+        .onChange(of: members.count) { count in
+            let pages = max((count + 8) / 9, 1)
+            if folderPage >= pages { folderPage = pages - 1 }
+        }
     }
 
     /// The folder's first sixteen icons while it
@@ -4783,7 +4766,7 @@ struct LCAppGridView: View {
         // invisible until it travels out.
         let onTileCount = isLarge ? 7 : 9
         return ZStack(alignment: .topLeading) {
-            ForEach(Array(members.prefix(16).enumerated()), id: \.element.id) { index, member in
+            ForEach(Array(members.prefix(9).enumerated()), id: \.element.id) { index, member in
                 let start = zoomStart(index: index, isLarge: isLarge,
                                       tile: tile, mini: mini, gap: gap,
                                       tileInset: tileInset,
@@ -5909,7 +5892,17 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             // home screen lifts a held icon: the
             // snapshot preview at tile size read as
             // no magnification at all.
-            let lift: CGFloat = 1.12
+            let lift: CGFloat = 1.18
+            // visiblePath is in the preview view's
+            // coordinates: unscaled, it clipped the
+            // lifted snapshot back to tile size at
+            // its top-left — no magnification showed.
+            params.visiblePath = UIBezierPath(
+                roundedRect: CGRect(origin: .zero,
+                                    size: CGSize(
+                                        width: tileSize.width * lift,
+                                        height: tileSize.height * lift)),
+                cornerRadius: tileCornerRadius * lift)
             let preview = UIImageView(image: image)
             preview.contentMode = .scaleToFill
             preview.frame = CGRect(
