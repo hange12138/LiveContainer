@@ -1501,54 +1501,20 @@ struct LCAppGridView: View {
     /// stretched (non-uniformly) to the live frame,
     /// crossfading under blur, the outer clip's
     /// radius interpolating between the levels'.
-    @ViewBuilder
     private func folderTileContent(_ folder: LCHomeFolder,
                                    members: [LCHomeFolderMember],
                                    shown: CGSize) -> some View {
-        if let session = resizeSession,
-           session.itemID == "folder:\(folder.id)" {
-            let radius = interpolatedCornerRadius(session)
-            ZStack(alignment: .topLeading) {
-                if let to = session.toLevel {
-                    folderTileLayer(folder, members: members, level: to,
-                                    shown: shown)
-                }
-                folderTileLayer(folder, members: members,
-                                level: session.fromLevel, shown: shown)
-                    .opacity(1 - session.progress)
-            }
-            .frame(width: shown.width, height: shown.height,
-                   alignment: .topLeading)
-            .clipShape(RoundedRectangle(cornerRadius: radius,
-                                        style: .continuous))
-        } else {
-            LCHomeFolderTile(
-                members: members, iconSize: shown.width,
-                tileHeight: shown.height,
-                darkModeIcon: darkModeIcon,
-                isLarge: folder.size >= 2,
-                isEditMode: isEditMode,
-                isSettingsHidden: isSettingsIconHidden)
-        }
-    }
-
-    private func folderTileLayer(_ folder: LCHomeFolder,
-                                 members: [LCHomeFolderMember],
-                                 level: Int,
-                                 shown: CGSize) -> some View {
-        let laidOut = tileSize(cols: level, rows: level)
-        return LCHomeFolderTile(
-            members: members, iconSize: laidOut.width,
-            tileHeight: laidOut.height,
+        // One layer at the live size, always: the old
+        // two glass layers crossfading under blur
+        // rendered black mid-resize (glass at
+        // intermediate alpha loses its backdrop).
+        LCHomeFolderTile(
+            members: members, iconSize: shown.width,
+            tileHeight: shown.height,
             darkModeIcon: darkModeIcon,
-            isLarge: level >= 2,
-            isEditMode: true)
-            .frame(width: laidOut.width, height: laidOut.height)
-            .scaleEffect(x: shown.width / max(laidOut.width, 1),
-                         y: shown.height / max(laidOut.height, 1),
-                         anchor: .topLeading)
-            .frame(width: shown.width, height: shown.height,
-                   alignment: .topLeading)
+            isLarge: shown.width > layout.iconSize * 1.5,
+            isEditMode: isEditMode,
+            isSettingsHidden: isSettingsIconHidden)
     }
 
     /// A widget standing on the desktop: its face,
@@ -1652,49 +1618,13 @@ struct LCAppGridView: View {
     @ViewBuilder
     private func widgetTileContent(_ widget: LCHomeWidget,
                                    shown: CGSize) -> some View {
-        if let session = resizeSession,
-           session.itemID == "widget:\(widget.id)" {
-            let radius = interpolatedCornerRadius(session)
-            ZStack(alignment: .topLeading) {
-                if let to = session.toLevel {
-                    widgetFaceLayer(widget, level: to, shown: shown)
-                        .blur(radius: LCHomeDesign.resizeBlur
-                              * (1 - session.progress), opaque: false)
-                }
-                widgetFaceLayer(widget, level: session.fromLevel,
-                                shown: shown)
-                    .blur(radius: LCHomeDesign.resizeBlur
-                          * session.progress, opaque: false)
-                    .opacity(1 - session.progress)
-            }
-            .frame(width: shown.width, height: shown.height,
-                   alignment: .topLeading)
-            .clipShape(RoundedRectangle(cornerRadius: radius,
-                                        style: .continuous))
-        } else if widget.isClock {
+        // One face at the live size: crossfading two
+        // blurred faces flashed black mid-resize.
+        if widget.isClock {
             LCHomeClockFace(size: shown)
         } else {
             LCHomeCalendarFace(size: shown)
         }
-    }
-
-    private func widgetFaceLayer(_ widget: LCHomeWidget, level: Int,
-                                 shown: CGSize) -> some View {
-        let span = levelSpan(item: .widget(widget), level: level)
-        let laidOut = tileSize(cols: span.cols, rows: span.rows)
-        return Group {
-            if widget.isClock {
-                LCHomeClockFace(size: laidOut)
-            } else {
-                LCHomeCalendarFace(size: laidOut)
-            }
-        }
-        .frame(width: laidOut.width, height: laidOut.height)
-        .scaleEffect(x: shown.width / max(laidOut.width, 1),
-                     y: shown.height / max(laidOut.height, 1),
-                     anchor: .topLeading)
-        .frame(width: shown.width, height: shown.height,
-               alignment: .topLeading)
     }
 
     // MARK: Resizing (edit mode)
@@ -4006,7 +3936,7 @@ struct LCAppGridView: View {
     /// kept.
     private func closeFolder() {
         guard let openFolderID, !folderLetOut,
-              folderZoomedOut || folderPhase == .opening else { return }
+              folderZoomedOut || folderPhase == .opening || folderPhase == .open else { return }
         layoutStore.renameFolder(folderID: openFolderID, name: folderNameDraft)
         folderSettled = false
         folderPhase = .closing
@@ -4031,8 +3961,10 @@ struct LCAppGridView: View {
             // stayed over the desktop eating every
             // touch -- tap outside and the desktop
             // was dead, paging included.
+            // Failsafe: never leave the backdrop mounted
+            // eating touches. Only a drag still in hand
+            // from this folder defers the unmount.
             guard self.openFolderID == openFolderID, !folderZoomedOut,
-                  folderPhase == .closing,
                   !(dragCoordinator.isDragging
                     && dragCoordinator.source.folderID == openFolderID)
             else { return }
@@ -4382,11 +4314,11 @@ struct LCAppGridView: View {
             // Own short fade, done before the panel
             // unmounts: riding the zoom spring left the
             // backdrop ~7% opaque at unmount — a pop.
-            .animation(.easeInOut(duration: 0.28),
+            .animation(LCHomeDesign.folderZoom,
                        value: folderZoomedOut)
             .contentShape(Rectangle())
             .onTapGesture {
-                if folderZoomedOut, !dragCoordinator.isDragging {
+                if folderPhase == .open || folderPhase == .opening, !dragCoordinator.isDragging {
                     closeFolder()
                 }
             }
@@ -4399,14 +4331,21 @@ struct LCAppGridView: View {
             // shrinking back into it with the zoom, so
             // the glass frame travels home instead of
             // appearing after the desktop is back.
+            // Fixed final size, scaled down to the tile:
+            // animating frame + glass corner radius
+            // separately let the radius jump/balloon
+            // (the representable never interpolated on
+            // device). Scaling the whole panel keeps
+            // the 40pt corner exactly proportional to
+            // size all the way home.
             Color.clear
-                .frame(width: folderZoomedOut
-                           ? folderPanelRect.width : tile.width,
-                       height: folderZoomedOut
-                           ? folderPanelRect.height : tile.height)
-                .lcFolderGlass(cornerRadius: folderZoomedOut
-                                   ? 40
-                                   : tile.width * LCHomeDesign.iconCornerFraction)
+                .frame(width: folderPanelRect.width,
+                       height: folderPanelRect.height)
+                .lcFolderGlass(cornerRadius: 40)
+                .scaleEffect(x: folderZoomedOut
+                                 ? 1 : tile.width / folderPanelRect.width,
+                             y: folderZoomedOut
+                                 ? 1 : tile.height / folderPanelRect.height)
                 .position(x: folderZoomedOut
                               ? folderPanelRect.midX : tile.midX,
                           y: folderZoomedOut
@@ -4489,14 +4428,14 @@ struct LCAppGridView: View {
                     // by the inset and the whole grid
                     // shifts up by it below, so icon
                     // places do not move.
-                    .padding(.top, 12)
+                    .padding(.top, 20)
                     .frame(width: folderPanelWidth - folderPanelPadding * 2,
-                           height: frameHeight + 12, alignment: .topLeading)
+                           height: frameHeight + 20, alignment: .topLeading)
                     .tag(page)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(width: folderPanelWidth, height: frameHeight + 12)
+            .frame(width: folderPanelWidth, height: frameHeight + 20)
             if pageCount > 1 {
                 HStack(spacing: 6) {
                     ForEach(0..<pageCount, id: \.self) { page in
@@ -4508,9 +4447,9 @@ struct LCAppGridView: View {
                 .offset(y: 18)
             }
         }
-        .frame(width: folderPanelWidth, height: frameHeight + 12)
+        .frame(width: folderPanelWidth, height: frameHeight + 20)
         .position(x: screenSize.width / 2,
-                  y: folderGridTop + frameHeight / 2 - 6)
+                  y: folderGridTop + frameHeight / 2 - 10)
         .opacity(showsContent ? 1 : 0)
         // Instant swap with the zoom icons, same
         // frame: crossfading both layers flashed
@@ -5681,25 +5620,33 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
         params.backgroundColor = .clear
         if snapshotPreview,
            let image = reuseCached ? (cachedPreviewImage ?? tileSnapshot())
-                                   : tileSnapshot() {
+                                   : tileSnapshot(),
+           let window {
             cachedPreviewImage = image
-            // Same lift as an app icon: the snapshot goes
-            // INTO this host and the preview is the host
-            // itself, so the system platter magnification
-            // that lifts apps lifts folders/widgets too.
-            // A detached enlarged UIImageView preview was
-            // normalised back to tile size by the system —
-            // no magnification ever showed.
+            // Explicit magnification: this host is a
+            // transparent overlay, so the system platter
+            // never lifted it like an app icon (whose
+            // host IS the artwork). A detached snapshot
+            // with a scaled preview target lifts by
+            // exactly 1.18x; dismissing returns to 1x.
             let imageView = UIImageView(image: image)
             imageView.contentMode = .scaleToFill
-            imageView.frame = iconContainer.bounds
+            imageView.frame = CGRect(origin: .zero, size: tileSize)
             imageView.layer.cornerRadius = tileCornerRadius
             imageView.layer.cornerCurve = .continuous
             imageView.clipsToBounds = true
             imageView.isUserInteractionEnabled = false
-            iconContainer.addSubview(imageView)
             previewSnapshotView?.removeFromSuperview()
             previewSnapshotView = imageView
+            let center = convert(CGPoint(x: bounds.midX, y: bounds.midY),
+                                 to: window)
+            let scale: CGFloat = reuseCached ? 1 : 1.18
+            let target = UIPreviewTarget(
+                container: window, center: center,
+                transform: CGAffineTransform(scaleX: scale, y: scale))
+            return UITargetedPreview(view: imageView,
+                                     parameters: params,
+                                     target: target)
         }
         return UITargetedPreview(view: self, parameters: params)
     }
