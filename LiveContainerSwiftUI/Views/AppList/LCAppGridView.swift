@@ -235,9 +235,12 @@ struct LCHomePagePanHost: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
     func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+        let view = LCHomePagePanAnchorView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
+        view.onMoveToWindow = { [weak coordinator = context.coordinator] in
+            coordinator?.attachIfNeeded()
+        }
         context.coordinator.host = view
         return view
     }
@@ -311,15 +314,36 @@ struct LCHomePagePanHost: UIViewRepresentable {
             // the Dock/search band at the bottom
             // (the root view also carries those).
             guard let pan = recognizer as? UIPanGestureRecognizer,
-                  let view = pan.view, let host else { return true }
-            let place = pan.location(in: host)
-            return host.bounds.contains(place)
-                && place.y < host.bounds.height - 130
+                  let view = pan.view else { return true }
+            let place = pan.location(in: view)
+            return view.bounds.contains(place)
+                && place.y < view.bounds.height - 130
         }
         func gestureRecognizer(
             _ recognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool { true }
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer,
+            shouldRequireFailureOf other: UIGestureRecognizer
+        ) -> Bool { false }
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy other: UIGestureRecognizer
+        ) -> Bool { false }
+    }
+}
+
+/// Anchor whose move into the window is the moment
+/// the page pan can attach to the root view:
+/// updateUIView runs before insertion, so attaching
+/// only there left the pan unattached for good
+/// whenever no later update happened to retry.
+final class LCHomePagePanAnchorView: UIView {
+    var onMoveToWindow: (() -> Void)?
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { onMoveToWindow?() }
     }
 }
 
@@ -1884,13 +1908,9 @@ struct LCAppGridView: View {
                 if let to = session.toLevel {
                     folderTileLayer(folder, members: members, level: to,
                                     shown: shown)
-                        .blur(radius: LCHomeDesign.resizeBlur
-                              * (1 - session.progress), opaque: false)
                 }
                 folderTileLayer(folder, members: members,
                                 level: session.fromLevel, shown: shown)
-                    .blur(radius: LCHomeDesign.resizeBlur
-                          * session.progress, opaque: false)
                     .opacity(1 - session.progress)
             }
             .frame(width: shown.width, height: shown.height,

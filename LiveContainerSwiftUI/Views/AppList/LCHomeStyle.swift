@@ -514,8 +514,17 @@ extension View {
 /// upright box around a tilted shape, so it grows
 /// and shrinks as the icon tilts (old zc's reason
 /// for the same choice).
-struct LCHomeFolderGlass: ViewModifier {
-    let cornerRadius: CGFloat
+struct LCHomeFolderGlass: ViewModifier, Animatable {
+    var cornerRadius: CGFloat
+    // The modifier itself must be Animatable or the
+    // radius jumps to its target while the panel
+    // frame is still travelling (corners balloon
+    // on folder close); interpolating here keeps
+    // radius proportional to size all the way.
+    var animatableData: CGFloat {
+        get { cornerRadius }
+        set { cornerRadius = newValue }
+    }
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
@@ -3651,14 +3660,8 @@ struct LCHomeResizeArc: View {
     private var side: CGFloat {
         cornerRadius + LCHomeDesign.resizeHandleLineWidth
     }
-    /// The arc's own radius: inside the tile's
-    /// corner, sharing its centre. The fixed 18
-    /// outgrew a small folder's 14pt corner, so
-    /// the arc crossed the tile edge and read as
-    /// a square corner there.
     private var arcRadius: CGFloat {
-        min(max(cornerRadius - 6, 8),
-            LCHomeDesign.resizeHandleArcRadius)
+        LCHomeDesign.resizeHandleArcRadius
     }
 
     var body: some View {
