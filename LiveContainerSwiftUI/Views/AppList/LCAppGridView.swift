@@ -201,9 +201,13 @@ struct LCHomePagesRow<Content: View>: View {
     }
 
     var body: some View {
+        // Offset first, then frame+clip to the screen:
+        // framing first clipped the row to one page in
+        // its own coordinates, so the incoming page was
+        // cut off mid-swipe.
         content
-            .frame(width: size.width, height: size.height, alignment: .leading)
             .offset(x: -CGFloat(currentPage) * size.width + paging.offset)
+            .frame(width: size.width, height: size.height, alignment: .leading)
             .clipped()
     }
 }
@@ -4502,9 +4506,9 @@ struct LCAppGridView: View {
                 // the wallpaper still stands behind
                 // the block, softened.
                 LCHomeWallpaperView()
-                    .blur(radius: 18)
+                    .blur(radius: 12)
                     .scaleEffect(1.07)
-                Color.black.opacity(0.12)
+                Color.black.opacity(0.08)
             }
             .frame(width: screenSize.width, height: screenSize.height)
             .clipped()
@@ -4519,6 +4523,28 @@ struct LCAppGridView: View {
             .allowsHitTesting(!folderLetOutHidden)
             .accessibilityLabel(Text("关闭文件夹"))
             .accessibilityAddTraits(.isButton)
+
+            // iOS folder panel: glass centred on the
+            // block, growing out of the tile and
+            // shrinking back into it with the zoom, so
+            // the glass frame travels home instead of
+            // appearing after the desktop is back.
+            Color.clear
+                .frame(width: folderZoomedOut
+                           ? CGFloat(columns) * cellWidth + 24
+                           : tile.width,
+                       height: folderZoomedOut
+                           ? 68 + folderContentHeight(count: folderGeometryCount) + 28
+                           : tile.height)
+                .lcFolderGlass(cornerRadius: folderZoomedOut
+                                   ? 36
+                                   : tile.width * LCHomeDesign.iconCornerFraction)
+                .position(x: folderZoomedOut ? screenSize.width / 2 : tile.midX,
+                          y: folderZoomedOut
+                              ? folderBlockTop + (68 + folderContentHeight(count: folderGeometryCount)) / 2
+                              : tile.midY)
+                .animation(LCHomeDesign.folderZoom, value: folderZoomedOut)
+                .allowsHitTesting(false)
 
             folderTitle(folder)
                 .frame(width: folderTitleRect.width,
@@ -5769,7 +5795,10 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             cornerRadius: tileCornerRadius
         )
         params.visiblePath = path
-        params.shadowPath = path
+        // No shadow outline on snapshot tiles: the
+        // shadow path drew a bright ring around the
+        // glass folder while its menu was up.
+        params.shadowPath = snapshotPreview ? UIBezierPath() : path
         params.backgroundColor = .clear
         if snapshotPreview, let window,
            let image = reuseCached ? (cachedPreviewImage ?? tileSnapshot())
@@ -5820,8 +5849,17 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             UIBezierPath(roundedRect: CGRect(origin: .zero,
                                              size: tileSize),
                          cornerRadius: tileCornerRadius).addClip()
-            context.cgContext.translateBy(x: -frameInWindow.minX,
-                                          y: -frameInWindow.minY)
+            // Crop 2pt inside the tile so the glass
+            // rim is not baked into the lift as a ring;
+            // the slight stretch is invisible.
+            let inset: CGFloat = 2
+            context.cgContext.translateBy(x: inset, y: inset)
+            context.cgContext.scaleBy(
+                x: tileSize.width / max(tileSize.width - inset * 2, 1),
+                y: tileSize.height / max(tileSize.height - inset * 2, 1))
+            context.cgContext.translateBy(
+                x: -(frameInWindow.minX + inset),
+                y: -(frameInWindow.minY + inset))
             window.drawHierarchy(in: window.bounds,
                                  afterScreenUpdates: false)
         }

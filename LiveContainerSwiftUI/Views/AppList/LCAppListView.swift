@@ -776,6 +776,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     },
                     onSettingsIconFrame: { frame in
+                        // Only an on-screen frame counts:
+                        // the Settings cell on another page
+                        // reports a global frame a page-width
+                        // off screen and overwrote the real
+                        // one, so the morph shrank to a
+                        // place off the desktop.
+                        guard frame.minX >= -1, frame.minY >= -1,
+                              frame.maxX <= size.width + 1,
+                              frame.maxY <= size.height + 1,
+                              frame.width > 20 else { return }
                         // Into the non-publishing box:
                         // reported on every layout pass,
                         // read only when Settings opens.

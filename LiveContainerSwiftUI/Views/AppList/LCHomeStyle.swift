@@ -919,32 +919,32 @@ struct LCHomeSettingsArtwork: View {
             // The outer gear, then the field cut back
             // inside it so only its toothed ring stands.
             context.fill(
-                Self.gear(center: center, outerRadius: side * 0.445,
-                          innerRadius: side * 0.398, teeth: Self.teeth),
+                Self.gear(center: center, outerRadius: side * 0.380,
+                          innerRadius: side * 0.340, teeth: Self.teeth),
                 with: .linearGradient(gear, startPoint: top, endPoint: bottom)
             )
-            context.fill(Self.circle(center: center, radius: side * 0.352),
+            context.fill(Self.circle(center: center, radius: side * 0.300),
                          with: .linearGradient(field, startPoint: top, endPoint: bottom))
             // The smaller gear behind the spokes, its
             // centre cut back the same way.
             context.fill(
-                Self.gear(center: center, outerRadius: side * 0.295,
-                          innerRadius: side * 0.262, teeth: 28),
+                Self.gear(center: center, outerRadius: side * 0.252,
+                          innerRadius: side * 0.224, teeth: 28),
                 with: .linearGradient(innerGear, startPoint: top, endPoint: bottom)
             )
-            context.fill(Self.circle(center: center, radius: side * 0.235),
+            context.fill(Self.circle(center: center, radius: side * 0.200),
                          with: .linearGradient(field, startPoint: top, endPoint: bottom))
             // Three spokes, to the right and the two
             // left diagonals, joining hub to outer ring.
             for angle in [0.0, 120.0, -120.0] {
                 context.fill(
-                    Self.spoke(center: center, angle: angle, length: side * 0.37, width: side * 0.075),
+                    Self.spoke(center: center, angle: angle, length: side * 0.315, width: side * 0.064),
                     with: .linearGradient(gear, startPoint: top, endPoint: bottom)
                 )
             }
-            context.fill(Self.circle(center: center, radius: side * 0.085),
+            context.fill(Self.circle(center: center, radius: side * 0.072),
                          with: .linearGradient(gear, startPoint: top, endPoint: bottom))
-            context.fill(Self.circle(center: center, radius: side * 0.032),
+            context.fill(Self.circle(center: center, radius: side * 0.027),
                          with: .color(Color(white: isDark ? 0.14 : 0.4)))
         }
         .background(
@@ -970,7 +970,7 @@ struct LCHomeSettingsArtwork: View {
             let bottom = CGPoint(x: side / 2, y: side * 0.92)
 
             context.fill(
-                Self.gear(center: center, outerRadius: side * 0.455, innerRadius: side * 0.41),
+                Self.gear(center: center, outerRadius: side * 0.390, innerRadius: side * 0.352),
                 with: .linearGradient(dark, startPoint: top, endPoint: bottom)
             )
             context.fill(Self.circle(center: center, radius: side * 0.335), with: .linearGradient(light, startPoint: top, endPoint: bottom))
@@ -1853,8 +1853,9 @@ struct LCHomeSearchView: View {
     var body: some View {
         ZStack {
             LCHomeWallpaperView()
-                .blur(radius: 24)
-                .overlay(Color.black.opacity(0.35))
+                .scaleEffect(1.25)
+                .blur(radius: 30)
+                .overlay(Color.black.opacity(0.28))
                 .ignoresSafeArea()
                 .onTapGesture(perform: close)
 
@@ -1877,7 +1878,7 @@ struct LCHomeSearchView: View {
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 12)
+                    .padding(.top, 54)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
@@ -1902,7 +1903,10 @@ struct LCHomeSearchView: View {
                 keyboardHeight = 0
             }
         }
-        .transition(.opacity)
+        .transition(.asymmetric(
+            insertion: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom))
+                .combined(with: .offset(y: 28)),
+            removal: .opacity.combined(with: .offset(y: 16))))
         .onAppear {
             // Old zc waits a beat for the keyboard.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
@@ -1945,7 +1949,7 @@ struct LCHomeSearchView: View {
     }
 
     private func searchGrid(apps: [LCAppModel]) -> some View {
-        let iconSize = LCHomeDesign.iconSize(screenWidth: UIScreen.main.bounds.width)
+        let iconSize = min(LCHomeDesign.iconSize(screenWidth: UIScreen.main.bounds.width), 56)
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 16) {
             ForEach(apps, id: \.self) { app in
                 Button {
@@ -1991,8 +1995,9 @@ struct LCHomeSearchView: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(16)
-        .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 28))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 16)
+        .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 24))
     }
 
     /// The bottom glass field capsule (old zc
@@ -4124,7 +4129,7 @@ struct LCHomeCalendarFace: View {
                 .lineLimit(1)
             Spacer(minLength: 0)
             if isSmall {
-                Text("\(calendar.component(.year, from: date))年\(calendar.component(.month, from: date))月")
+                Text(String(calendar.component(.year, from: date)) + "年" + String(calendar.component(.month, from: date)) + "月")
                     .font(.system(size: 14))
                     .foregroundStyle(Color(white: 0.55))
             }
