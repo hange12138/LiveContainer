@@ -397,6 +397,33 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     return infoDict[@"LCDataUUID"];
 }
 
+
+// First URL scheme in host app Info.plist ("livecontainer" here), read from
+// host bundle when running in an extension (PlugIns/*.appex). zc Settings'
+// Add to Home Screen builds its launch link with this.
++ (NSString *)hostAppUrlScheme {
+    static NSString *scheme = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSBundle *bundle = NSUserDefaults.lcMainBundle ?: NSBundle.mainBundle;
+        if([bundle.bundlePath.pathExtension isEqualToString:@"appex"]) {
+            NSURL *appURL = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+            bundle = [NSBundle bundleWithURL:appURL] ?: bundle;
+        }
+        id urlTypes = bundle.infoDictionary[@"CFBundleURLTypes"];
+        if([urlTypes isKindOfClass:NSArray.class] && [urlTypes count] > 0 && [urlTypes[0] isKindOfClass:NSDictionary.class]) {
+            id schemes = urlTypes[0][@"CFBundleURLSchemes"];
+            if([schemes isKindOfClass:NSArray.class] && [schemes count] > 0 && [schemes[0] isKindOfClass:NSString.class]) {
+                scheme = schemes[0];
+            }
+        }
+        if(scheme.length == 0) {
+            scheme = @"livecontainer";
+        }
+    });
+    return scheme;
+}
+
 + (NSArray<NSString*>*)lcUnorderedUrlSchemes {
     NSArray<NSString *> *defaultSchemes = @[@"livecontainer", @"livecontainer2", @"livecontainer3"];
     return defaultSchemes;

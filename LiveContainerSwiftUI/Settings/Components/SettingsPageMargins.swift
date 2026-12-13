@@ -28,13 +28,13 @@ struct SettingsPageMargins: ViewModifier {
                 .contentMargins(.trailing, margins.map { CGFloat($0.trailing) }, for: .scrollContent)
                 .contentMargins(.top, SettingsDesign.uiKitPageTopMargin, for: .scrollContent)
                 // onGeometryChange is iOS 18; the deployment target is
-                // 17.5, so measure with a background GeometryReader,
-                // which reports the same width on every version.
+                // 17.5, so measure through a background reader (§63,
+                // aligning with remote bdd2e82).
                 .background {
                     GeometryReader { proxy in
                         Color.clear
                             .onAppear { width = proxy.size.width }
-                            .onChange(of: proxy.size.width) { newWidth in
+                            .onChange(of: proxy.size.width) { _, newWidth in
                                 width = newWidth
                             }
                     }

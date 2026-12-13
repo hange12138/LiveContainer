@@ -34,8 +34,7 @@ enum AppShortcuts {
             items.append(URLQueryItem(name: "jit", value: "true"))
         }
         var components = URLComponents()
-        // The fork's own scheme; LCSharedUtils has no hostAppUrlScheme.
-        components.scheme = LCUtils.appUrlScheme()
+        components.scheme = LCSharedUtils.hostAppUrlScheme()
         components.host = "livecontainer-launch"
         components.queryItems = items
         guard let link = components.url else {

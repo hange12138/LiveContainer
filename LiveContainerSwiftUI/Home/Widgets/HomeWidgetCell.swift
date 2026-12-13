@@ -85,6 +85,11 @@ struct HomeWidgetCell: View {
         // for what it shows, as iOS asks when a widget first needs it.
         .task(id: isShowing ? kind : nil) {
             if isShowing {
+                // §63: not on the launch frame — permission prompts
+                // and EventKit/MapKit first calls wait until the
+                // Home Screen has settled.
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled else { return }
                 HomeWidgetAccess.shared.request(for: kind)
             }
         }

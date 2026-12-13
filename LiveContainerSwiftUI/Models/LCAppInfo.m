@@ -285,6 +285,15 @@ static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
     }
 
     uiIcon = LCLoadSavedIcon(LCHomeScreenIconPath(_bundlePath, isDarkIcon));
+    if(!uiIcon) {
+        // §63: an install carried over from the old desktop already
+        // has LCAppIconLight/Dark.png beside the bundle; serve that
+        // (bordered) copy instead of generating every visible icon
+        // through IconServices on the first frame after the
+        // transplant. New installs still generate the borderless
+        // Home Screen icon.
+        uiIcon = LCLoadSavedIcon([_bundlePath stringByAppendingPathComponent:isDarkIcon ? @"LCAppIconDark.png" : @"LCAppIconLight.png"]);
+    }
     if(isDarkIcon) {
         _cachedHomeScreenIconDark = uiIcon;
     } else {
@@ -696,6 +705,15 @@ static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
     _info[@"dontInjectTweakLoader"] = [NSNumber numberWithBool:dontInjectTweakLoader];
     // we have to update patch to achieve this
     _info[@"LCPatchRevision"] = @(-1);
+    [self save];
+}
+
+
+- (bool)hideHomeButton {
+    return [_info[@"hideHomeButton"] boolValue];
+}
+- (void)setHideHomeButton:(bool)hideHomeButton {
+    _info[@"hideHomeButton"] = [NSNumber numberWithBool:hideHomeButton];
     [self save];
 }
 

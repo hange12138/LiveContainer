@@ -33,7 +33,22 @@ enum WallpaperFile {
 
     /// The saved wallpaper, decoded for drawing, or nil when there's none.
     static func load() -> UIImage? {
-        UIImage(contentsOfFile: url.path(percentEncoded: false))?.preparingForDisplay()
+        // §63: decode bounded, not full-size — a wallpaper carried
+        // over from the old desktop may be an original-resolution
+        // photo, and decoding it whole plus the blurred copy on
+        // the launch frame is a jetsam risk.
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else {
+            return nil
+        }
+        let options = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: maximumPixelSize
+        ] as CFDictionary
+        guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else {
+            return nil
+        }
+        return UIImage(cgImage: picture).preparingForDisplay()
     }
 
     /// The halo zContainer comes with, decoded for drawing: a square one for

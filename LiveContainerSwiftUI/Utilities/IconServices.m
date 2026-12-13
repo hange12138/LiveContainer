@@ -44,6 +44,17 @@
 
 @interface ISIcon : NSObject
 - (CGImageRef)CGImageForImageDescriptor:(ISImageDescriptor *)imageDescriptor;
+- (instancetype)initWithType:(NSString *)type;
+- (id)prepareImageForDescriptor:(ISImageDescriptor *)imageDescriptor;
+@end
+
+@interface ISImageDescriptor (Sized)
+- (instancetype)initWithSize:(CGSize)size scale:(CGFloat)scale;
+@end
+
+@interface ISImageResult : NSObject
+- (CGImageRef)CGImage;
+- (BOOL)placeholder;
 @end
 
 @interface ISConcreteIcon : ISIcon
@@ -321,6 +332,35 @@ static int LCCompareLuminance(const void* a, const void* b) {
 
 @implementation UIImage(LiveContainer)
 
+// IconServices graphic icon (Settings row artwork), as zc draws it; nil
+// where the system has none, caller falls back to its own tile.
++ (instancetype)graphicIconOfType:(NSString *)type size:(CGFloat)size dark:(BOOL)dark {
+    if(!dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY|RTLD_GLOBAL)) {
+        return nil;
+    }
+    Class iconClass = PrivClass(ISTypeIcon);
+    Class descriptorClass = PrivClass(ISImageDescriptor);
+    if(![iconClass instancesRespondToSelector:@selector(initWithType:)] ||
+       ![iconClass instancesRespondToSelector:@selector(prepareImageForDescriptor:)] ||
+       ![descriptorClass instancesRespondToSelector:@selector(initWithSize:scale:)]) {
+        return nil;
+    }
+    ISIcon* icon = [[iconClass alloc] initWithType:type];
+    ISImageDescriptor* descriptor = [[descriptorClass alloc] initWithSize:CGSizeMake(size, size) scale:UIScreen.mainScreen.scale];
+    if(@available(iOS 16.0, *)) {
+        descriptor.appearance = dark ? 1 : 0;
+    }
+    ISImageResult* image = [icon prepareImageForDescriptor:descriptor];
+    if(!image || ([image respondsToSelector:@selector(placeholder)] && [image placeholder])) {
+        return nil;
+    }
+    CGImageRef imageRef = [image CGImage];
+    if(!imageRef) {
+        return nil;
+    }
+    return [UIImage imageWithCGImage:imageRef scale:descriptor.scale orientation:UIImageOrientationUp];
+}
+
 + (BOOL)lcHasIconContent:(UIImage*)image {
     CGImageRef cgImage = image.CGImage;
     if(!cgImage) {
@@ -397,23 +437,68 @@ static int LCCompareLuminance(const void* a, const void* b) {
                                    style:(GeneratedIconStyle)style
                                hasBorder:(BOOL)hasBorder
                       specialIconOptions:(NSUInteger)specialIconOptions {
+    // §63 launch-crash defense: every generation (desktop icons on
+    // their serial queue, widget placeholders detached, settings
+    // icons) goes through this one lock, and any private-API
+    // surprise returns nil for the drawn fallback instead of
+    // aborting the launch.
+    static NSLock* generationLock;
+    static dispatch_once_t lockToken;
+    dispatch_once(&lockToken, ^{
+        generationLock = [NSLock new];
+    });
+    [generationLock lock];
+    UIImage* result = nil;
+    @try {
+        result = [self lc_generateIconForBundleURL:url style:style hasBorder:hasBorder specialIconOptions:specialIconOptions];
+    } @catch (NSException* exception) {
+        result = nil;
+    }
+    [generationLock unlock];
+    return result;
+}
+
++ (instancetype)lc_generateIconForBundleURL:(NSURL*)url
+                                   style:(GeneratedIconStyle)style
+                               hasBorder:(BOOL)hasBorder
+                      specialIconOptions:(NSUInteger)specialIconOptions {
     static dispatch_once_t onceToken;
+    static BOOL iconServicesReady = NO;
     dispatch_once(&onceToken, ^{
         iconsNeedToGenerateOriginalIcon = [NSMutableSet new];
-        
+
         void* handle = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY|RTLD_GLOBAL);
-        assert(handle);
+        if(!handle) {
+            return;
+        }
 
         Class isBundleClass = PrivClass(ISBundleIcon);
-        Method originalGetProviderMethod = class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider));
-        class_addMethod(isBundleClass, @selector(makeResourceProviderOrignal), method_getImplementation(originalGetProviderMethod), method_getTypeEncoding(originalGetProviderMethod));
-        method_exchangeImplementations(originalGetProviderMethod, class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider)));
+        Method originalGetProviderMethod = isBundleClass ? class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider)) : NULL;
+        Method fakeGetProviderMethod = class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider));
+        if(originalGetProviderMethod && fakeGetProviderMethod) {
+            class_addMethod(isBundleClass, @selector(makeResourceProviderOrignal), method_getImplementation(originalGetProviderMethod), method_getTypeEncoding(originalGetProviderMethod));
+            method_exchangeImplementations(originalGetProviderMethod, fakeGetProviderMethod);
+        }
 
         // stop IFBundle from trying to connect to lsd database
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)), class_getInstanceMethod(IFBundleFake.class, @selector(platform)));
+        Method platformMethod = PrivClass(IFBundle) ? class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)) : NULL;
+        Method fakePlatformMethod = class_getInstanceMethod(IFBundleFake.class, @selector(platform));
+        if(platformMethod && fakePlatformMethod) {
+            method_exchangeImplementations(platformMethod, fakePlatformMethod);
+        }
         // stop LSBundleIcon from trying to connect to lsd database
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)), class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:)));
+        Method recordInitMethod = PrivClass(LSApplicationRecord) ? class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)) : NULL;
+        Method fakeRecordInitMethod = class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:));
+        if(recordInitMethod && fakeRecordInitMethod) {
+            method_exchangeImplementations(recordInitMethod, fakeRecordInitMethod);
+        }
+        iconServicesReady = PrivClass(ISBundleIcon) != nil
+            && PrivClass(ISImageDescriptor) != nil
+            && PrivClass(ISGenerationRequest) != nil;
     });
+    if(!iconServicesReady || !url) {
+        return nil;
+    }
     
     if(@available(iOS 18.0, *)) {
         
@@ -423,6 +508,9 @@ static int LCCompareLuminance(const void* a, const void* b) {
     
     ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:url];
     ISImageDescriptor *descriptor = [PrivClass(ISImageDescriptor) imageDescriptorNamed:@"com.apple.IconServices.ImageDescriptor.HomeScreen"];
+    if(!icon || !descriptor) {
+        return nil;
+    }
     
     ISGenerationRequest* request = [[PrivClass(ISGenerationRequest) alloc] init];
     [request setIcon:(ISConcreteIcon*)icon];

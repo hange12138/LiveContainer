@@ -102,6 +102,11 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.dontLoadTweakLoader = uiDontLoadTweakLoader
         }
     }
+    @Published var uiShowsHomeButton : Bool {
+        didSet {
+            appInfo.hideHomeButton = !uiShowsHomeButton
+        }
+    }
     @Published var uiOrientationLock : LCOrientationLock {
         didSet {
             appInfo.orientationLock = uiOrientationLock
@@ -212,6 +217,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiDontInjectTweakLoader = appInfo.dontInjectTweakLoader
         self.uiTweakLoaderInjectFailed = appInfo.info()["LCTweakLoaderCantInject"] as? Bool ?? false
         self.uiDontLoadTweakLoader = appInfo.dontLoadTweakLoader
+        self.uiShowsHomeButton = !appInfo.hideHomeButton
         self.uiDontSign = appInfo.dontSign
         self.jitLaunchScriptJs = appInfo.jitLaunchScriptJs
         self.uiSelected32BitEmulator = appInfo.selected32BitEmulator ?? ""

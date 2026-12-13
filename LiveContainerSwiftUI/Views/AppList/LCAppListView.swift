@@ -453,6 +453,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .hidden()
                 }
                 .onAppear {
+                    UserDefaults.standard.set("shown", forKey: "LCHomeLaunchStage")
                     if !didAppear {
                         onAppear()
                     }
@@ -488,6 +489,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// into this view's install queue, uninstall and error alert.
     private func makeHomeModels() {
         guard homeModel == nil else { return }
+        // §63 launch-crash recovery: if the previous launch died
+        // before the Home Screen showed, drop the saved layout so
+        // this launch rebuilds it from the installed apps instead
+        // of crashing on the same saved state again.
+        let stageKey = "LCHomeLaunchStage"
+        if UserDefaults.standard.string(forKey: stageKey) == "building" {
+            LCUtils.appGroupUserDefault.removeObject(forKey: "ZCHomeScreenLayout")
+            if let scheme = LCUtils.appUrlScheme() {
+                LCUtils.appGroupUserDefault.removeObject(forKey: "ZCHomeScreenLayout.\(scheme)")
+            }
+        }
+        UserDefaults.standard.set("building", forKey: stageKey)
         let coordinator = AppLaunchCoordinator(sharedModel: sharedModel, downloadHelper: downloadHelper)
         coordinator.onError = { message in
             errorInfo = message
