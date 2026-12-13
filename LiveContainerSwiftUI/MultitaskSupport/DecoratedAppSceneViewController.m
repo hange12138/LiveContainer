@@ -31,11 +31,24 @@ static const CGFloat LCWindowTopStripHeight = 44;
 // the drag strip and the tap-outside scrim), so in practice
 // only the arc itself grabbed, a few points wide at the very
 // corner. The handle now carries the same faint tint as the
-// strip, and LCWindowView below lets it also take touches a
-// little past the corner, where fingers aiming at the arc
-// often land.
-static const CGFloat LCResizeHandleSize = 64;
-static const CGFloat LCResizeHandleOuterSlop = 28;
+// strip, so the whole square claims its touches, and
+// LCWindowView below lets it also take touches a little past
+// the corner, where fingers aiming at the arc often land.
+// 48 inside plus 12 past the corner is a 60-point grab in
+// each direction: bigger than the old 44 — and, tinted,
+// actually claimable over its whole square, which the clear
+// 44 never was — while the 64-plus-28 (92) it briefly was
+// swallowed the guest's bottom-right buttons. The arc's own
+// square is the bottom-right 28, so 48 still leaves 20
+// points of grab inward of it on the top and left, and 12
+// past the corner still catches a finger landing just
+// outside the arc (drawn ~6 points inside the edge) without
+// reaching far into whatever sits behind the window. The
+// guest keeps everything outside the corner 48x48: against
+// the 64 square that frees a 16-point band along its top
+// and left for the app's own bottom-right controls.
+static const CGFloat LCResizeHandleSize = 48;
+static const CGFloat LCResizeHandleOuterSlop = 12;
 // How far past the expanded capsule a touch still counts as
 // the nearest button's, and the size of each button's own hit
 // frame, centred on its 18-point dot. The dots pitch 24
@@ -961,14 +974,16 @@ static CGFloat LCSplitRatio = 0.5;
 /// system intercepts the whole status bar band, which the
 /// capsule now overlaps (its top sits a few points inside the
 /// band, just under the clock). So the tap is sorted out here.
-/// Expanded, the capsule's top 12 points — more than a third
-/// of it, and the top of every dot — lie in the band, so a tap
-/// aimed at a dot and landing a little high arrives here, not
-/// on the button: with the tap's x over the capsule it runs
-/// that button, split at the dots' midpoints as the capsule's
-/// own hit test splits them, instead of shrinking the controls
-/// under the finger. A status bar tap elsewhere still shrinks
-/// them and is consumed, as a touch elsewhere does. With the
+/// Expanded, any status bar tap shrinks the controls and is
+/// consumed, the clock's ground included: the buttons below
+/// the band are precise enough to tap as drawn (32x44 hit
+/// frames, split at the nearest centre), and a tap on the
+/// clock must not run whichever button happens to sit under
+/// its x. The capsule's top 12 points lie in the band, so a
+/// tap aimed at a dot and landing a little high shrinks the
+/// controls instead of running the button — the accepted
+/// price of the clock never maximising (or closing) the
+/// window. With the
 /// small capsule showing under the clock (full screen, or the
 /// top half of a split), a tap in the left stretch — the clock
 /// and the capsule's own ground — expands the controls and is
@@ -989,32 +1004,12 @@ static CGFloat LCSplitRatio = 0.5;
     } @catch (NSException *exception) {
     }
     if (self.lightsExpanded) {
-        UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
-        CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
-        // Only where the capsule actually stands in the band,
-        // and only over the capsule itself: the clock above it
-        // shares this x range, so while expanded that ground
-        // belongs to the buttons the user is aiming at, and a
-        // tap on the clock then runs the button under it
-        // rather than shrinking the controls.
-        if (tapX && statusBar && !statusBar.isStatusBarHidden
-            && CGRectGetMinY(capsule) < CGRectGetHeight(statusBar.statusBarFrame)
-            && tapX.doubleValue >= CGRectGetMinX(capsule)
-            && tapX.doubleValue <= CGRectGetMaxX(capsule)) {
-            [self raiseWindowForTouch];
-            CGFloat across = tapX.doubleValue - CGRectGetMinX(capsule);
-            // The dots' centres sit 16, 40 and 64 points in;
-            // their midpoints split the capsule as the
-            // nearest-centre hit test does below the band.
-            if (across < 28) {
-                [self closeWindow];
-            } else if (across < 52) {
-                [self minimizeWindow];
-            } else {
-                [self maximizeWindow];
-            }
-            return YES;
-        }
+        // No x-segment execution in the band: a tap on the
+        // clock shrinks the controls like a tap anywhere else
+        // in the band, never runs the button under its x.
+        // The buttons themselves keep their precise hit
+        // frames below the band. Consumed either way, so the
+        // guest never scrolls to the top for it.
         [self dismissLights];
         return YES;
     }

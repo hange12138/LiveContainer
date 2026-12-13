@@ -1307,13 +1307,11 @@ struct LCAppGridView: View {
     }
 
     /// Where an icon actually shows right now: the
-    /// icon centre of its preview position. Folder
-    /// judgement measures this — the finger aims at
-    /// the icon it sees, which the make-way preview
-    /// may have shifted a column from its slot.
-    /// (The drop's beside-place, dropIndex, still
-    /// measures slots: it decides a place in the
-    /// order, not a target to fold into.)
+    /// icon centre of its preview position, which
+    /// the make-way preview may have shifted a
+    /// column from its slot. Pickup and landing
+    /// measure this; the hover judgement reads the
+    /// same preview order through nearestSpot.
     private func visualCenter(index: Int, page: Int,
                               dragIndex: Int? = nil) -> CGPoint {
         let cell = previewCellCenter(index: index, page: page,
@@ -1322,107 +1320,142 @@ struct LCAppGridView: View {
                        y: cell.y - cellHeight / 2 + layout.iconSize / 2)
     }
 
-    /// The place a drop would land, old zc's way
-    /// (HomeScreenModel+Editing.dropSlot / slot(beside:)):
-    /// beside the nearest icon AS IT SHOWS — its preview
-    /// centre, the same centre mergeCandidate judges and
-    /// the rendering draws — left of its centre lands
-    /// before it, right of it after it. Before/after are
-    /// FINAL indices: a same-page drag coming from the
-    /// left counts its own removal, so "before the right
-    /// neighbour" is the dragged icon's own place and
-    /// the neighbour does not move. That counting is the
-    /// whole folder mechanism: the run#20 formula took
-    /// the nearest by static slot centre and returned
-    /// full-order beside indices, so leaving the origin
-    /// merge zone already read as "after the neighbour",
-    /// the reflow timer slid the neighbour a column away
-    /// 110ms later, and a slow drag aligning on the icon
-    /// it saw never entered the candidate zone — the
-    /// target dodged, or the next icon slid under the
-    /// finger and a folder formed with the wrong app
-    /// (sim/folder_drag_sim.py reproduces both).
-    ///
-    /// Outside the nearest icon's row band — approaching
-    /// from above, below or diagonally — the insert
-    /// stays on the origin side (before it for a
-    /// same-page drag from the left, after it otherwise:
-    /// from the right, the Dock, a folder let-out, or
-    /// another page), which is the one insert that keeps
-    /// a mergeable icon standing where the finger sees
-    /// it until the finger reaches its middle and the
-    /// candidate freezes the preview. The beside rule
-    /// by x alone flipped on a 1pt offset from the
-    /// column centre and dodged vertical approaches the
-    /// same way. A nearest that cannot take a folder
-    /// (Settings, an empty slot) keeps the plain beside
-    /// rule: there is no hold to protect, and its
-    /// make-way slide is ordinary reorder. Inside the
-    /// merge zone the standing beside-place is kept, so
-    /// the target does not oscillate around the centre.
-    private func dropIndex(at location: CGPoint, draggingID: String) -> Int {
-        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
-        let dragIndex = snapshot.indexByID[draggingID]
-        // Origin hysteresis: held over its own slot's
-        // middle, the icon lands back in it. Without
-        // this the nearest-neighbor rule below reads
-        // a first-column icon let go in place as
-        // beside its neighbor and swaps them.
+    /// The layout as the drag preview shows it, old
+    /// zc's drag.preview: the dragged icon moved to
+    /// the standing hover place (inserted there when
+    /// it comes from the Dock or out of a folder), the
+    /// neighbours shifted around it -- the same order
+    /// previewSlotIndex renders, as a list the
+    /// judgement can read a place from. No hover yet
+    /// (a Dock or menu drag just picked up) shows the
+    /// layout as it stands.
+    private func previewItems(draggingID: String) -> [LCHomeLayoutItem] {
+        var preview = items
+        guard let hoverIndex else { return preview }
+        let place = min(max(hoverIndex, 0), preview.count)
         if dragCoordinator.source == .desktop,
-           let dragIndex,
-           dragIndex / perPage == currentPage {
-            let origin = slotCenter(index: dragIndex, page: currentPage)
-            if abs(location.x - origin.x) <= reach,
-               abs(location.y - origin.y) <= reach {
-                return dragIndex
-            }
+           let dragIndex = snapshot.indexByID[draggingID],
+           dragIndex < preview.count {
+            let dragged = preview.remove(at: dragIndex)
+            preview.insert(dragged, at: min(place, preview.count))
+        } else if dragCoordinator.source == .dock
+                    || (dragCoordinator.source.folderID != nil
+                        && folderLetOut) {
+            let dragged = snapshot.itemByID[draggingID]
+                ?? .app(String(draggingID.dropFirst("app:".count)))
+            preview.insert(dragged, at: place)
         }
+        return preview
+    }
+
+    /// The icon at the grid place nearest `location`
+    /// in the preview, old zc's pageIcon(near:in:)
+    /// with HomeMetrics.gridIndex(nearest:): the
+    /// nearest column and row, clamped to the page,
+    /// and the preview item covering that place, with
+    /// its centre as it shows. Nil when the place is
+    /// free (past the preview's last icon on the
+    /// page). Both judgements below read this one
+    /// spot, as zc's mergeCandidate and dropSlot do,
+    /// so the icon the finger is over for a folder
+    /// is the icon it would land beside -- never two
+    /// different neighbours from two searches.
+    private func nearestSpot(at location: CGPoint,
+                             draggingID: String)
+        -> (item: LCHomeLayoutItem, previewIndex: Int,
+            center: CGPoint)? {
+        let first = slotCenter(index: currentPage * perPage,
+                               page: currentPage)
+        let column = min(max(Int(((location.x - first.x)
+                                  / cellWidth).rounded()), 0),
+                         columns - 1)
+        let row = min(max(Int(((location.y - first.y)
+                               / layout.rowPitch).rounded()), 0),
+                      rows - 1)
+        let previewIndex = currentPage * perPage
+            + row * columns + column
+        let preview = previewItems(draggingID: draggingID)
+        guard previewIndex < preview.count else { return nil }
+        return (preview[previewIndex], previewIndex,
+                slotCenter(index: previewIndex, page: currentPage))
+    }
+
+    /// Whether the dragged icon's centre is over the
+    /// spot icon itself rather than beside it, old
+    /// zc's isOverIcon: within mergeZone of an icon's
+    /// size of its centre, across and down.
+    private func isOverIcon(_ center: CGPoint,
+                            at location: CGPoint) -> Bool {
+        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        return abs(location.x - center.x) <= reach
+            && abs(location.y - center.y) <= reach
+    }
+
+    /// The place a drop would land, old zc's
+    /// dropSlot / slot(beside:) ported: beside the
+    /// nearest preview icon, left of its centre
+    /// landing before it and right of it after it,
+    /// where before/after are the spot's place among
+    /// the others (the dragged icon removed) and
+    /// that plus one -- final indices, so a same-page
+    /// drag from the left reads "before the right
+    /// neighbour" as its own place and the neighbour
+    /// stands still for the hold. Over the spot's
+    /// middle with the standing hover already beside
+    /// it, the hover stands rather than swapping
+    /// sides as the finger wavers. The dragged icon's
+    /// own preview place lands back in it, and a free
+    /// place past the page's icons lands at the
+    /// page's end.
+    ///
+    /// One retained deviation from zc's plain x-sign
+    /// rule: outside the spot's merge row band, a
+    /// mergeable spot keeps the origin-side insert,
+    /// so a slow approach from above or below does
+    /// not slide the aimed-at icon away 110ms before
+    /// the finger reaches its middle (zc dodges
+    /// there; sim/folder_drag_sim.py slow_down). A
+    /// spot that cannot take a folder (Settings, an
+    /// empty slot) and a drag that cannot fold
+    /// (Settings, a folder) keep the plain beside
+    /// rule: there is no hold to protect.
+    private func dropIndex(at location: CGPoint, draggingID: String) -> Int {
+        let others = dragCoordinator.source == .desktop
+            ? items.filter { $0.id != draggingID }
+            : items
         let pageStart = currentPage * perPage
-        let pageEnd = min(pageStart + perPage, items.count)
-        guard pageStart < pageEnd else { return min(pageStart, items.count) }
-        var nearest: (index: Int, center: CGPoint, distance: CGFloat)?
-        for index in pageStart..<pageEnd where items[index].id != draggingID {
-            let center = visualCenter(index: index, page: currentPage,
-                                      dragIndex: dragIndex)
-            let dx = location.x - center.x
-            let dy = location.y - center.y
-            let distance = dx * dx + dy * dy
-            if nearest == nil || distance < nearest!.distance {
-                nearest = (index, center, distance)
-            }
+        guard let spot = nearestSpot(at: location,
+                                     draggingID: draggingID) else {
+            let onPage = pageStart < others.count
+                ? min(perPage, others.count - pageStart) : 0
+            return min(pageStart + onPage, others.count)
         }
-        guard let nearest else { return min(pageStart, items.count) }
-        let nearestItem = items[nearest.index]
-        // Before/after as final indices (see above).
-        let samePageLeft = dragIndex.map {
-            $0 < nearest.index && $0 / perPage == currentPage
-        } ?? false
-        let before = samePageLeft ? nearest.index - 1 : nearest.index
-        let after = samePageLeft ? nearest.index : nearest.index + 1
-        let dx = location.x - nearest.center.x
-        let dy = location.y - nearest.center.y
-        if abs(dx) <= reach, abs(dy) <= reach,
+        if spot.item.id == draggingID {
+            return min(spot.previewIndex, others.count)
+        }
+        guard let index = others.firstIndex(
+            where: { $0.id == spot.item.id }) else {
+            return min(spot.previewIndex, others.count)
+        }
+        let before = index
+        let after = index + 1
+        if isOverIcon(spot.center, at: location),
            let hoverIndex, hoverIndex == before || hoverIndex == after {
             return hoverIndex
         }
-        let target: Int
-        if nearestItem.appID == nil, nearestItem.folder == nil {
-            target = dx < 0 ? before : after
-        } else if abs(dy) > reach {
-            target = samePageLeft ? before : after
-        } else if dragIndex == nil || dragIndex! / perPage != currentPage {
-            // Dock / let-out / cross-page in the row
-            // band: within the approach square the icon
-            // stands still for the hold; nearer the gap
-            // the beside rule resumes, so a reorder
-            // aimed between icons still parts them.
-            target = max(abs(dx), abs(dy)) <= reach * 1.5
-                ? after
-                : (dx < 0 ? before : after)
-        } else {
-            target = dx < 0 ? before : after
+        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        let spotMergeable = spot.item.appID != nil
+            || spot.item.folder != nil
+        let draggedMergeable =
+            snapshot.itemByID[draggingID]?.appID != nil
+            || dragCoordinator.source.folderID != nil
+        if spotMergeable, draggedMergeable,
+           abs(location.y - spot.center.y) > reach {
+            let dragIndex = snapshot.indexByID[draggingID]
+            let fromLeft = dragIndex.map { $0 <= index } ?? false
+            return fromLeft ? before : after
         }
-        return min(max(target, pageStart), items.count)
+        return location.x < spot.center.x ? before : after
     }
 
     /// The slot a neighbor stands in while a drag
@@ -1495,6 +1528,17 @@ struct LCAppGridView: View {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
                 if dragCoordinator.draggingItemID != item.id {
+                    // The preview starts as the layout
+                    // stands (old zc's drag target =
+                    // origin, preview = layout), so the
+                    // first hover judgement's hysteresis
+                    // reference is the icon's own place,
+                    // not an empty hover the first reflow
+                    // timer has to fill in.
+                    hoverIndex = index
+                    pendingHoverIndex = nil
+                    reflowWorkItem?.cancel()
+                    reflowWorkItem = nil
                     dragCoordinator.begin(itemID: item.id, source: .desktop,
                                           location: value.location,
                                           iconCenter: visualCenter(index: index, page: page))
@@ -1639,8 +1683,20 @@ struct LCAppGridView: View {
            currentPage < normalPageCount {
             candidate = mergeCandidate(at: location, draggingID: draggingID)
         }
+        // The blocked folder does not take the icon
+        // straight back (old zc's blockedMerge check:
+        // candidate != blockedMerge clears the block).
+        // The folder id must be unwrapped before the
+        // comparison: comparing the optional directly
+        // read nil == nil for every app candidate
+        // while nothing was blocked, and nulled them
+        // all -- run#21's diagnostics showed cand=-
+        // with the ghost centred on the target icon,
+        // and only folder candidates ever survived.
         if let candidateID = candidate,
-           snapshot.itemByID[candidateID]?.folder?.id == blockedMergeFolderID {
+           let blockedMergeFolderID,
+           snapshot.itemByID[candidateID]?.folder?.id
+               == blockedMergeFolderID {
             candidate = nil
         } else if blockedMergeFolderID != nil {
             blockedMergeFolderID = nil
@@ -1661,8 +1717,14 @@ struct LCAppGridView: View {
     /// only while Settings' toggle is on: the judged
     /// centre, the candidate/preview/target stage, the
     /// standing and pending hover, and the drop index
-    /// just computed — the values a screenshot needs to
-    /// tell a coordinate offset from a judgement bug.
+    /// just computed -- plus, on a second line, the
+    /// nearest preview spot with its signed distance
+    /// and each candidate condition as a boolean, so
+    /// one screenshot tells a coordinate offset from
+    /// a judgement bug from a condition that never
+    /// held (run#21's cand=- at a centred ghost was
+    /// the last of those, and the old line could not
+    /// show it).
     private func reportDiagnostics(at location: CGPoint, dropIndex: Int?) {
         guard dragCoordinator.diagnosticsEnabled else { return }
         func num(_ value: CGFloat) -> String {
@@ -1671,66 +1733,71 @@ struct LCAppGridView: View {
         func opt(_ value: Int?) -> String {
             value.map { "\($0)" } ?? "-"
         }
+        func bit(_ value: Bool) -> String { value ? "1" : "0" }
         let source: String
         switch dragCoordinator.source {
         case .desktop: source = "desktop"
         case .dock: source = "dock"
         case .folder: source = folderLetOut ? "letout" : "folder"
         }
+        let draggingID = dragCoordinator.draggingItemID ?? "-"
+        let draggedApp = snapshot.itemByID[draggingID]?.appID != nil
+            || dragCoordinator.source.folderID != nil
+        let sourceOK = dragCoordinator.source == .desktop
+            || dragCoordinator.source == .dock || folderLetOut
+        let pageOK = currentPage < normalPageCount
+        let spot = nearestSpot(at: location, draggingID: draggingID)
+        let spotMergeable = spot.map {
+            $0.item.appID != nil || $0.item.folder != nil
+        } ?? false
+        let over = spot.map { isOverIcon($0.center, at: location) }
+            ?? false
+        let blockedHit = spot.flatMap { $0.item.folder?.id } != nil
+            && spot?.item.folder?.id == blockedMergeFolderID
+        let near = spot.map {
+            "\($0.item.id)@\(num(location.x - $0.center.x)),"
+                + "\(num(location.y - $0.center.y))"
+        } ?? "-"
         dragCoordinator.diagnostics.set(
             "drag \(num(location.x)),\(num(location.y)) src=\(source) "
             + "page=\(currentPage) cand=\(dragCoordinator.folderCandidateID ?? "-") "
             + "prev=\(dragCoordinator.folderPreviewID ?? "-") "
             + "tgt=\(dragCoordinator.folderTargetID ?? "-") "
             + "hover=\(opt(hoverIndex)) pend=\(opt(pendingHoverIndex)) "
-            + "drop=\(opt(dropIndex)) dock=\(opt(dragCoordinator.dockHoverIndex))")
+            + "drop=\(opt(dropIndex)) dock=\(opt(dragCoordinator.dockHoverIndex))\n"
+            + "near=\(near) app=\(bit(draggedApp)) "
+            + "srcOK=\(bit(sourceOK)) pageOK=\(bit(pageOK)) "
+            + "mergeable=\(bit(spotMergeable)) over=\(bit(over)) "
+            + "blocked=\(bit(blockedHit))")
     }
 
     /// The icon a dragged one is held over closely
-    /// enough to fold into: within mergeZone of an
-    /// icon's size of its centre, across and down
-    /// (old zc's isOverIcon), measured to the centre
-    /// the icon SHOWS at — its preview position,
-    /// which the make-way shift may have moved a
-    /// whole column (92.55pt on this phone) from its
-    /// slot. Measuring the slot instead left the
-    /// judged zone (+-25.6pt) detached from the seen
-    /// icon by a 41pt dead band: a slow drag aligned
-    /// on the visible icon never became a candidate,
-    /// so no folder formed. Measuring the seen centre
-    /// is only stable paired with setFolderCandidate
-    /// freezing the preview where it stands — the
-    /// judged centre then cannot move under the
-    /// finger. (Either half alone reopens the loop:
-    /// seen centre with the preview reset home jumps
-    /// the centre a column the moment a candidate
-    /// takes hold; slot centre with a frozen preview
-    /// keeps the dead band.) The standing candidate
-    /// gets a wider exit zone, so a resting finger's
-    /// micro-jitter on the boundary cannot restart
-    /// the merge timer.
+    /// enough to fold into, old zc's mergeCandidate
+    /// ported: the nearest preview spot alone, an
+    /// app or a folder (Settings holds no folder in
+    /// this layout, so it never candidates -- zc's
+    /// folders hold Settings too, a model gap), with
+    /// the dragged centre over its middle
+    /// (isOverIcon). The spot's centre is where the
+    /// icon shows in the preview, which the make-way
+    /// shift may have moved a column from its slot;
+    /// a candidate standing cancels the pending
+    /// reflow and leaves the hover where it is
+    /// (setFolderCandidate), so that centre cannot
+    /// move under the finger while the merge timer
+    /// runs -- zc's preview layout standing still
+    /// for the same reason. No wider exit zone: zc
+    /// has none, and moving off the middle cancels
+    /// the merge back to a plain reorder.
     private func mergeCandidate(at location: CGPoint, draggingID: String) -> String? {
-        let baseReach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
-        var nearest: (id: String, distance: CGFloat)?
-        let pageStart = currentPage * perPage
-        let dragIndex = snapshot.indexByID[draggingID]
-        for index in pageStart..<min(pageStart + perPage, items.count) {
-            let item = items[index]
-            guard item.id != draggingID,
-                  item.appID != nil || item.folder != nil else { continue }
-            let center = visualCenter(index: index, page: currentPage,
-                                      dragIndex: dragIndex)
-            let reach = item.id == dragCoordinator.folderCandidateID
-                ? baseReach * 1.4 : baseReach
-            let dx = abs(location.x - center.x)
-            let dy = abs(location.y - center.y)
-            guard dx <= reach, dy <= reach else { continue }
-            let distance = max(dx, dy)
-            if nearest == nil || distance < nearest!.distance {
-                nearest = (item.id, distance)
-            }
+        guard let spot = nearestSpot(at: location,
+                                     draggingID: draggingID),
+              spot.item.id != draggingID,
+              spot.item.appID != nil || spot.item.folder != nil,
+              isOverIcon(spot.center, at: location) else {
+            return nil
         }
-        return nearest?.id
+        return spot.item.id
     }
 
     /// Makes room for the dragged icon at `target`
@@ -1760,10 +1827,11 @@ struct LCAppGridView: View {
         pendingHoverIndex = target
         reflowWorkItem?.cancel()
         reflowWorkItem = nil
-        guard target != hoverIndex else {
-            pendingHoverIndex = nil
-            return
-        }
+        // Already standing there: no timer, and the
+        // pending target stands as old zc's
+        // pendingTarget does, so passing back over
+        // the same place does not re-arm the beat.
+        guard target != hoverIndex else { return }
         let work = DispatchWorkItem {
             if pendingHoverIndex == target, dragCoordinator.isDragging,
                dragCoordinator.folderCandidateID == nil {
