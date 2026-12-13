@@ -3340,6 +3340,8 @@ private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
         controller.view.isUserInteractionEnabled = false
         if #available(iOS 16.0, *) {
             controller.sizingOptions = []
+        }
+        if #available(iOS 16.4, *) {
             controller.safeAreaRegions = []
         }
         return controller
