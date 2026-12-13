@@ -195,7 +195,7 @@ enum LCHomeDesign {
     static let resizeHandleLineWidth = 13.0
     static let resizeHandleArcRadius = 18.0
     static let resizeHandleInset = 1.0
-    static let resizeHandleHitOutset = 15.0
+    static let resizeHandleHitOutset = 18.0
     static let resizeHandlePressedScale = 1.2
     static let resizeStretchDistance = 20.0
     static let resizeOvershootLimit = 20.0
@@ -3053,9 +3053,14 @@ struct LCHomeTileResize: Equatable {
     /// Where the corner may go.
     let path: [CGPoint]
 
-    /// Progress is measured from here: the first
-    /// touch, then each arrived level's corner.
+    /// Progress is measured from here: the picked-up
+    /// level's corner, then each arrived level's.
     var anchor: CGPoint
+    /// Corner minus first touch: the finger may land
+    /// anywhere in the arc's hit square, and the
+    /// corner follows it one to one from where it
+    /// stands instead of jumping to the fingertip.
+    let grabOffset: CGPoint
     var isHeadingForLevel = false
     /// The level whose content shows in front.
     var fromLevel: Int
@@ -3080,7 +3085,12 @@ struct LCHomeTileResize: Equatable {
         self.frameSizes = frameSizes
         self.cornerRadius = cornerRadius
         self.frame = frame
-        anchor = start
+        let corner = Self.cornerPoint(
+            of: frameSizes[level] ?? .zero,
+            at: frame.origin, cornerRadius: cornerRadius)
+        anchor = corner
+        grabOffset = CGPoint(x: corner.x - start.x,
+                             y: corner.y - start.y)
         fromLevel = level
         roomLevel = level
         path = Self.path(around: sorted.map {
@@ -3102,13 +3112,15 @@ struct LCHomeTileResize: Equatable {
     }
 
     mutating func follow(_ finger: CGPoint) {
-        frame = frame(following: finger)
+        let corner = CGPoint(x: finger.x + grabOffset.x,
+                             y: finger.y + grabOffset.y)
+        frame = frame(following: corner)
         if !isHeadingForLevel,
-           Self.distance(finger, anchor) >= LCHomeDesign.resizeStretchDistance {
+           Self.distance(corner, anchor) >= LCHomeDesign.resizeStretchDistance {
             isHeadingForLevel = true
         }
         if isHeadingForLevel {
-            headForLevel(finger)
+            headForLevel(corner)
         }
     }
 
@@ -3325,8 +3337,22 @@ struct LCHomeResizeArc: View {
     }
 
     var body: some View {
-        LCHomeResizeArcHost(isHighlighted: isTouched,
-                            isDark: colorScheme == .dark)
+        // The glass host has interaction disabled (it
+        // is pure artwork in its own controller), so
+        // the touch layer is a transparent SwiftUI
+        // square over it: a gesture hung on the
+        // representable itself never received the
+        // touch on device, and the drag fell through
+        // to the cell's move drag.
+        ZStack {
+            LCHomeResizeArcHost(isHighlighted: isTouched,
+                                isDark: colorScheme == .dark)
+                .allowsHitTesting(false)
+            Color.clear
+                .contentShape(Rectangle().inset(
+                    by: LCHomeDesign.resizeHandleLineWidth / 2
+                        - LCHomeDesign.resizeHandleHitOutset))
+        }
             .frame(width: side, height: side)
             .scaleEffect(isTouched
                          ? LCHomeDesign.resizeHandlePressedScale : 1)
@@ -3334,12 +3360,13 @@ struct LCHomeResizeArc: View {
                        ? .spring(response: 0.2, dampingFraction: 1)
                        : .spring(response: 0.7, dampingFraction: 0.5),
                        value: isTouched)
-            // The square around the corner, reaching
-            // 15pt past it on each side.
-            .contentShape(Rectangle().inset(
-                by: LCHomeDesign.resizeHandleLineWidth / 2
-                    - LCHomeDesign.resizeHandleHitOutset))
-            .highPriorityGesture(drag)
+            // Simultaneous, not high priority: the
+            // cell ancestor carries its own high
+            // priority move drag, and nested high
+            // priority let the ancestor win. The move
+            // drag itself refuses touches that start
+            // in this square, so the arc owns them.
+            .simultaneousGesture(drag)
             .position(x: tileSize.width - cornerRadius / 2,
                       y: tileSize.height - cornerRadius / 2)
             .frame(width: tileSize.width, height: tileSize.height,
@@ -3349,16 +3376,20 @@ struct LCHomeResizeArc: View {
     }
 
     private var drag: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .global)
+        DragGesture(minimumDistance: 0,
+                        coordinateSpace: .named("LCHomeDesktop"))
             .updating($isTouched) { _, isTouched, _ in
                 isTouched = true
             }
             .onChanged { value in
                 if didEnd { didEnd = false }
                 onTouch()
-                if value.translation != .zero {
-                    onChange(value.location, value.startLocation)
-                }
+                // From the first touch, not the first
+                // movement: the session stands at once,
+                // disabling the move drag and page
+                // swipe under this finger, and the tile
+                // answers the moment the finger moves.
+                onChange(value.location, value.startLocation)
             }
             .onEnded { _ in
                 didEnd = true

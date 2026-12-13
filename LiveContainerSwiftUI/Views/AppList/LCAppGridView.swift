@@ -562,6 +562,10 @@ struct LCAppGridView: View {
         // mode outrank it; taps and long presses on
         // icons are untouched.
         .contentShape(Rectangle())
+        // The resize arc reads its finger in this
+        // space, the same page coordinates tileFrame
+        // speaks, immune to ancestor scale/offset.
+        .coordinateSpace(name: "LCHomeDesktop")
         .gesture(pageSwipeGesture, including: openFolderID == nil && resizeSession == nil ? .all : .none)
         .onAppear {
             registerHoverHandler()
@@ -1421,6 +1425,7 @@ struct LCAppGridView: View {
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
+                .allowsHitTesting(resizeSession?.itemID != item.id)
                 .offset(x: (frameWidth - shown.width) / 2 - 8,
                         y: -8)
                 .transition(.scale(scale: 0.4).combined(with: .opacity))
@@ -1572,6 +1577,7 @@ struct LCAppGridView: View {
                         .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
                 }
                 .buttonStyle(.plain)
+                .allowsHitTesting(resizeSession?.itemID != item.id)
                 .offset(x: (frameWidth - shown.width) / 2 - 8,
                         y: -8)
                 .transition(.scale(scale: 0.4).combined(with: .opacity))
@@ -1815,6 +1821,15 @@ struct LCAppGridView: View {
         guard var session = resizeSession,
               session.itemID == itemID, !session.isSettling,
               let item = snapshot.itemByID[itemID] else { return }
+        // A plain tap on the arc: the session stood
+        // from touch-down but never headed anywhere,
+        // so it simply goes — no settle, no lockout
+        // of the next drag.
+        if !session.isHeadingForLevel,
+           session.roomLevel == session.originalLevel {
+            resizeSession = nil
+            return
+        }
         let place = tileFrame(item: item, level: session.roomLevel,
                               anchors: previewAnchorsByID())
         session.settle(into: place)
@@ -2331,9 +2346,36 @@ struct LCAppGridView: View {
     /// finger moves, and the drop resolves when it
     /// lifts. The Dock's icons feed the same drag
     /// from LCAppListView.
+    /// Whether a touch starts in a resizable tile's
+    /// bottom-right arc square (the arc's hit area,
+    /// corner radius + outset from each edge).
+    private func isResizeArcTouch(item: LCHomeLayoutItem,
+                                  location: CGPoint) -> Bool {
+        guard isEditMode, resizeLevels(item) != nil else { return false }
+        let frame = tileFrame(item: item, level: itemLevel(item),
+                              anchors: previewAnchorsByID())
+        let outset = LCHomeDesign.resizeHandleHitOutset
+        let reach = tileCornerRadius(item: item,
+                                     level: itemLevel(item)) + outset
+        return location.x >= frame.maxX - reach
+            && location.x <= frame.maxX + outset
+            && location.y >= frame.maxY - reach
+            && location.y <= frame.maxY + outset
+    }
+
     private func dragGesture(item: LCHomeLayoutItem, index: Int, page: Int) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .global)
             .onChanged { value in
+                // A touch that starts on the resize arc
+                // belongs to the arc (its gesture is
+                // simultaneous so it hears it too); the
+                // move drag never picks the tile up
+                // under it, however fast the pull.
+                if dragCoordinator.draggingItemID != item.id,
+                   isResizeArcTouch(item: item,
+                                    location: value.startLocation) {
+                    return
+                }
                 if dragCoordinator.draggingItemID != item.id {
                     // The preview starts as the layout
                     // stands (old zc's drag target =
