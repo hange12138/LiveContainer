@@ -174,6 +174,17 @@ final class LCHomeDragHoverBox: ObservableObject {
     /// limit that stops boundary tremor shuffling
     /// neighbours back and forth.
     var lastReflowCommitAt: Date?
+    /// The item last picked up by the edit-mode
+    /// hold, and when: the tap/minus that ends that
+    /// same touch must not also open/uninstall/
+    /// dissolve it (old zc's isHeld guard on its
+    /// simultaneous tap).
+    var pickedUpItemID: String?
+    var pickedUpAt: Date?
+    /// When a blank-desktop long press last entered
+    /// edit mode: the tap that same touch's release
+    /// fires must not exit it again at once.
+    var blankEditEnteredAt: Date?
 }
 
 struct LCAppGridView: View {
@@ -266,6 +277,8 @@ struct LCAppGridView: View {
     @StateObject private var hoverBox = LCHomeDragHoverBox()
     @GestureState private var dragTouchActive = false
     @State private var dragEndedNormally = false
+    @GestureState private var folderDragTouchActive = false
+    @State private var folderDragEndedNormally = false
     private var pendingHoverIndex: Int? {
         get { hoverBox.pendingHoverIndex }
         nonmutating set { hoverBox.pendingHoverIndex = newValue }
@@ -697,6 +710,22 @@ struct LCAppGridView: View {
         // space, the same page coordinates tileFrame
         // speaks, immune to ancestor scale/offset.
         .coordinateSpace(name: "LCHomeDesktop")
+        .onChange(of: folderDragTouchActive) { active in
+            // Same cancel watch as the desktop drag,
+            // for a pickup inside the folder (its
+            // paging TabView cancelling the touch
+            // must not leave the drag in hand).
+            if !active {
+                if folderDragEndedNormally {
+                    folderDragEndedNormally = false
+                } else if dragCoordinator.isDragging,
+                          dragCoordinator.landing == nil,
+                          dragCoordinator.source.folderID != nil {
+                    dragCoordinator.end(
+                        location: dragCoordinator.location)
+                }
+            }
+        }
         .onChange(of: dragTouchActive) { active in
             // A cancelled move drag (its cell moved
             // or was rebuilt under the finger by a
@@ -894,11 +923,21 @@ struct LCAppGridView: View {
             .onLongPressGesture(minimumDuration: 0.5) {
                 if !isEditMode, openFolderID == nil {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    hoverBox.blankEditEnteredAt = Date()
                     onEnterEditMode()
                 }
             }
             .onTapGesture {
-                if isEditMode, openFolderID == nil {
+                // The release of the long press that
+                // just entered edit mode also fires
+                // this tap: without the guard the
+                // desktop entered and exited in one
+                // touch. A deliberate blank tap to
+                // exit comes later than the guard.
+                let justEntered = hoverBox.blankEditEnteredAt.map {
+                    Date().timeIntervalSince($0) < 0.7
+                } ?? false
+                if isEditMode, openFolderID == nil, !justEntered {
                     onExitEditMode()
                 }
             }
@@ -1206,7 +1245,11 @@ struct LCAppGridView: View {
                             dragCoordinator.offerMenuDrag(
                                 itemID: itemID, iconCenter: iconCenter)
                         },
-                        onUninstall: { runUninstallFlow(app) }
+                        onUninstall: {
+                            if !pickupJustHappened(item.id) {
+                                runUninstallFlow(app)
+                            }
+                        }
                     )
                 }
             case .folder(let folder):
@@ -1279,7 +1322,8 @@ struct LCAppGridView: View {
                         itemID: itemID, iconCenter: iconCenter)
                 },
                 onOpen: {
-                    if dragCoordinator.draggingItemID == nil {
+                    if dragCoordinator.draggingItemID == nil,
+                       !pickupJustHappened("settings") {
                         onOpenSettingsHome()
                     }
                 },
@@ -1346,7 +1390,8 @@ struct LCAppGridView: View {
                 Date().timeIntervalSince($0) < 0.4
             } ?? false
             if dragCoordinator.draggingItemID == nil, resizeSession == nil,
-               !arcJustTouched {
+               !arcJustTouched,
+               !pickupJustHappened("folder:\(folder.id)") {
                 openFolder(folder)
             }
         }
@@ -1422,6 +1467,9 @@ struct LCAppGridView: View {
                 // It anchors to the live tile while
                 // resizing, as the label does.
                 Button {
+                    // The release of a pickup hold on
+                    // the badge is not a dissolve tap.
+                    guard !pickupJustHappened(item.id) else { return }
                     withAnimation(LCHomeDesign.reflow) {
                         layoutStore.dissolveFolder(folderID: folder.id)
                     }
@@ -1502,17 +1550,23 @@ struct LCAppGridView: View {
     private func folderTileContent(_ folder: LCHomeFolder,
                                    members: [LCHomeFolderMember],
                                    shown: CGSize) -> some View {
-        // One layer at the live size, always: the old
-        // two glass layers crossfading under blur
-        // rendered black mid-resize (glass at
-        // intermediate alpha loses its backdrop).
-        LCHomeFolderTile(
-            members: members, iconSize: shown.width,
-            tileHeight: shown.height,
-            darkModeIcon: darkModeIcon,
-            isLarge: shown.width > layout.iconSize * 1.5,
-            isEditMode: isEditMode,
-            isSettingsHidden: isSettingsIconHidden)
+        let item = LCHomeLayoutItem.folder(folder)
+        let isResizing = resizeSession?.itemID == item.id
+        return resizeMorph(
+            item: item, shown: shown,
+            glassRadius: { session, scaleX in
+                interpolatedCornerRadius(session)
+                    / max(scaleX, 0.01)
+            }) { size, level in
+            LCHomeFolderTile(
+                members: members, iconSize: size.width,
+                tileHeight: size.height,
+                darkModeIcon: darkModeIcon,
+                isLarge: level >= 2,
+                isEditMode: isEditMode,
+                isSettingsHidden: isSettingsIconHidden,
+                showsGlass: !isResizing)
+        }
     }
 
     /// A widget standing on the desktop: its face,
@@ -1581,6 +1635,7 @@ struct LCAppGridView: View {
         .overlay(alignment: .topLeading) {
             if isEditMode {
                 Button {
+                    guard !pickupJustHappened(item.id) else { return }
                     withAnimation(LCHomeDesign.reflow) {
                         layoutStore.removeWidget(widgetID: widget.id)
                     }
@@ -1613,15 +1668,72 @@ struct LCAppGridView: View {
     /// between levels while resizing exactly as the
     /// folder tile does; the faces themselves are
     /// unchanged, laid out at each level's size.
-    @ViewBuilder
     private func widgetTileContent(_ widget: LCHomeWidget,
                                    shown: CGSize) -> some View {
-        // One face at the live size: crossfading two
-        // blurred faces flashed black mid-resize.
-        if widget.isClock {
-            LCHomeClockFace(size: shown)
+        resizeMorph(item: .widget(widget), shown: shown) { size, _ in
+            Group {
+                if widget.isClock {
+                    LCHomeClockFace(size: size)
+                } else {
+                    LCHomeCalendarFace(size: size)
+                }
+            }
+        }
+    }
+
+    /// A tile face while its resize runs, as a
+    /// transform morph instead of a per-frame
+    /// re-layout: the from-level face (and the
+    /// to-level face crossfading in by the
+    /// session's progress, smoothing the old hard
+    /// content switch at the size threshold) is
+    /// laid out once at its level's fixed size,
+    /// the folder's one glass layer sits under
+    /// them at that same fixed size, and the whole
+    /// stack reaches the live frame by scaleEffect
+    /// alone. Re-framing and re-clipping the glass
+    /// every frame is what rendered it black
+    /// mid-resize; a transform does not. At rest
+    /// the face simply stands at `shown`.
+    @ViewBuilder
+    private func resizeMorph<Face: View>(
+        item: LCHomeLayoutItem, shown: CGSize,
+        glassRadius: ((LCHomeTileResize, CGFloat) -> CGFloat)? = nil,
+        @ViewBuilder face: @escaping (CGSize, Int) -> Face
+    ) -> some View {
+        if let session = resizeSession,
+           session.itemID == item.id,
+           let base = session.frameSizes[session.fromLevel] {
+            let toSize = session.toLevel.flatMap {
+                session.frameSizes[$0]
+            }
+            ZStack(alignment: .topLeading) {
+                if let glassRadius {
+                    Color.clear
+                        .frame(width: base.width, height: base.height)
+                        .lcFolderGlass(cornerRadius: glassRadius(
+                            session, shown.width / base.width))
+                }
+                face(base, session.fromLevel)
+                if let toSize, let toLevel = session.toLevel,
+                   session.progress > 0 {
+                    face(toSize, toLevel)
+                        .scaleEffect(
+                            x: base.width / toSize.width,
+                            y: base.height / toSize.height,
+                            anchor: .topLeading)
+                        .opacity(session.progress)
+                }
+            }
+            .frame(width: base.width, height: base.height,
+                   alignment: .topLeading)
+            .scaleEffect(x: shown.width / base.width,
+                         y: shown.height / base.height,
+                         anchor: .topLeading)
+            .frame(width: shown.width, height: shown.height,
+                   alignment: .topLeading)
         } else {
-            LCHomeCalendarFace(size: shown)
+            face(shown, itemLevel(item))
         }
     }
 
@@ -2495,20 +2607,55 @@ struct LCAppGridView: View {
             && location.y <= frame.maxY + outset
     }
 
+    /// Whether `itemID` was picked up by the edit
+    /// hold within the last beat: the tap or minus
+    /// press ending that same touch is the pickup's
+    /// release, not a fresh command.
+    private func pickupJustHappened(_ itemID: String) -> Bool {
+        guard hoverBox.pickedUpItemID == itemID,
+              let at = hoverBox.pickedUpAt else { return false }
+        return Date().timeIntervalSince(at) < 0.6
+    }
+
+    /// Edit mode's pickup, old zc's HomeIconCell
+    /// editDrag: hold 0.15s (within 10pt) to pick
+    /// the icon up, then move. The old move-at-once
+    /// DragGesture(minimumDistance: 2) raced the
+    /// paging scroll view's pan inside it: the pan
+    /// won, cancelled the content touches, and the
+    /// make-way never started — disabling scroll in
+    /// begin came after the steal. Holding first
+    /// begins the drag (and disables scroll via
+    /// isDragging) before any movement, so the pan
+    /// never gets the touch; a quick swipe fails
+    /// the hold (past 10pt) and turns the page, and
+    /// a quick tap still reaches the cell's own tap
+    /// (folder open / minus / menu hosts unchanged
+    /// outside edit mode).
     private func dragGesture(item: LCHomeLayoutItem, index: Int, page: Int) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .updating($dragTouchActive) { _, active, _ in
-                active = true
+        LongPressGesture(minimumDuration: 0.15, maximumDistance: 10)
+            .sequenced(before: DragGesture(minimumDistance: 0,
+                                           coordinateSpace: .global))
+            .updating($dragTouchActive) { value, active, _ in
+                if case .second(true, _) = value {
+                    active = true
+                }
             }
             .onChanged { value in
+                guard case .second(true, let drag?) = value else {
+                    return
+                }
                 // A touch that starts on the resize arc
                 // belongs to the arc (its gesture is
                 // simultaneous so it hears it too); the
                 // move drag never picks the tile up
-                // under it, however fast the pull.
+                // under it, however fast the pull. A
+                // resize already running owns the
+                // finger the same way.
                 if dragCoordinator.draggingItemID != item.id,
-                   isResizeArcTouch(item: item,
-                                    location: value.startLocation) {
+                   resizeSession != nil
+                    || isResizeArcTouch(item: item,
+                                        location: drag.startLocation) {
                     return
                 }
                 if dragCoordinator.draggingItemID != item.id {
@@ -2525,18 +2672,26 @@ struct LCAppGridView: View {
                     pendingHoverIndex = nil
                     reflowWorkItem?.cancel()
                     reflowWorkItem = nil
+                    hoverBox.pickedUpItemID = item.id
+                    hoverBox.pickedUpAt = Date()
                     dragCoordinator.begin(itemID: item.id, source: .desktop,
-                                          location: value.location,
+                                          location: drag.location,
                                           iconCenter: visualCenter(index: index, page: page))
                     updateDragHover(at: dragCoordinator.location)
                 } else {
-                    dragCoordinator.update(location: value.location)
+                    dragCoordinator.update(location: drag.location)
                     queueDragHover(at: dragCoordinator.location)
                 }
             }
             .onEnded { value in
+                guard case .second(true, let drag?) = value,
+                      dragCoordinator.draggingItemID == item.id,
+                      dragCoordinator.source == .desktop else {
+                    return
+                }
                 dragEndedNormally = true
-                dragCoordinator.end(location: value.location)
+                hoverBox.pickedUpAt = Date()
+                dragCoordinator.end(location: drag.location)
             }
     }
 
@@ -3950,23 +4105,50 @@ struct LCAppGridView: View {
         withAnimation(LCHomeDesign.folderZoom) {
             folderZoomedOut = false
         }
+        scheduleFolderUnmount(folderID: openFolderID,
+                              delay: shrinkDelay, attempt: 0)
+    }
+
+    /// Unmounts a closing folder once its shrink
+    /// has landed, retrying while a drag from it is
+    /// still in hand instead of giving up: the old
+    /// one-shot guard returned with no retry, and
+    /// the invisible backdrop stayed mounted over
+    /// the desktop eating every touch — tap outside
+    /// and the desktop was dead, paging included.
+    /// After ~5s of retries the unmount is forced
+    /// (resolving any drag still in hand first), so
+    /// the backdrop can never outlive the close. A
+    /// folder reopened meanwhile (phase no longer
+    /// closing) is left alone.
+    private func scheduleFolderUnmount(folderID: String,
+                                       delay: Double,
+                                       attempt: Int) {
         folderZoomWorkItem?.cancel()
         let work = DispatchWorkItem {
-            // Only a drag still in hand from this
-            // folder blocks the unmount. The source
-            // alone must not: it used to stand after
-            // the drag ended, this guard then never
-            // passed, and the invisible backdrop
-            // stayed over the desktop eating every
-            // touch -- tap outside and the desktop
-            // was dead, paging included.
-            // Failsafe: never leave the backdrop mounted
-            // eating touches. Only a drag still in hand
-            // from this folder defers the unmount.
-            guard self.openFolderID == openFolderID, !folderZoomedOut,
-                  !(dragCoordinator.isDragging
-                    && dragCoordinator.source.folderID == openFolderID)
-            else { return }
+            guard self.openFolderID == folderID,
+                  folderPhase == .closing else { return }
+            let dragInHand = dragCoordinator.isDragging
+                && dragCoordinator.source.folderID == folderID
+            if folderZoomedOut || dragInHand {
+                if attempt < 20 {
+                    scheduleFolderUnmount(folderID: folderID,
+                                          delay: 0.25,
+                                          attempt: attempt + 1)
+                    return
+                }
+                // Failsafe: resolve the drag where it
+                // stands, then unmount regardless —
+                // unless that resolution reopened the
+                // folder, which owns the panel now.
+                if dragInHand {
+                    dragCoordinator.end(
+                        location: dragCoordinator.location)
+                }
+                guard self.openFolderID == folderID,
+                      folderPhase == .closing else { return }
+                folderZoomedOut = false
+            }
             folderEditing = false
             folderRenaming = false
             folderPhase = .closed
@@ -3984,7 +4166,7 @@ struct LCAppGridView: View {
         }
         folderZoomWorkItem = work
         DispatchQueue.main.asyncAfter(
-            deadline: .now() + shrinkDelay,
+            deadline: .now() + delay,
             execute: work)
     }
 
@@ -4334,17 +4516,27 @@ struct LCAppGridView: View {
             // animating frame + glass corner radius
             // separately let the radius jump/balloon
             // (the representable never interpolated on
-            // device). Scaling the whole panel keeps
-            // the 40pt corner exactly proportional to
-            // size all the way home.
+            // device). The scale is uniform (the old
+            // x/y pair squeezed the corner ellipse-
+            // wise whenever panel and tile aspects
+            // differed), and the glass radius is the
+            // tile's own corner divided by that scale
+            // at the tile end, 40 at the panel end —
+            // the Animatable glass interpolates it
+            // under the same zoom spring, so both end
+            // frames match exactly and the corner
+            // never balloons between them.
+            let panelScale = tile.width / folderPanelRect.width
+            let tileCorner = folder.size >= 2
+                ? tile.width * 0.17
+                : layout.iconSize * LCHomeDesign.iconCornerFraction
             Color.clear
                 .frame(width: folderPanelRect.width,
                        height: folderPanelRect.height)
-                .lcFolderGlass(cornerRadius: 40)
-                .scaleEffect(x: folderZoomedOut
-                                 ? 1 : tile.width / folderPanelRect.width,
-                             y: folderZoomedOut
-                                 ? 1 : tile.height / folderPanelRect.height)
+                .lcFolderGlass(cornerRadius: folderZoomedOut
+                                   ? 40
+                                   : tileCorner / max(panelScale, 0.01))
+                .scaleEffect(folderZoomedOut ? 1 : panelScale)
                 .position(x: folderZoomedOut
                               ? folderPanelRect.midX : tile.midX,
                           y: folderZoomedOut
@@ -4434,6 +4626,10 @@ struct LCAppGridView: View {
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
+            // Picked up, the folder's paging must not
+            // steal the drag (the desktop host does
+            // the same via isScrollEnabled).
+            .lcScrollDisabled(dragCoordinator.isDragging)
             .frame(width: folderPanelWidth, height: frameHeight + 20)
             if pageCount > 1 {
                 HStack(spacing: 6) {
@@ -4709,7 +4905,11 @@ struct LCAppGridView: View {
                     iconCenter: folderSlotCenter(index: index,
                                                  scrolled: true))
             },
-            onUninstall: { runUninstallFlow(app) }
+            onUninstall: {
+                if !pickupJustHappened("app:\(appID(app))") {
+                    runUninstallFlow(app)
+                }
+            }
         )
         .frame(width: folderCellWidth, height: folderCellHeight)
         // The dragged icon is the ghost above
@@ -4799,6 +4999,7 @@ struct LCAppGridView: View {
                                                      scrolled: true))
                 },
                 onOpen: {
+                    guard !pickupJustHappened("settings") else { return }
                     let center = folderSlotCenter(index: index,
                                                   scrolled: true)
                     openSettings(from: CGRect(
@@ -4845,16 +5046,33 @@ struct LCAppGridView: View {
     /// resolves the drop in resolveDrop.
     private func folderDragGesture(itemID: String, memberID: String,
                                    folder: LCHomeFolder) -> some Gesture {
-        DragGesture(minimumDistance: 6, coordinateSpace: .global)
+        // The same hold-to-pick-up as the desktop:
+        // the folder's paging TabView stole the old
+        // move-at-once drag the same way. Pickup
+        // begins the drag before movement, and the
+        // grid's scroll disables on isDragging.
+        LongPressGesture(minimumDuration: 0.15, maximumDistance: 10)
+            .sequenced(before: DragGesture(minimumDistance: 0,
+                                           coordinateSpace: .global))
+            .updating($folderDragTouchActive) { value, active, _ in
+                if case .second(true, _) = value {
+                    active = true
+                }
+            }
             .onChanged { value in
+                guard case .second(true, let drag?) = value else {
+                    return
+                }
                 if dragCoordinator.draggingItemID != itemID {
                     // Freeze the centred geometry's
                     // count for this drag.
                     folderFrozenCount = folderContentMembers(folder).count
+                    hoverBox.pickedUpItemID = itemID
+                    hoverBox.pickedUpAt = Date()
                     dragCoordinator.begin(
                         itemID: itemID,
                         source: .folder(folder.id),
-                        location: value.location,
+                        location: drag.location,
                         iconCenter: folderSlotCenter(
                             index: folder.appIDs.firstIndex(of: memberID) ?? 0,
                             scrolled: true))
@@ -4869,12 +5087,18 @@ struct LCAppGridView: View {
                     // move judges — not the raw finger.
                     updateDragHover(at: dragCoordinator.location)
                 } else {
-                    dragCoordinator.update(location: value.location)
+                    dragCoordinator.update(location: drag.location)
                     queueDragHover(at: dragCoordinator.location)
                 }
             }
             .onEnded { value in
-                dragCoordinator.end(location: value.location)
+                guard case .second(true, let drag?) = value,
+                      dragCoordinator.draggingItemID == itemID else {
+                    return
+                }
+                folderDragEndedNormally = true
+                hoverBox.pickedUpAt = Date()
+                dragCoordinator.end(location: drag.location)
             }
     }
 
@@ -4942,6 +5166,24 @@ func lcHomeRunUninstallFlow(app: LCAppModel, actions: LCAppGridActions) {
 /// HomeFolderIcon). The same tile previews a folder
 /// forming while an icon is held over another, with
 /// both icons' minis inside it.
+/// A folder tile's glass + clip at rest; during a
+/// resize morph the stack above draws the glass
+/// and this stands down (no per-frame clip).
+private struct LCHomeFolderTileGlass: ViewModifier {
+    let cornerRadius: CGFloat
+    let showsGlass: Bool
+    func body(content: Content) -> some View {
+        if showsGlass {
+            content
+                .lcFolderGlass(cornerRadius: cornerRadius)
+                .clipShape(RoundedRectangle(
+                    cornerRadius: cornerRadius))
+        } else {
+            content
+        }
+    }
+}
+
 struct LCHomeFolderTile: View {
     let members: [LCHomeFolderMember]
     let iconSize: CGFloat
@@ -4958,6 +5200,13 @@ struct LCHomeFolderTile: View {
     /// Settings' mini/quadrant hides while its
     /// panel is open, as its desktop icon does.
     var isSettingsHidden = false
+    /// False while the tile morphs under a resize:
+    /// the morph stack draws the one glass layer
+    /// itself, at a fixed size under a transform,
+    /// instead of this tile re-framing/re-clipping
+    /// its glass every frame (which rendered
+    /// black mid-resize).
+    var showsGlass = true
 
     var body: some View {
         Group {
@@ -4968,8 +5217,10 @@ struct LCHomeFolderTile: View {
             }
         }
         .frame(width: iconSize, height: tileHeight ?? iconSize)
-        .lcFolderGlass(cornerRadius: min(iconSize, tileHeight ?? iconSize) * (isLarge ? 0.17 : LCHomeDesign.iconCornerFraction))
-        .clipShape(RoundedRectangle(cornerRadius: min(iconSize, tileHeight ?? iconSize) * (isLarge ? 0.17 : LCHomeDesign.iconCornerFraction)))
+        .modifier(LCHomeFolderTileGlass(
+            cornerRadius: min(iconSize, tileHeight ?? iconSize)
+                * (isLarge ? 0.17 : LCHomeDesign.iconCornerFraction),
+            showsGlass: showsGlass))
         .accessibilityHidden(true)
     }
 
@@ -5620,14 +5871,20 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
         if snapshotPreview,
            let image = reuseCached ? (cachedPreviewImage ?? tileSnapshot())
                                    : tileSnapshot(),
-           let window {
+           window != nil {
             cachedPreviewImage = image
             // Explicit magnification: this host is a
             // transparent overlay, so the system platter
             // never lifted it like an app icon (whose
-            // host IS the artwork). A detached snapshot
-            // with a scaled preview target lifts by
-            // exactly 1.18x; dismissing returns to 1x.
+            // host IS the artwork). The snapshot stands
+            // IN the host's own hierarchy as the
+            // preview view — a detached view never
+            // lifted reliably — with a scaled preview
+            // target in the host's coordinates: it
+            // lifts by exactly 1.18x, and dismissing
+            // returns to 1x. It is removed when the
+            // menu ends (willEnd), showing the real
+            // tile again underneath.
             let imageView = UIImageView(image: image)
             imageView.contentMode = .scaleToFill
             imageView.frame = CGRect(origin: .zero, size: tileSize)
@@ -5637,11 +5894,10 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             imageView.isUserInteractionEnabled = false
             previewSnapshotView?.removeFromSuperview()
             previewSnapshotView = imageView
-            let center = convert(CGPoint(x: bounds.midX, y: bounds.midY),
-                                 to: window)
+            addSubview(imageView)
             let scale: CGFloat = reuseCached ? 1 : 1.18
             let target = UIPreviewTarget(
-                container: window, center: center,
+                container: self, center: imageView.center,
                 transform: CGAffineTransform(scaleX: scale, y: scale))
             return UITargetedPreview(view: imageView,
                                      parameters: params,

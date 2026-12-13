@@ -75,19 +75,24 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
     func updateUIView(_ scroll: UIScrollView,
                       context: Context) {
         context.coordinator.parent = self
-        // Mid-glide (edge page turn while dragging),
-        // replacing rootView rebuilds the pages and
-        // can cancel the dragged icon's gesture,
-        // freezing the drag half-turned. The target
-        // page is adjacent and already rendered;
-        // fresh content applies on the next update
-        // after the glide settles.
+        scroll.isScrollEnabled = isScrollEnabled
+        // Decide the glide FIRST: layout sets
+        // animatingTarget for a page turn starting
+        // in this very update, and only then may
+        // rootView be judged. The old order replaced
+        // rootView before layout ran, so the update
+        // that started an edge-turn glide rebuilt
+        // the pages under the dragged icon and
+        // cancelled its gesture — the cross-page
+        // freeze. Mid-glide the target page is
+        // adjacent and already rendered; fresh
+        // content applies once the glide settles
+        // (or the coordinator's timeout fires).
+        layout(scroll, coordinator: context.coordinator,
+               animated: true)
         if context.coordinator.animatingTarget == nil {
             context.coordinator.hosting?.rootView = content
         }
-        scroll.isScrollEnabled = isScrollEnabled
-        layout(scroll, coordinator: context.coordinator,
-               animated: true)
     }
 
     private func layout(_ scroll: UIScrollView,
@@ -116,12 +121,12 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
             // the finger -- dragging a widget to the
             // next page froze mid-turn.
             if coordinator.animatingTarget != target {
-                coordinator.animatingTarget = target
+                coordinator.beginGlide(to: target)
                 scroll.setContentOffset(
                     CGPoint(x: target, y: 0), animated: animated)
             }
         } else {
-            coordinator.animatingTarget = nil
+            coordinator.endGlide()
         }
     }
 
@@ -130,8 +135,35 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
         var parent: LCHomePagingScrollHost<Content>
         var hosting: UIHostingController<Content>?
         var animatingTarget: CGFloat?
+        private var glideTimeout: DispatchWorkItem?
         init(parent: LCHomePagingScrollHost<Content>) {
             self.parent = parent
+        }
+        /// Starts a glide and arms its failsafe: if
+        /// the scroll animation is interrupted and
+        /// scrollViewDidEndScrollingAnimation never
+        /// comes, animatingTarget used to stand
+        /// forever and rootView was never replaced
+        /// again — the pages froze as they stood.
+        /// The timeout clears it and applies the
+        /// latest content.
+        func beginGlide(to target: CGFloat) {
+            animatingTarget = target
+            glideTimeout?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, self.animatingTarget == target
+                else { return }
+                self.animatingTarget = nil
+                self.hosting?.rootView = self.parent.content
+            }
+            glideTimeout = work
+            DispatchQueue.main.asyncAfter(
+                deadline: .now() + 0.9, execute: work)
+        }
+        func endGlide() {
+            glideTimeout?.cancel()
+            glideTimeout = nil
+            animatingTarget = nil
         }
         func scrollViewDidScroll(_ scroll: UIScrollView) {
             let x = scroll.contentOffset.x
@@ -141,11 +173,11 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
         }
         func scrollViewWillBeginDragging(
             _ scroll: UIScrollView) {
-            animatingTarget = nil
+            endGlide()
             parent.onPagingChanged(true)
         }
         private func settled(_ scroll: UIScrollView) {
-            animatingTarget = nil
+            endGlide()
             let page = min(
                 max(Int((scroll.contentOffset.x
                          / max(parent.size.width, 1))
