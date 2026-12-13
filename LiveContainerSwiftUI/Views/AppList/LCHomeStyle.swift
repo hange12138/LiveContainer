@@ -492,7 +492,7 @@ extension View {
     func lcHomeGlass(cornerRadius: CGFloat, isCapsule: Bool = false, isInteractive: Bool = false,
                      style: LCHomeGlassStyle = .clear) -> some View {
         modifier(LCHomeGlassBackground(cornerRadius: cornerRadius, isCapsule: isCapsule,
-                                       isInteractive: isInteractive, style: style))
+                                       style: style, isInteractive: isInteractive))
     }
 }
 
