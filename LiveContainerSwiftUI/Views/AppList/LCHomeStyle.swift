@@ -2274,9 +2274,14 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // icon, only the gear standing) and the
             // gear's size through the overshoot.
             let panelOpacity: Double = min(max((p - 0.02) / 0.08, 0), 1)
+            // The gear never grows past a modest swell of
+            // the icon and is gone early in the morph:
+            // panel-sized at panel width it stood as a
+            // translucent second image over the settings
+            // content (the double image on device).
             let gearSize: CGFloat = p < 0
                 ? icon.width * (1 + min(abs(p) * 5.5, 0.12))
-                : width
+                : min(width, icon.width * 1.6)
 
             ZStack {
                 // The panel's shadow, on a plate the
@@ -2308,7 +2313,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                         .padding(.bottom, safe.bottom)
                         // Zero at p <= 0.02 with the
                         // panel: only the gear shows.
-                        .opacity(min(max((p - 0.15) / 0.5, 0), 1))
+                        .opacity(min(max((p - 0.06) / 0.3, 0), 1))
                         .allowsHitTesting(p > 0.9)
 
                 }
@@ -2334,7 +2339,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 LCHomeSettingsArtwork(size: gearSize,
                                       isDark: model.isDarkIcon)
                     .position(center)
-                    .opacity(min(max(1 - p * 3.2, 0), 1))
+                    .opacity(min(max(1 - p / 0.14, 0), 1))
                     .allowsHitTesting(false)
             }
             .frame(width: size.width, height: size.height)

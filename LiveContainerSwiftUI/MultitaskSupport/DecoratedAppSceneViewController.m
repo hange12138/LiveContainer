@@ -44,17 +44,10 @@ static const CGFloat LCSnapSideZone = 40;
 // something else is touched. Full screen is no different: the
 // small capsule stays showing below the clock, never hidden.
 static const NSTimeInterval LCControlsFirstOpenDuration = 6.0;
-// The resize handle's arc follows the guest content under
-// it: dark on a light guest, white on a dark one, decided
-// by the average brightness of the scene's bottom-right
-// corner. The threshold carries hysteresis so content
-// hovering near it does not flip the arc back and forth,
-// and samples are throttled — a snapshot of the corner is
-// cheap, but not free, and layout alone would ask for one
-// constantly.
-static const CGFloat LCResizeHandleBrightnessThreshold = 0.6;
-static const CGFloat LCResizeHandleBrightnessHysteresis = 0.08;
-static const NSTimeInterval LCResizeHandleSampleInterval = 0.4;
+// The resize handle draws itself in the Home indicator's
+// luma-dodging material (ResizeHandleView, as zContainer):
+// black over a light guest, white over a dark one, gray
+// while it cannot tell. No snapshot sampling here.
 // A touch inside the guest app goes straight to it, past this
 // window, so the guest says so with a Darwin notification named
 // for its container, as zContainer's guest hook does
@@ -174,19 +167,6 @@ static CGFloat LCSplitRatio = 0.5;
 /// layout puts the frame back in the half at once, so the
 /// entrance animation lands in the half directly.
 @property(nonatomic) BOOL isOpeningIntoSplitSlot;
-/// Resize-handle colour sampling: the repeating check while
-/// the window floats, when it last sampled (the throttle),
-/// whether a throttled sample is already queued, and which
-/// side of the brightness threshold the arc is on — 0 not
-/// sampled yet (the handle draws its fallback), 1 dark arc
-/// on a light guest, 2 white arc on a dark one, -1 the last
-/// sample could not be trusted (fallback again).
-@property(nonatomic) NSTimer *resizeHandleColorTimer;
-@property(nonatomic) NSTimeInterval lastResizeHandleSampleTime;
-@property(nonatomic) BOOL resizeHandleSampleQueued;
-@property(nonatomic) NSInteger resizeHandleColorState;
-/// While the resize pan runs, sampling waits: the corner
-/// under the handle is moving.
 @property(nonatomic) BOOL isResizingWindow;
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action;
 - (void)layoutTrafficLightsAnimated:(BOOL)animated;
@@ -220,8 +200,6 @@ static CGFloat LCSplitRatio = 0.5;
 - (void)setupDecoratedView;
 - (void)updateWindowCornerMask;
 - (void)cancelSplitPicker;
-- (void)scheduleResizeHandleColorSample;
-- (void)sampleResizeHandleBackground;
 - (void)lightsCapsuleTapped;
 - (UIView *)scaleSliderViewWithTitle:(NSString *)title min:(CGFloat)minValue max:(CGFloat)maxValue value:(CGFloat)initialValue stepInterval:(CGFloat)step;
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider;
@@ -408,7 +386,6 @@ static CGFloat LCSplitRatio = 0.5;
 }
 
 - (void)dealloc {
-    [self.resizeHandleColorTimer invalidate];
     self.lightsTimerGeneration++;
     if (self.isListeningForGuestTouches) {
         self.isListeningForGuestTouches = NO;
@@ -450,7 +427,6 @@ static CGFloat LCSplitRatio = 0.5;
     }
     // The guest's corner may have moved or resized under the
     // handle; re-check its colour, throttled inside.
-    [self scheduleResizeHandleColorSample];
 }
 
 #pragma mark - Window menu
@@ -562,11 +538,14 @@ static CGFloat LCSplitRatio = 0.5;
 // its top a few points under the status bar's height, rather
 // than a whole status bar plus the floating offset down, so the
 // expanded capsule clears the app's own top bar. There the
-// capsule's left edge lines up with the clock's left edge —
-// 54pt on the measured phone, open and closed alike, plus the
-// leading safe area — instead of hugging the screen's edge;
-// the bottom half of a split keeps the old inset. Heights are
-// unchanged in every state.
+// capsule keeps zContainer's phone metrics — expanded
+// x=12, closed x=31.5, plus the leading safe area —
+// instead of aligning with the clock (54pt read too far
+// right on device). The expanded left edge echoes the
+// guest content margin (search field starts at 12), and
+// both states share centre x=52, so expanding morphs in
+// place. The split halves use the same place. Heights
+// are unchanged.
 - (void)layoutTrafficLightsAnimated:(BOOL)animated {
     if (!self.lightsView) return;
     BOOL expanded = self.lightsExpanded;
@@ -577,20 +556,13 @@ static CGFloat LCSplitRatio = 0.5;
     if (fillsArea) {
         CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
         UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
-        // Full screen, or the half touching the top of the
-        // screen: the capsule's left edge aligns with the
-        // clock's left edge (54pt measured), open and
-        // closed alike, clear of the leading safe area. A
-        // maximized window counts wherever its frame's top
-        // sits — the safe-area inset can hold it below 1.
-        // The bottom half keeps the old place, 6pt left of
-        // a floating window's, below.
-        BOOL alignsWithClock = self.isMaximized || windowTop < 1;
-        if (alignsWithClock) {
-            origin.x = 54 + self.view.safeAreaInsets.left;
-        } else {
-            origin.x += self.view.safeAreaInsets.left - 6;
-        }
+        // Full screen and both split halves, zc's
+        // phone metrics: expanded x=12, closed x=31.5
+        // (same centre, 52), clear of the leading safe
+        // area. A maximized window counts wherever its
+        // frame's top sits — the safe-area inset can
+        // hold it below 1.
+        origin.x = (expanded ? 12 : 31.5) + self.view.safeAreaInsets.left;
         if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
             // Full screen / top half: the capsule sits
             // 6pt higher than before (expanded top =
@@ -808,7 +780,6 @@ static CGFloat LCSplitRatio = 0.5;
     // The touch may change what the guest draws in its
     // bottom-right corner; the resize arc re-checks its
     // colour against it, throttled inside.
-    [self scheduleResizeHandleColorSample];
     // The touch that just expanded the capsule may also reach
     // the guest under it; it must not shrink it again in the
     // same instant.
@@ -1007,16 +978,6 @@ static CGFloat LCSplitRatio = 0.5;
 
     [self updateOriginalFrame];
 
-    // The resize arc's colour is re-checked about once a
-    // second while the window floats, on top of the guest
-    // touches and layout passes that ask sooner; the check
-    // itself does nothing in any other state. The block
-    // holds the window weakly, so the timer never keeps a
-    // closed window alive; dealloc stops it.
-    __weak typeof(self) weakSelf = self;
-    self.resizeHandleColorTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *timer) {
-        [weakSelf scheduleResizeHandleColorSample];
-    }];
 }
 
 /// Which corners round: all of them on a floating window, only
@@ -1065,146 +1026,6 @@ static CGFloat LCSplitRatio = 0.5;
                                        topRight:(maskedCorners & kCALayerMaxXMinYCorner) ? radius : 0
                                   maskedCorners:maskedCorners
                             layerCornerRadius:radius];
-}
-
-#pragma mark - Resize handle colour
-
-/// Asks for the resize arc's colour to be re-checked
-/// against the guest content under it, throttled: layout
-/// passes, guest touches and the once-a-second timer all
-/// ask, and at most one sample runs per interval, with one
-/// more queued if asks keep coming inside it.
-- (void)scheduleResizeHandleColorSample {
-    if (self.isMaximized || self.snapSlot != 0 || self.view.hidden
-        || self.view.alpha < 0.1 || self.isMinimizing || self.isResizingWindow) {
-        return;
-    }
-    NSTimeInterval elapsed = NSDate.timeIntervalSinceReferenceDate - self.lastResizeHandleSampleTime;
-    if (elapsed >= LCResizeHandleSampleInterval) {
-        [self sampleResizeHandleBackground];
-        return;
-    }
-    if (self.resizeHandleSampleQueued) return;
-    self.resizeHandleSampleQueued = YES;
-    __weak typeof(self) weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)((LCResizeHandleSampleInterval - elapsed) * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        weakSelf.resizeHandleSampleQueued = NO;
-        [weakSelf sampleResizeHandleBackground];
-    });
-}
-
-/// Samples the guest scene's bottom-right corner — the
-/// 44x44 the resize handle sits on — and colours the arc
-/// for it: black at 0.55 over a light guest, white at 0.85
-/// over a dark one, with hysteresis around the threshold.
-///
-/// Limits, plainly: the guest is a remote scene, and a
-/// snapshot of its view may not carry its content at all —
-/// it can come back transparent or blank black, which is
-/// indistinguishable from a guest genuinely showing black
-/// there. Either way the sample is not trusted and the
-/// handle falls back to its double-stroked arc, readable
-/// on both. The average also says nothing about a busy
-/// corner (a photo, a checkerboard); hysteresis only keeps
-/// it from flickering. And with afterScreenUpdates off the
-/// snapshot can lag the guest's latest frame, so a colour
-/// change can trail the content by a check or two.
-- (void)sampleResizeHandleBackground {
-    ResizeHandleView *handle = (ResizeHandleView *)self.resizeHandle;
-    UIView *sceneView = self.appSceneVC.view;
-    if (![handle isKindOfClass:ResizeHandleView.class] || !sceneView
-        || self.isMaximized || self.snapSlot != 0 || self.view.hidden
-        || self.view.alpha < 0.1 || handle.alpha < 0.01
-        || self.isMinimizing || self.isResizingWindow
-        || self.view.layer.animationKeys.count
-        || sceneView.bounds.size.width < LCResizeHandleSize
-        || sceneView.bounds.size.height < LCResizeHandleSize) {
-        return;
-    }
-    self.lastResizeHandleSampleTime = NSDate.timeIntervalSinceReferenceDate;
-
-    CGRect corner = CGRectMake(sceneView.bounds.size.width - LCResizeHandleSize,
-                               sceneView.bounds.size.height - LCResizeHandleSize,
-                               LCResizeHandleSize, LCResizeHandleSize);
-    // The handle itself must not colour its own sample.
-    BOOL handleWasHidden = handle.hidden;
-    handle.hidden = YES;
-    UIGraphicsBeginImageContextWithOptions(corner.size, NO, 1.0);
-    BOOL drawn = [sceneView drawViewHierarchyInRect:CGRectMake(-corner.origin.x, -corner.origin.y,
-                                                               sceneView.bounds.size.width, sceneView.bounds.size.height)
-                                 afterScreenUpdates:NO];
-    UIImage *snapshot = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    handle.hidden = handleWasHidden;
-
-    CGFloat meanBrightness = 0;
-    BOOL trusted = drawn && snapshot.CGImage != NULL;
-    if (trusted) {
-        size_t width = CGImageGetWidth(snapshot.CGImage);
-        size_t height = CGImageGetHeight(snapshot.CGImage);
-        uint8_t *pixels = calloc(width * height, 4);
-        CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
-        CGContextRef context = pixels ? CGBitmapContextCreate(pixels, width, height, 8, width * 4, colorSpace,
-                                                              kCGImageAlphaPremultipliedLast) : NULL;
-        if (context) {
-            CGContextDrawImage(context, CGRectMake(0, 0, width, height), snapshot.CGImage);
-            double sum = 0, sumSquares = 0;
-            size_t covered = 0;
-            for (size_t index = 0; index < width * height; index++) {
-                CGFloat alpha = pixels[index * 4 + 3] / 255.0;
-                if (alpha < 0.05) continue;
-                // Undo the premultiplying, so a translucent
-                // pixel counts at its own brightness.
-                CGFloat brightness = MIN(1.0, (0.2126 * pixels[index * 4]
-                                               + 0.7152 * pixels[index * 4 + 1]
-                                               + 0.0722 * pixels[index * 4 + 2]) / 255.0 / alpha);
-                sum += brightness;
-                sumSquares += brightness * brightness;
-                covered++;
-            }
-            if (covered < width * height / 2) {
-                // Mostly transparent: the remote scene did
-                // not snapshot, whatever the guest shows.
-                trusted = NO;
-            } else {
-                meanBrightness = sum / covered;
-                CGFloat deviation = sqrt(MAX(0, sumSquares / covered - meanBrightness * meanBrightness));
-                if (meanBrightness < 0.03 && deviation < 0.02) {
-                    // Uniform black: a blank snapshot, or a
-                    // guest showing black — the fallback arc
-                    // reads on black either way.
-                    trusted = NO;
-                }
-            }
-        } else {
-            trusted = NO;
-        }
-        if (context) CGContextRelease(context);
-        if (colorSpace) CGColorSpaceRelease(colorSpace);
-        free(pixels);
-    }
-
-    if (!trusted) {
-        if (self.resizeHandleColorState != -1) {
-            self.resizeHandleColorState = -1;
-            handle.strokeColor = nil;
-        }
-        return;
-    }
-    NSInteger state;
-    if (self.resizeHandleColorState == 1) {
-        state = meanBrightness < LCResizeHandleBrightnessThreshold - LCResizeHandleBrightnessHysteresis ? 2 : 1;
-    } else if (self.resizeHandleColorState == 2) {
-        state = meanBrightness > LCResizeHandleBrightnessThreshold + LCResizeHandleBrightnessHysteresis ? 1 : 2;
-    } else {
-        state = meanBrightness > LCResizeHandleBrightnessThreshold ? 1 : 2;
-    }
-    if (state != self.resizeHandleColorState) {
-        self.resizeHandleColorState = state;
-        handle.strokeColor = state == 1
-            ? [UIColor.blackColor colorWithAlphaComponent:0.55]
-            : [UIColor.whiteColor colorWithAlphaComponent:0.85];
-    }
 }
 
 // Stolen from UIKitester
@@ -1821,8 +1642,6 @@ static CGFloat LCSplitRatio = 0.5;
 #pragma mark - Close / minimize / maximize
 
 - (void)closeWindow {
-    [self.resizeHandleColorTimer invalidate];
-    self.resizeHandleColorTimer = nil;
     [self cancelLightsAutoDismiss];
     [self hideSnapPreview];
     [self dismissSplitPicker];
@@ -2254,7 +2073,6 @@ static CGFloat LCSplitRatio = 0.5;
         self.isResizingWindow = NO;
         // The corner under the handle is somewhere new;
         // re-check the arc's colour against it.
-        [self scheduleResizeHandleColorSample];
     }
 
     CGPoint point = [sender translationInView:self.view];

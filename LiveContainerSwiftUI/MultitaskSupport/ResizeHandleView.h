@@ -6,13 +6,11 @@
 //
 #import <UIKit/UIKit.h>
 
+/// The grab area in a window's bottom-right corner, drawn as iPadOS 26.5
+/// draws it (SpringBoard's SBAppResizeGrabberView): a short, thick arc along
+/// the window's rounded corner, in the material the Home indicator uses.
 @interface ResizeHandleView : UIView
-/// The arc's colour, picked by the window from the guest
-/// content under the handle (dark on a light guest, white on
-/// a dark one). Nil — the starting state, and whenever that
-/// content cannot be sampled reliably — draws the fallback
-/// instead: the white arc over a thin dark edge, readable on
-/// either background.
-@property(nonatomic, strong, nullable) UIColor *strokeColor;
 - (instancetype)initWithFrame:(CGRect)frame;
+/// The window's corner radius, which the arc follows.
+@property(nonatomic) CGFloat windowCornerRadius;
 @end

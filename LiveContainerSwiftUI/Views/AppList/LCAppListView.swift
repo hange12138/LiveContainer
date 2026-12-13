@@ -1356,7 +1356,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         })
                     }
                 } label: {
-                    editIconButton(systemName: "plus")
+                    // No interactive glass of our own on
+                    // the Menu label: iOS morphs the label
+                    // into the menu platter with its own
+                    // glass, and a second interactive
+                    // layer deforming under the press made
+                    // the morph flicker on device. The
+                    // checkmark keeps its interactive
+                    // glass — it morphs nowhere.
+                    editIconButton(systemName: "plus", isInteractive: false)
                 }
                 .tint(.primary)
                 .accessibilityLabel(Text("编辑"))
@@ -1378,14 +1386,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// (old zc HomeEditCapsule), so the button takes
     /// taps across the whole status-bar band it
     /// stands in, not just on the glass.
-    func editIconButton(systemName: String) -> some View {
+    func editIconButton(systemName: String, isInteractive: Bool = true) -> some View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: LCHomeDesign.editCapsuleWidth,
                    height: LCHomeDesign.editCapsuleHeight)
             .lcHomeGlass(cornerRadius: LCHomeDesign.editCapsuleHeight / 2,
-                         isCapsule: true, isInteractive: true)
+                         isCapsule: true, isInteractive: isInteractive)
             .frame(minHeight: 44)
             .contentShape(Rectangle())
     }

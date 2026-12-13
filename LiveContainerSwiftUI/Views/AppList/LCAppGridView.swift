@@ -774,9 +774,20 @@ struct LCAppGridView: View {
         .background(alignment: .top) {
             if isMergeTarget, item.folder == nil {
                 mergeGlass
+            } else if isFolderCandidate, item.folder == nil {
+                // Candidate feedback from the first
+                // moment of the hold, so the user sees
+                // the folder starting to form instead
+                // of nothing for 350ms: the glass at
+                // icon size, growing to full when the
+                // merge arms.
+                mergeGlass
+                    .scaleEffect(0.8)
+                    .opacity(0.55)
             }
         }
         .animation(LCHomeDesign.mergeHighlight, value: isMergeTarget)
+        .animation(LCHomeDesign.mergeHighlight, value: isFolderCandidate)
         // Where the cell stands is the page's
         // placement (previewCellCenter): neighbors
         // slide aside to preview the drop while one
@@ -907,6 +918,12 @@ struct LCAppGridView: View {
                 .font(.system(size: LCHomeDesign.labelFontSize, weight: .medium))
                 .foregroundStyle(.white)
                 .shadow(color: LCHomeDesign.labelShadow, radius: LCHomeDesign.labelShadowRadius, y: 1)
+                // The label leaves with the artwork: a
+                // label standing over an empty slot
+                // while the morph gear travels read as
+                // a second image on device.
+                .opacity(isSettingsIconHidden ? 0 : 1)
+                .animation(nil, value: isSettingsIconHidden)
                 .lineLimit(1)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
@@ -1099,7 +1116,7 @@ struct LCAppGridView: View {
         guard pageStart < pageEnd else { return min(pageStart, items.count) }
         var nearest: (index: Int, center: CGPoint, distance: CGFloat)?
         for index in pageStart..<pageEnd where items[index].id != draggingID {
-            let center = visualCenter(index: index, page: currentPage)
+            let center = slotCenter(index: index, page: currentPage)
             let dx = location.x - center.x
             let dy = location.y - center.y
             let distance = dx * dx + dy * dy
@@ -1333,26 +1350,33 @@ struct LCAppGridView: View {
     /// The icon a dragged one is held over closely
     /// enough to fold into: within mergeZone of an
     /// icon's size of its centre, across and down
-    /// (old zc's isOverIcon), measured to where the
-    /// icon currently shows in the reflow preview,
-    /// as old zc measures its preview layout. The
-    /// slot centre it used to measure is the empty
-    /// place the target had slid away from, a whole
-    /// column from the visible icon, so the candidate
-    /// never took hold and chasing the icon only made
-    /// it dodge back: no folder ever formed. One
-    /// zone in and out, as in old zc — a wider exit
-    /// zone let the candidate hang on after the
-    /// target had left the finger.
+    /// (old zc's isOverIcon), measured to the icon's
+    /// SLOT centre — the static layout table, as old
+    /// zc measures its preview layout. Measuring the
+    /// preview position instead closed a feedback
+    /// loop (hover -> preview shift -> judged centre
+    /// jumps a column -> hover flips -> target hops
+    /// back and forth, candidate flickering faster
+    /// than the 350ms merge timer, so no folder ever
+    /// formed on device). The slot centre never
+    /// moves, so holding over it is stable; when a
+    /// candidate takes hold the preview returns to
+    /// the standing layout, sliding the target back
+    /// under the finger. The standing candidate gets
+    /// a wider exit zone, so a resting finger's
+    /// micro-jitter on the boundary cannot restart
+    /// the merge timer.
     private func mergeCandidate(at location: CGPoint, draggingID: String) -> String? {
-        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        let baseReach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
         var nearest: (id: String, distance: CGFloat)?
         let pageStart = currentPage * perPage
         for index in pageStart..<min(pageStart + perPage, items.count) {
             let item = items[index]
             guard item.id != draggingID,
                   item.appID != nil || item.folder != nil else { continue }
-            let center = visualCenter(index: index, page: currentPage)
+            let center = slotCenter(index: index, page: currentPage)
+            let reach = item.id == dragCoordinator.folderCandidateID
+                ? baseReach * 1.4 : baseReach
             let dx = abs(location.x - center.x)
             let dy = abs(location.y - center.y)
             guard dx <= reach, dy <= reach else { continue }
@@ -1536,13 +1560,25 @@ struct LCAppGridView: View {
     private func setFolderCandidate(_ candidate: String?) {
         guard candidate != dragCoordinator.folderCandidateID else { return }
         if candidate != nil {
-            // Cancel only the pending reflow; the
-            // preview stays exactly as displayed, so
-            // the target stands where the finger sees
-            // it (old zc keeps its preview layout).
+            // Cancel the pending reflow and return the
+            // preview to the standing layout: neighbours
+            // slide home and the target stands in its
+            // slot, under the finger that is holding
+            // over that slot. Freezing a shifted preview
+            // instead left the target a column away
+            // from the judged centre, and the candidate
+            // died as the finger chased it.
             pendingHoverIndex = nil
             reflowWorkItem?.cancel()
             reflowWorkItem = nil
+            let origin = dragCoordinator.source == .desktop
+                ? items.firstIndex(where: { $0.id == dragCoordinator.draggingItemID })
+                : nil
+            if hoverIndex != origin {
+                withAnimation(LCHomeDesign.reflow) {
+                    hoverIndex = origin
+                }
+            }
         }
         dragCoordinator.folderCandidateID = candidate
         dragCoordinator.folderPreviewID = nil
@@ -3405,6 +3441,11 @@ struct LCAppGridCell: View {
                 .lineLimit(1)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
+                // While this icon is the merge target
+                // its label leaves: the dragged icon
+                // stands over it, and two labels in the
+                // same place read as one smear.
+                .opacity(artworkScale == 1 ? 1 : 0)
         }
         .frame(maxWidth: .infinity)
         // Signing progress over the icon, as iOS
