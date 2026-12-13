@@ -217,6 +217,81 @@ struct LCHomePagesRow<Content: View>: View {
     }
 }
 
+
+/// Page swipe as a UIKit pan on the grid's container,
+/// simultaneous with everything and cancelling nothing:
+/// the SwiftUI DragGesture it replaces was cancelled
+/// whenever a swipe started on an icon (the icon host's
+/// context-menu/drag interactions took the touch), so
+/// turns only worked from bare wallpaper — pages two
+/// and three felt broken. A pan on the ancestor view
+/// sees every touch in the subtree and, simultaneous +
+/// non-cancelling, leaves taps, long presses and edit
+/// drags exactly as they were.
+struct LCHomePagePanHost: UIViewRepresentable {
+    var isEnabled: Bool
+    var onChanged: (CGPoint) -> Void
+    var onEnded: (CGPoint, CGPoint) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        context.coordinator.host = view
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attachIfNeeded()
+        context.coordinator.pan?.isEnabled = isEnabled
+    }
+    static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
+        coordinator.pan?.view?.removeGestureRecognizer(coordinator.pan!)
+        coordinator.pan = nil
+    }
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: LCHomePagePanHost
+        weak var host: UIView?
+        var pan: UIPanGestureRecognizer?
+        init(parent: LCHomePagePanHost) { self.parent = parent }
+        func attachIfNeeded() {
+            guard pan == nil, let container = host?.superview else { return }
+            let recognizer = UIPanGestureRecognizer(
+                target: self, action: #selector(handle(_:)))
+            recognizer.delegate = self
+            recognizer.cancelsTouchesInView = false
+            recognizer.maximumNumberOfTouches = 1
+            container.addGestureRecognizer(recognizer)
+            pan = recognizer
+        }
+        @objc private func handle(_ recognizer: UIPanGestureRecognizer) {
+            guard let view = recognizer.view else { return }
+            let translation = recognizer.translation(in: view)
+            switch recognizer.state {
+            case .began, .changed:
+                parent.onChanged(translation)
+            case .ended, .cancelled, .failed:
+                parent.onEnded(translation,
+                               recognizer.velocity(in: view))
+            default:
+                break
+            }
+        }
+        func gestureRecognizerShouldBegin(
+            _ recognizer: UIGestureRecognizer) -> Bool {
+            guard let pan = recognizer as? UIPanGestureRecognizer,
+                  let view = pan.view else { return true }
+            let v = pan.velocity(in: view)
+            return abs(v.x) >= abs(v.y) * 0.65
+        }
+        func gestureRecognizer(
+            _ recognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+        ) -> Bool { true }
+    }
+}
+
 struct LCAppGridView: View {
     /// Visible apps, in sort order. The desktop order
     /// comes from the layout store; this list only says
@@ -764,7 +839,16 @@ struct LCAppGridView: View {
         // space, the same page coordinates tileFrame
         // speaks, immune to ancestor scale/offset.
         .coordinateSpace(name: "LCHomeDesktop")
-        .gesture(pageSwipeGesture, including: openFolderID == nil && resizeSession == nil ? .all : .none)
+        .background {
+            LCHomePagePanHost(
+                isEnabled: openFolderID == nil && resizeSession == nil,
+                onChanged: { pageSwipeChanged(dx: $0.x, dy: $0.y) },
+                onEnded: { translation, velocity in
+                    pageSwipeEnded(dx: translation.x,
+                                   predictedDx: translation.x
+                                       + velocity.x * 0.35)
+                })
+        }
         .onAppear {
             registerHoverHandler()
             layoutStore.reconcile(visibleAppIDs: visibleAppIDs + hiddenApps.map { appID($0) }, prune: pruneLayout)
@@ -972,9 +1056,7 @@ struct LCAppGridView: View {
         }
     }
 
-    private var pageSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .global)
-            .onChanged { value in
+    private func pageSwipeChanged(dx: CGFloat, dy: CGFloat) {
                 // Grabbed mid-settle: land the pending
                 // turn first, then follow the finger
                 // from the settled page.
@@ -990,8 +1072,6 @@ struct LCAppGridView: View {
                     }
                     return
                 }
-                let dx = value.translation.width
-                let dy = value.translation.height
                 if pageSwipeAxis == .undecided {
                     // Lock the direction on the first
                     // clear travel. The desktop has no
@@ -1030,16 +1110,16 @@ struct LCAppGridView: View {
                     offset: -CGFloat(currentPage) * screenSize.width + offset,
                     progress: Double(currentPage)
                         - Double(offset / screenSize.width))
-            }
-            .onEnded { value in
+    }
+
+    private func pageSwipeEnded(dx: CGFloat, predictedDx: CGFloat) {
                 onPagingChanged(false)
                 let wasHorizontal = pageSwipeAxis == .horizontal
                 let lockTravel = pageSwipeLockTravel
                 pageSwipeAxis = .undecided
                 pageSwipeLockTravel = 0
-                let travel = pageTravel(value.translation.width,
-                                        lockTravel: lockTravel)
-                let predicted = pageTravel(value.predictedEndTranslation.width,
+                let travel = pageTravel(dx, lockTravel: lockTravel)
+                let predicted = pageTravel(predictedDx,
                                            lockTravel: lockTravel)
                 guard wasHorizontal, !dragCoordinator.isDragging else {
                     let rest = -CGFloat(currentPage) * screenSize.width
@@ -1099,7 +1179,6 @@ struct LCAppGridView: View {
                 hoverBox.pageSettleWorkItem = work
                 DispatchQueue.main.asyncAfter(
                     deadline: .now() + 0.5, execute: work)
-            }
     }
 
     /// iOS's rubber band: `dimension` is the page
@@ -1397,10 +1476,11 @@ struct LCAppGridView: View {
         // zoom; coming back it is a short fade once
         // the shrink has landed, in step with the
         // Dock's return and the minis' fade out.
-        .animation(folderPhase == .opening
-                   ? LCHomeDesign.folderZoom
-                   : .linear(duration: 0.01),
-                   value: isOpenFolderTile)
+        // Instant swap, never a fade: the panel glass +
+        // zoom minis land exactly on the tile, so fading
+        // the tile under them double-exposed the glass
+        // for a frame — the open/close flash.
+        .animation(nil, value: isOpenFolderTile)
         .zIndex(isMergeTarget ? 5 : 0)
         // Edit mode only: the drag outranks the page
         // swipe once it has hold of an icon. It feeds
@@ -4178,7 +4258,10 @@ struct LCAppGridView: View {
             folderZoomedOut = false
             folderLetOut = false
             folderLetOutHidden = false
-            folderTileHidden = false
+            // Hidden before the panel mounts: panel glass
+            // at tile size over the still-visible tile
+            // flashed double glass for one frame.
+            folderTileHidden = true
             setOpenFolder(folder.id)
         } else {
             folderLetOut = false
@@ -4249,7 +4332,7 @@ struct LCAppGridView: View {
         // of waiting out the full settle delay: the
         // tile and Dock used to pop in ~0.55s after
         // the desktop was already exposed.
-        let shrinkDelay = folderZoomedOut ? 0.42 : 0.05
+        let shrinkDelay = folderZoomedOut ? 0.48 : 0.05
         onFolderOpenChanged(false)
         withAnimation(LCHomeDesign.folderZoom) {
             folderZoomedOut = false
@@ -4602,6 +4685,11 @@ struct LCAppGridView: View {
             .clipped()
             .ignoresSafeArea()
             .opacity(folderZoomedOut ? 1 : 0)
+            // Own short fade, done before the panel
+            // unmounts: riding the zoom spring left the
+            // backdrop ~7% opaque at unmount — a pop.
+            .animation(.easeInOut(duration: 0.28),
+                       value: folderZoomedOut)
             .contentShape(Rectangle())
             .onTapGesture {
                 if folderZoomedOut, !dragCoordinator.isDragging {
@@ -5437,6 +5525,7 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
     private var snapshotPreview = false
     private var pressDim = true
     private var cachedPreviewImage: UIImage?
+    private var previewSnapshotView: UIImageView?
     private var onTapLocation: ((CGPoint) -> Void)?
     private var lastRibbonMeasureSize: CGFloat = -1
     private var lastRibbonMeasureSpec = RibbonSpec()
@@ -5858,6 +5947,8 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
             [weak self] in
             self?.inMenu = false
+            self?.previewSnapshotView?.removeFromSuperview()
+            self?.previewSnapshotView = nil
             self?.applyDim()
         }
     }
@@ -5881,45 +5972,27 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
         // glass folder while its menu was up.
         params.shadowPath = snapshotPreview ? UIBezierPath() : path
         params.backgroundColor = .clear
-        if snapshotPreview, let window,
+        if snapshotPreview,
            let image = reuseCached ? (cachedPreviewImage ?? tileSnapshot())
                                    : tileSnapshot() {
             cachedPreviewImage = image
-            // The SwiftUI tile under this host, as it
-            // stands (glass, minis, clock hands and
-            // all), lifted in its own rounded shape.
-            // Lifted larger than the tile, as the
-            // home screen lifts a held icon: the
-            // snapshot preview at tile size read as
-            // no magnification at all.
-            let lift: CGFloat = 1.18
-            // visiblePath is in the preview view's
-            // coordinates: unscaled, it clipped the
-            // lifted snapshot back to tile size at
-            // its top-left — no magnification showed.
-            params.visiblePath = UIBezierPath(
-                roundedRect: CGRect(origin: .zero,
-                                    size: CGSize(
-                                        width: tileSize.width * lift,
-                                        height: tileSize.height * lift)),
-                cornerRadius: tileCornerRadius * lift)
-            let preview = UIImageView(image: image)
-            preview.contentMode = .scaleToFill
-            preview.frame = CGRect(
-                origin: .zero,
-                size: CGSize(width: tileSize.width * lift,
-                             height: tileSize.height * lift))
-            preview.layer.cornerRadius = tileCornerRadius * lift
-            preview.layer.cornerCurve = .continuous
-            preview.clipsToBounds = true
-            let frameInWindow = convert(bounds, to: window)
-            let target = UIPreviewTarget(
-                container: window,
-                center: CGPoint(x: frameInWindow.midX,
-                                y: frameInWindow.midY))
-            return UITargetedPreview(view: preview,
-                                     parameters: params,
-                                     target: target)
+            // Same lift as an app icon: the snapshot goes
+            // INTO this host and the preview is the host
+            // itself, so the system platter magnification
+            // that lifts apps lifts folders/widgets too.
+            // A detached enlarged UIImageView preview was
+            // normalised back to tile size by the system —
+            // no magnification ever showed.
+            let imageView = UIImageView(image: image)
+            imageView.contentMode = .scaleToFill
+            imageView.frame = iconContainer.bounds
+            imageView.layer.cornerRadius = tileCornerRadius
+            imageView.layer.cornerCurve = .continuous
+            imageView.clipsToBounds = true
+            imageView.isUserInteractionEnabled = false
+            iconContainer.addSubview(imageView)
+            previewSnapshotView?.removeFromSuperview()
+            previewSnapshotView = imageView
         }
         return UITargetedPreview(view: self, parameters: params)
     }
