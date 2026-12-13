@@ -100,6 +100,10 @@ struct LCSettingsView: View {
     // installed packages in it.
     @AppStorage("LCSaveDownloadedPackages") var saveDownloadedPackages = true
     @AppStorage("LCDownloadsPageEnabled") var downloadsPageEnabled = true
+    // Desktop drag diagnostics (temporary, for
+    // screenshot debugging of folder drags and edit
+    // layout): off by default, zero effect while off.
+    @AppStorage("LCHomeDragDiagnostics") var homeDragDiagnostics = false
 
     @State private var isViewAppeared = false
     
@@ -313,8 +317,13 @@ struct LCSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                     }
+                    Toggle(isOn: $homeDragDiagnostics) {
+                        Text("桌面拖拽诊断")
+                    }
                 } header: {
                     Text("lc.settings.interface".loc)
+                } footer: {
+                    Text("开启后桌面顶部显示拖拽坐标与文件夹判定状态，用于截图排查；默认关闭。")
                 }
 
                 Section {

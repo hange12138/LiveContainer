@@ -211,6 +211,39 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // colorScheme), not a stored toggle of its own.
     @Environment(\.colorScheme) private var colorScheme
     private var darkModeIcon: Bool { colorScheme == .dark }
+    // The wallpaper store, observed so the edit
+    // controls' and search pill's adaptive colour
+    // (sampled from the wallpaper under them) updates
+    // the moment the wallpaper changes.
+    @ObservedObject private var wallpaperStore = LCHomeWallpaperStore.shared
+    // Settings' drag-diagnostics toggle, off by
+    // default: while on, a small readout at the
+    // desktop's top shows the drag judgement's
+    // coordinates and candidate state for screenshots.
+    @AppStorage("LCHomeDragDiagnostics") private var homeDragDiagnostics = false
+
+    /// Black on a bright wallpaper region, white on a
+    /// dark one: the sampled luminance of the region
+    /// the control stands over, dimmed as the
+    /// wallpaper itself is in Dark Mode. The default
+    /// wallpaper samples as nil and keeps white, as
+    /// before. One colour for edit mode and out of
+    /// it: the search pill is the same capsule in
+    /// both, so its text follows the same rule rather
+    /// than flipping as edit mode starts.
+    private func homeChromeColor(luminance: Double?) -> Color {
+        guard let luminance else { return .white }
+        let shown = colorScheme == .dark ? luminance * (1 - 0.22) : luminance
+        return shown > 0.55 ? .black : .white
+    }
+
+    private var editChromeColor: Color {
+        homeChromeColor(luminance: wallpaperStore.topLuminance)
+    }
+
+    private var pillChromeColor: Color {
+        homeChromeColor(luminance: wallpaperStore.pillLuminance)
+    }
     
     @State private var isViewAppeared = false
     
@@ -853,6 +886,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     .allowsHitTesting(false)
                     .zIndex(30)
             }
+
+            // Drag diagnostics, only while Settings'
+            // toggle is on (off: not mounted, and the
+            // grid writes nothing). The frame line is
+            // the layout-stability check: edit on/off
+            // must report the same Settings frame and
+            // screen size in screenshots of both.
+            if homeDragDiagnostics {
+                LCHomeDiagnosticsOverlay(
+                    diagnostics: homeDragCoordinator.diagnostics,
+                    frameLine: diagnosticsFrameLine(size: size, safeTop: safeTop))
+                    .position(x: size.width / 2, y: safeTop + 44)
+                    .allowsHitTesting(false)
+                    .zIndex(40)
+                    .onAppear { homeDragCoordinator.diagnosticsEnabled = true }
+                    .onDisappear { homeDragCoordinator.diagnosticsEnabled = false }
+            }
         }
         .frame(width: size.width, height: size.height)
         // An icon dragged out of its long-press menu
@@ -880,6 +930,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
+    /// The diagnostics overlay's frame line: edit
+    /// state, the screen size the layout formulas
+    /// read, the safe-area top the edit controls
+    /// read, and Settings' reported icon frame
+    /// wherever it stands. Entering or leaving edit
+    /// mode must change only the edit flag here.
+    private func diagnosticsFrameLine(size: CGSize, safeTop: CGFloat) -> String {
+        func num(_ value: CGFloat) -> String {
+            String(format: "%.1f", Double(value))
+        }
+        let frame = homeLayoutStore.settingsInDock
+            ? dockIconFrames["settings"] : settingsIconFrame
+        let frameText = frame.map {
+            "\(num($0.minX)),\(num($0.minY)) \(num($0.width))x\(num($0.height))"
+        } ?? "-"
+        return "edit=\(isHomeEditMode ? 1 : 0) screen=\(num(size.width))x\(num(size.height)) "
+            + "safeTop=\(num(safeTop)) settings=\(frameText) "
+            + "inDock=\(homeLayoutStore.settingsInDock ? 1 : 0)"
+    }
+
     /// Dock and pill over the icon layer, split
     /// out of homeScreen so neither expression
     /// carries the whole desktop at once.
@@ -902,6 +972,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // list (or the Dock beside it) re-rendering.
         LCHomePillHost(
             paging: homePagingModel,
+            foregroundColor: pillChromeColor,
             pageCount: pageCount,
             currentPage: min(homePage, max(pageCount - 1, 0)),
             showsDots: isHomeEditMode || pillDotsVisible,
@@ -1334,8 +1405,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .offset(x: -19, y: -19)
             }
         }
-        .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
-                      seed: lcHomeStableSeed(item.id))
         .background {
             // Remember the icon's window frame: Settings
             // zooms out of its Dock slot, and a running
@@ -1376,39 +1445,53 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .accessibilityLabel(Text(item.isSettings ? "lc.tabView.settings".loc : (app?.displayName ?? "")))
         .accessibilityAddTraits(.isButton)
 
-        if item.isSettings {
-            // Settings has no icon host: its tap and
-            // its menu are its own, as on the desktop.
-            let settingsContent = content
-                .contentShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
-                .onTapGesture {
-                    if isHomeEditMode {
-                        exitHomeEditMode()
-                    } else {
-                        openSettingsFromHomeIcon()
-                    }
-                }
-            if isHomeEditMode {
-                settingsContent
-            } else {
-                settingsContent
-                    .contextMenu {
-                        Button {
-                            enterHomeEditMode(afterMenu: true)
-                        } label: {
-                            Label("编辑主屏幕", systemImage: "pencil")
+        // The jiggle wraps the whole slot, outside the
+        // Settings edit-mode branch below: inside the
+        // content it was a fresh modifier on every
+        // enter/exit (the branches are different
+        // structural identities), its swing state reset,
+        // and on exit the Settings icon snapped from its
+        // tilted pose straight to rest instead of
+        // settling — the one Dock icon that visibly
+        // jumped, where app icons (which never branch)
+        // settled. Outside, it survives the switch.
+        return Group {
+            if item.isSettings {
+                // Settings has no icon host: its tap and
+                // its menu are its own, as on the desktop.
+                let settingsContent = content
+                    .contentShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
+                    .onTapGesture {
+                        if isHomeEditMode {
+                            exitHomeEditMode()
+                        } else {
+                            openSettingsFromHomeIcon()
                         }
                     }
-                    .onDrag {
-                        homeDragCoordinator.offerMenuDrag(itemID: item.id)
-                        return LCHomeMenuDrag.provider()
-                    } preview: {
-                        Color.clear.frame(width: 1, height: 1)
-                    }
+                if isHomeEditMode {
+                    settingsContent
+                } else {
+                    settingsContent
+                        .contextMenu {
+                            Button {
+                                enterHomeEditMode(afterMenu: true)
+                            } label: {
+                                Label("编辑主屏幕", systemImage: "pencil")
+                            }
+                        }
+                        .onDrag {
+                            homeDragCoordinator.offerMenuDrag(itemID: item.id)
+                            return LCHomeMenuDrag.provider()
+                        } preview: {
+                            Color.clear.frame(width: 1, height: 1)
+                        }
+                }
+            } else {
+                content
             }
-        } else {
-            content
         }
+        .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
+                      seed: lcHomeStableSeed(item.id))
     }
 
     // MARK: - Floating top controls (home screen)
@@ -1455,7 +1538,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // glass — it morphs nowhere.
                     editIconButton(systemName: "plus", isInteractive: false)
                 }
-                .tint(.primary)
+                .tint(editChromeColor)
                 .accessibilityLabel(Text("编辑"))
             }
             Spacer()
@@ -1478,7 +1561,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func editIconButton(systemName: String, isInteractive: Bool = true) -> some View {
         Image(systemName: systemName)
             .font(.system(size: 15, weight: .semibold))
-            .foregroundStyle(.white)
+            // Black over a bright wallpaper top, white
+            // over a dark one (sampled; see
+            // homeChromeColor): the clear glass lets
+            // the wallpaper through, so a fixed white
+            // glyph vanished on a light photo.
+            .foregroundStyle(editChromeColor)
             .frame(width: LCHomeDesign.editCapsuleWidth,
                    height: LCHomeDesign.editCapsuleHeight)
             .lcHomeGlass(cornerRadius: LCHomeDesign.editCapsuleHeight / 2,
@@ -2817,6 +2905,32 @@ extension View {
 /// Everything else about the ghost (which icon,
 /// its name, the landing) is discrete and arrives
 /// as values from the list.
+/// The drag-diagnostics readout: the grid's last
+/// judgement line over the frame line, small
+/// monospaced text on a dark plate at the desktop's
+/// top, mounted only while Settings' toggle is on.
+/// It alone observes the diagnostics model, so the
+/// per-move writes re-render this and nothing else.
+struct LCHomeDiagnosticsOverlay: View {
+    @ObservedObject var diagnostics: LCHomeDiagnosticsModel
+    let frameLine: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(frameLine)
+            Text(diagnostics.line.isEmpty ? "drag -" : diagnostics.line)
+        }
+        .font(.system(size: 10, design: .monospaced))
+        .foregroundStyle(.white)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.black.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 8))
+        .fixedSize()
+        .accessibilityHidden(true)
+    }
+}
+
 struct LCHomeGhostHost<Icon: View>: View {
     @ObservedObject var ghost: LCHomeGhostModel
     let iconSize: CGFloat
@@ -2846,6 +2960,9 @@ struct LCHomeGhostHost<Icon: View>: View {
 /// discrete and arrives as values.
 struct LCHomePillHost: View {
     @ObservedObject var paging: LCHomePagingModel
+    /// The pill's adaptive text/dot colour, sampled
+    /// from the wallpaper behind it by the caller.
+    var foregroundColor: Color = .white
     let pageCount: Int
     let currentPage: Int
     let showsDots: Bool
@@ -2856,6 +2973,7 @@ struct LCHomePillHost: View {
 
     var body: some View {
         LCHomeSearchPill(
+            foregroundColor: foregroundColor,
             pageCount: pageCount,
             currentPage: currentPage,
             pageProgress: paging.progress,

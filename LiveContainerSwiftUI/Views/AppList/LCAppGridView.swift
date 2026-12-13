@@ -1143,7 +1143,6 @@ struct LCAppGridView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
         }
-        .lcHomeJiggle(isActive: isJiggling, seed: 7)
         .contentShape(Rectangle())
         .onTapGesture {
             if dragCoordinator.draggingItemID == nil {
@@ -1153,6 +1152,16 @@ struct LCAppGridView: View {
         .accessibilityLabel(Text("lc.tabView.settings".loc))
         .accessibilityAddTraits(.isButton)
 
+        // The jiggle sits OUTSIDE the edit-mode branch:
+        // the two branches are different structural
+        // identities, so a jiggle inside the content was
+        // a fresh modifier on every enter/exit — its
+        // swing state reset and, on exit, the icon
+        // snapped from its tilted pose straight to rest
+        // instead of settling, the one icon that visibly
+        // jumped (app cells never branch, so theirs
+        // settled). Outside, the modifier and its clock
+        // survive the branch switch like an app cell's.
         return Group {
             if isEditMode {
                 content
@@ -1173,6 +1182,7 @@ struct LCAppGridView: View {
                     }
             }
         }
+        .lcHomeJiggle(isActive: isJiggling, seed: 7)
         .allowsHitTesting(!isSettingsIconHidden)
     }
 
@@ -1194,29 +1204,6 @@ struct LCAppGridView: View {
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: .infinity, minHeight: LCHomeDesign.labelLineHeight, alignment: .top)
         }
-        .overlay(alignment: .topLeading) {
-            if isEditMode {
-                // A folder's minus dissolves it where it
-                // stands; its apps stay on the desktop.
-                Button {
-                    withAnimation(LCHomeDesign.reflow) {
-                        layoutStore.dissolveFolder(folderID: folder.id)
-                    }
-                } label: {
-                    Image(systemName: "minus")
-                        .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
-                        .foregroundStyle(.black)
-                        .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
-                        .background(Color(white: 0.85), in: Circle())
-                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                }
-                .buttonStyle(.plain)
-                .offset(x: (cellWidth - layout.iconSize) / 2 - 8, y: -8)
-                .transition(.scale(scale: 0.4).combined(with: .opacity))
-                .accessibilityLabel(Text("解散文件夹"))
-            }
-        }
-        .lcHomeJiggle(isActive: isJiggling, seed: lcHomeStableSeed(folder.id))
         .contentShape(Rectangle())
         .onTapGesture {
             if dragCoordinator.draggingItemID == nil {
@@ -1228,7 +1215,13 @@ struct LCAppGridView: View {
 
         // The long-press menu, outside edit mode only:
         // rename, edit the home screen, dissolve. In
-        // edit mode a hold is a drag.
+        // edit mode a hold is a drag. The minus badge
+        // and the jiggle sit OUTSIDE the branch, as in
+        // settingsCell: inside, the branch switch reset
+        // the jiggle's state (the icon snapped to rest
+        // on exit instead of settling) and the badge
+        // was recreated with the content instead of
+        // transitioning in place like an app cell's.
         return Group {
             if isEditMode {
                 content
@@ -1260,6 +1253,29 @@ struct LCAppGridView: View {
                     }
             }
         }
+        .overlay(alignment: .topLeading) {
+            if isEditMode {
+                // A folder's minus dissolves it where it
+                // stands; its apps stay on the desktop.
+                Button {
+                    withAnimation(LCHomeDesign.reflow) {
+                        layoutStore.dissolveFolder(folderID: folder.id)
+                    }
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: LCHomeDesign.minusBadgeSize * 0.5, weight: .bold))
+                        .foregroundStyle(.black)
+                        .frame(width: LCHomeDesign.minusBadgeSize, height: LCHomeDesign.minusBadgeSize)
+                        .background(Color(white: 0.85), in: Circle())
+                        .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                }
+                .buttonStyle(.plain)
+                .offset(x: (cellWidth - layout.iconSize) / 2 - 8, y: -8)
+                .transition(.scale(scale: 0.4).combined(with: .opacity))
+                .accessibilityLabel(Text("解散文件夹"))
+            }
+        }
+        .lcHomeJiggle(isActive: isJiggling, seed: lcHomeStableSeed(folder.id))
     }
 
     // MARK: Dragging (edit mode)
@@ -1306,26 +1322,56 @@ struct LCAppGridView: View {
                        y: cell.y - cellHeight / 2 + layout.iconSize / 2)
     }
 
-    /// The place a drop would land, old zc's way:
-    /// beside the nearest icon as it currently shows
-    /// — left of its centre lands before it, right
-    /// of it after it — instead of by slot floor
-    /// division, which flipped the target at slot
-    /// borders and shuffled neighbors back and forth.
-    /// Inside that icon's merge zone the current
-    /// beside-place is kept, so the target does not
-    /// oscillate around its centre.
+    /// The place a drop would land, old zc's way
+    /// (HomeScreenModel+Editing.dropSlot / slot(beside:)):
+    /// beside the nearest icon AS IT SHOWS — its preview
+    /// centre, the same centre mergeCandidate judges and
+    /// the rendering draws — left of its centre lands
+    /// before it, right of it after it. Before/after are
+    /// FINAL indices: a same-page drag coming from the
+    /// left counts its own removal, so "before the right
+    /// neighbour" is the dragged icon's own place and
+    /// the neighbour does not move. That counting is the
+    /// whole folder mechanism: the run#20 formula took
+    /// the nearest by static slot centre and returned
+    /// full-order beside indices, so leaving the origin
+    /// merge zone already read as "after the neighbour",
+    /// the reflow timer slid the neighbour a column away
+    /// 110ms later, and a slow drag aligning on the icon
+    /// it saw never entered the candidate zone — the
+    /// target dodged, or the next icon slid under the
+    /// finger and a folder formed with the wrong app
+    /// (sim/folder_drag_sim.py reproduces both).
+    ///
+    /// Outside the nearest icon's row band — approaching
+    /// from above, below or diagonally — the insert
+    /// stays on the origin side (before it for a
+    /// same-page drag from the left, after it otherwise:
+    /// from the right, the Dock, a folder let-out, or
+    /// another page), which is the one insert that keeps
+    /// a mergeable icon standing where the finger sees
+    /// it until the finger reaches its middle and the
+    /// candidate freezes the preview. The beside rule
+    /// by x alone flipped on a 1pt offset from the
+    /// column centre and dodged vertical approaches the
+    /// same way. A nearest that cannot take a folder
+    /// (Settings, an empty slot) keeps the plain beside
+    /// rule: there is no hold to protect, and its
+    /// make-way slide is ordinary reorder. Inside the
+    /// merge zone the standing beside-place is kept, so
+    /// the target does not oscillate around the centre.
     private func dropIndex(at location: CGPoint, draggingID: String) -> Int {
+        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
+        let dragIndex = snapshot.indexByID[draggingID]
         // Origin hysteresis: held over its own slot's
         // middle, the icon lands back in it. Without
         // this the nearest-neighbor rule below reads
         // a first-column icon let go in place as
         // beside its neighbor and swaps them.
         if dragCoordinator.source == .desktop,
-           let dragIndex = snapshot.indexByID[draggingID],
+           let dragIndex,
            dragIndex / perPage == currentPage {
             let origin = slotCenter(index: dragIndex, page: currentPage)
-            let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
             if abs(location.x - origin.x) <= reach,
                abs(location.y - origin.y) <= reach {
                 return dragIndex
@@ -1336,7 +1382,8 @@ struct LCAppGridView: View {
         guard pageStart < pageEnd else { return min(pageStart, items.count) }
         var nearest: (index: Int, center: CGPoint, distance: CGFloat)?
         for index in pageStart..<pageEnd where items[index].id != draggingID {
-            let center = slotCenter(index: index, page: currentPage)
+            let center = visualCenter(index: index, page: currentPage,
+                                      dragIndex: dragIndex)
             let dx = location.x - center.x
             let dy = location.y - center.y
             let distance = dx * dx + dy * dy
@@ -1345,15 +1392,36 @@ struct LCAppGridView: View {
             }
         }
         guard let nearest else { return min(pageStart, items.count) }
-        let reach = layout.iconSize * CGFloat(LCHomeDesign.mergeZone)
-        if abs(location.x - nearest.center.x) <= reach,
-           abs(location.y - nearest.center.y) <= reach,
-           let hoverIndex,
-           hoverIndex == nearest.index || hoverIndex == nearest.index + 1 {
+        let nearestItem = items[nearest.index]
+        // Before/after as final indices (see above).
+        let samePageLeft = dragIndex.map {
+            $0 < nearest.index && $0 / perPage == currentPage
+        } ?? false
+        let before = samePageLeft ? nearest.index - 1 : nearest.index
+        let after = samePageLeft ? nearest.index : nearest.index + 1
+        let dx = location.x - nearest.center.x
+        let dy = location.y - nearest.center.y
+        if abs(dx) <= reach, abs(dy) <= reach,
+           let hoverIndex, hoverIndex == before || hoverIndex == after {
             return hoverIndex
         }
-        let target = location.x < nearest.center.x
-            ? nearest.index : nearest.index + 1
+        let target: Int
+        if nearestItem.appID == nil, nearestItem.folder == nil {
+            target = dx < 0 ? before : after
+        } else if abs(dy) > reach {
+            target = samePageLeft ? before : after
+        } else if dragIndex == nil || dragIndex! / perPage != currentPage {
+            // Dock / let-out / cross-page in the row
+            // band: within the approach square the icon
+            // stands still for the hold; nearer the gap
+            // the beside rule resumes, so a reorder
+            // aimed between icons still parts them.
+            target = max(abs(dx), abs(dy)) <= reach * 1.5
+                ? after
+                : (dx < 0 ? before : after)
+        } else {
+            target = dx < 0 ? before : after
+        }
         return min(max(target, pageStart), items.count)
     }
 
@@ -1509,6 +1577,7 @@ struct LCAppGridView: View {
             }
             setFolderCandidate(nil)
             setEdgeDirection(0)
+            reportDiagnostics(at: location, dropIndex: folderHoverIndex)
             return
         }
 
@@ -1533,6 +1602,7 @@ struct LCAppGridView: View {
             }
             setFolderCandidate(nil)
             setEdgeDirection(0)
+            reportDiagnostics(at: location, dropIndex: nil)
             return
         }
         if dragCoordinator.dockHoverIndex != nil {
@@ -1580,9 +1650,40 @@ struct LCAppGridView: View {
         // The slot it would land in, made room for
         // after a beat — and not at all while a folder
         // candidate is held.
-        scheduleReflow(to: currentPage < normalPageCount
+        let drop = currentPage < normalPageCount
             ? dropIndex(at: location, draggingID: draggingID)
-            : items.count)
+            : items.count
+        scheduleReflow(to: drop)
+        reportDiagnostics(at: location, dropIndex: drop)
+    }
+
+    /// The diagnostics readout for this hover, written
+    /// only while Settings' toggle is on: the judged
+    /// centre, the candidate/preview/target stage, the
+    /// standing and pending hover, and the drop index
+    /// just computed — the values a screenshot needs to
+    /// tell a coordinate offset from a judgement bug.
+    private func reportDiagnostics(at location: CGPoint, dropIndex: Int?) {
+        guard dragCoordinator.diagnosticsEnabled else { return }
+        func num(_ value: CGFloat) -> String {
+            String(format: "%.0f", Double(value))
+        }
+        func opt(_ value: Int?) -> String {
+            value.map { "\($0)" } ?? "-"
+        }
+        let source: String
+        switch dragCoordinator.source {
+        case .desktop: source = "desktop"
+        case .dock: source = "dock"
+        case .folder: source = folderLetOut ? "letout" : "folder"
+        }
+        dragCoordinator.diagnostics.set(
+            "drag \(num(location.x)),\(num(location.y)) src=\(source) "
+            + "page=\(currentPage) cand=\(dragCoordinator.folderCandidateID ?? "-") "
+            + "prev=\(dragCoordinator.folderPreviewID ?? "-") "
+            + "tgt=\(dragCoordinator.folderTargetID ?? "-") "
+            + "hover=\(opt(hoverIndex)) pend=\(opt(pendingHoverIndex)) "
+            + "drop=\(opt(dropIndex)) dock=\(opt(dragCoordinator.dockHoverIndex))")
     }
 
     /// The icon a dragged one is held over closely

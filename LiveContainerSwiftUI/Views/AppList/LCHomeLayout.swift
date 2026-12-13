@@ -239,6 +239,26 @@ final class LCHomePagingModel: ObservableObject {
     @Published var progress: Double = 0
 }
 
+/// The drag diagnostics readout (Settings'
+/// "桌面拖拽诊断", off by default): the grid writes
+/// one line of judgement state per hover while it is
+/// on, and only the small overlay at the desktop's
+/// top observes it, so a screenshot of a drag shows
+/// the coordinates and candidate/timer state the
+/// judgement actually saw. Its own object, like the
+/// ghost and paging models, so writing it per finger
+/// move re-renders the overlay alone. While the
+/// toggle is off nothing writes here at all.
+final class LCHomeDiagnosticsModel: ObservableObject {
+    @Published private(set) var line = ""
+
+    func set(_ line: String) {
+        if self.line != line {
+            self.line = line
+        }
+    }
+}
+
 /// The one icon being dragged in edit mode, shared by
 /// the desktop pages and the Dock: whichever side
 /// picked the icon up feeds the finger's place here,
@@ -270,6 +290,12 @@ final class LCHomeDragCoordinator: ObservableObject {
     func notifyHover() {
         onHoverLocation?(location)
     }
+    /// Drag diagnostics (see LCHomeDiagnosticsModel):
+    /// whether the grid writes the readout at all,
+    /// set from the Settings toggle by the list, and
+    /// the readout itself for the overlay.
+    var diagnosticsEnabled = false
+    let diagnostics = LCHomeDiagnosticsModel()
     /// Icon centre minus finger at pickup (old zc's
     /// grabOffset): location is always the dragged
     /// icon's centre, so grabbing an icon by its edge

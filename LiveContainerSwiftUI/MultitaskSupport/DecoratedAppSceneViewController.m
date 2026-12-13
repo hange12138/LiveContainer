@@ -22,7 +22,29 @@
 // the scene provably receives its touches, as the tap-outside
 // scrim does. Full screen there is no strip and no drag.
 static const CGFloat LCWindowTopStripHeight = 44;
-static const CGFloat LCResizeHandleSize = 44;
+// The resize handle's invisible square inside the window's
+// bottom-right corner. The drawn arc sits in its bottom-right
+// 28 points (ResizeHandleView anchors it there), so growing
+// the square only grows the grab area inward, never the arc.
+// It used to be 44, and clear: in this window stack a fully
+// clear view does not claim touches over the guest scene (see
+// the drag strip and the tap-outside scrim), so in practice
+// only the arc itself grabbed, a few points wide at the very
+// corner. The handle now carries the same faint tint as the
+// strip, and LCWindowView below lets it also take touches a
+// little past the corner, where fingers aiming at the arc
+// often land.
+static const CGFloat LCResizeHandleSize = 64;
+static const CGFloat LCResizeHandleOuterSlop = 28;
+// How far past the expanded capsule a touch still counts as
+// the nearest button's, and the size of each button's own hit
+// frame, centred on its 18-point dot. The dots pitch 24
+// points apart, so the frames overlap and the capsule's hit
+// test gives the touch to the nearest centre; the frames'
+// size is what VoiceOver and touch-up-inside see.
+static const CGFloat LCLightsExpandedSlopX = 16;
+static const CGFloat LCLightsExpandedSlopY = 14;
+static const CGSize LCLightsButtonHitSize = {32, 44};
 static const CGFloat LCWindowCornerRadius = 28;
 // The gap between the two halves of a split screen, where the
 // divider pill sits. Kept narrow; the divider's touch area reaches
@@ -60,6 +82,58 @@ static const char *LCWindowTouchedNotificationPrefix = "com.kdt.livecontainer.wi
 // starts even; the divider moves it; swapping flips it.
 static CGFloat LCSplitRatio = 0.5;
 
+/// A window's outer view. Its one job beyond UIStackView's is
+/// the resize handle's reach past the window's bottom-right
+/// corner: a finger aiming at the arc, which sits a few points
+/// inside the corner, often lands just outside the window,
+/// where the desktop or the guest behind would take it. As
+/// zContainer's LCWindowView does, the window claims that
+/// strip and hands it to the handle. Nowhere while the handle
+/// doesn't show, as full screen or in a half.
+@interface LCWindowView : UIStackView
+@property(nonatomic, weak) UIView *resizeHandle;
+@end
+
+@implementation LCWindowView
+- (CGRect)resizeGrabArea {
+    UIView *handle = self.resizeHandle;
+    if (!handle || handle.hidden || handle.alpha < 0.01 || !handle.userInteractionEnabled) {
+        return CGRectNull;
+    }
+    CGRect area = handle.frame;
+    area.size.width += LCResizeHandleOuterSlop;
+    area.size.height += LCResizeHandleOuterSlop;
+    return area;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return [super pointInside:point withEvent:event]
+        || CGRectContainsPoint([self resizeGrabArea], point);
+}
+
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if (!self.hidden && self.alpha >= 0.01 && self.userInteractionEnabled
+        && CGRectContainsPoint([self resizeGrabArea], point)) {
+        return self.resizeHandle;
+    }
+    return [super hitTest:point withEvent:event];
+}
+@end
+
+/// One traffic-light button. Its frame is already wider than
+/// its dot; pointInside reaches further still, so a touch the
+/// capsule routed here from its slop still counts as inside
+/// for touch-up-inside instead of ending as touch-up-outside
+/// and firing nothing.
+@interface LCTrafficLightButton : UIButton
+@end
+
+@implementation LCTrafficLightButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    return CGRectContainsPoint(CGRectInset(self.bounds, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), point);
+}
+@end
+
 /// The traffic-light capsule's container. The dots are small and
 /// close together, so it takes touches a little past its edges, and
 /// while expanded gives a touch to the nearest button rather than
@@ -73,7 +147,10 @@ static CGFloat LCSplitRatio = 0.5;
 
 @implementation LCTrafficLightsView
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    return CGRectContainsPoint(CGRectInset(self.bounds, -12, -12), point);
+    CGRect area = self.expanded
+        ? CGRectInset(self.bounds, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY)
+        : CGRectInset(self.bounds, -12, -12);
+    return CGRectContainsPoint(area, point);
 }
 
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -81,10 +158,28 @@ static CGFloat LCSplitRatio = 0.5;
         || ![self pointInside:point withEvent:event]) {
         return [super hitTest:point withEvent:event];
     }
+    // Nearest by where the buttons are drawn, not where their
+    // model frames already are: expanding is a 0.45s spring,
+    // and the green dot travels furthest in it (about 19
+    // points right from the closed capsule, against red's 9
+    // left), so a tap on the still-moving green dot used to
+    // land on yellow's model centre. The point arrives in
+    // model coordinates; shift it by the capsule's own
+    // presentation offset to compare like with like.
+    CGPoint visualPoint = point;
+    CALayer *capsulePresentation = self.layer.presentationLayer;
+    if (capsulePresentation) {
+        visualPoint.x += self.frame.origin.x - capsulePresentation.frame.origin.x;
+        visualPoint.y += self.frame.origin.y - capsulePresentation.frame.origin.y;
+    }
     UIButton *nearest = nil;
     CGFloat nearestDistance = CGFLOAT_MAX;
     for (UIButton *button in self.buttons) {
-        CGFloat distance = hypot(point.x - button.center.x, point.y - button.center.y);
+        CALayer *presentation = button.layer.presentationLayer;
+        CGPoint center = presentation
+            ? CGPointMake(CGRectGetMidX(presentation.frame), CGRectGetMidY(presentation.frame))
+            : button.center;
+        CGFloat distance = hypot(visualPoint.x - center.x, visualPoint.y - center.y);
         if (distance < nearestDistance) {
             nearestDistance = distance;
             nearest = button;
@@ -110,6 +205,9 @@ static CGFloat LCSplitRatio = 0.5;
 // picture in picture, scale), as in zContainer.
 @property(nonatomic) LCTrafficLightsView *lightsView;
 @property(nonatomic) UIVisualEffectView *lightsGlassView;
+/// The closed capsule's expand tap. Disabled while expanded,
+/// so it never competes with the buttons' own touches.
+@property(nonatomic) UITapGestureRecognizer *lightsTapGesture;
 @property(nonatomic) NSArray<UIButton *> *trafficButtons;
 @property(nonatomic) NSArray<UIView *> *trafficDots;
 @property(nonatomic) BOOL lightsExpanded;
@@ -168,6 +266,9 @@ static CGFloat LCSplitRatio = 0.5;
 /// entrance animation lands in the half directly.
 @property(nonatomic) BOOL isOpeningIntoSplitSlot;
 @property(nonatomic) BOOL isResizingWindow;
+/// Where the resizing finger last was, in the host's
+/// coordinates, so each move applies its own delta.
+@property(nonatomic) CGPoint lastResizeLocation;
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action;
 - (void)layoutTrafficLightsAnimated:(BOOL)animated;
 - (void)setLightsExpanded:(BOOL)expanded animated:(BOOL)animated;
@@ -208,7 +309,7 @@ static CGFloat LCSplitRatio = 0.5;
 - (void)splitPickerPickedContainer:(NSString *)container bundlePath:(NSString *)bundlePath slot:(NSInteger)slot;
 - (void)tapOutsideScrimTapped;
 - (void)moveWindow:(UIPanGestureRecognizer *)sender;
-- (void)resizeWindow:(UIPanGestureRecognizer *)sender;
+- (void)resizeWindow:(UILongPressGestureRecognizer *)sender;
 - (void)updateOriginalFrame;
 - (UIEdgeInsets)updateMaximizedSafeAreaWithSettings:(UIMutableApplicationSceneSettings *)settings;
 - (void)updateMaximizedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings;
@@ -220,7 +321,7 @@ static CGFloat LCSplitRatio = 0.5;
 @implementation DecoratedAppSceneViewController
 - (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC {
     self = [super initWithNibName:nil bundle:nil];
-    self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
+    self.view = [[LCWindowView alloc] initWithFrame:self.view.frame];
     [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
     [rootVC addChildViewController:self];
 
@@ -268,6 +369,15 @@ static CGFloat LCSplitRatio = 0.5;
     // iOS 26 the capsule is a thin material blur, as zContainer
     // falls back.
     LCTrafficLightsView *lightsView = [[LCTrafficLightsView alloc] initWithFrame:CGRectMake(0, 0, 41, 22)];
+    // The faintest tint: fully clear views do not claim
+    // touches over the guest scene in this window stack (the
+    // drag strip carries the same tint), and the glass below
+    // takes no touches itself, so without it only the dots'
+    // own pixels were reliably the capsule's and near misses
+    // fell through to the app, which then shrank the controls
+    // instead. Not clipped to the capsule's shape, so the
+    // glass keeps whatever shadow it casts past its frame.
+    lightsView.backgroundColor = [UIColor colorWithWhite:1 alpha:0.01];
     self.lightsView = lightsView;
     UIVisualEffect *lightsEffect;
     if (@available(iOS 26.0, *)) {
@@ -313,7 +423,17 @@ static CGFloat LCSplitRatio = 0.5;
     self.trafficDots = trafficDots;
     lightsView.buttons = trafficButtons;
     lightsView.accessibilityLabel = @"Window Controls";
-    [lightsView addGestureRecognizer:[[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(lightsCapsuleTapped)]];
+    UITapGestureRecognizer *lightsTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(lightsCapsuleTapped)];
+    // The capsule opens expanded (below), where the buttons
+    // take their own taps; this recognizer only runs closed,
+    // and even then must not delay or cancel the touch it
+    // shares with the buttons and the long-press menu.
+    lightsTap.enabled = NO;
+    lightsTap.cancelsTouchesInView = NO;
+    lightsTap.delaysTouchesBegan = NO;
+    lightsTap.delaysTouchesEnded = NO;
+    self.lightsTapGesture = lightsTap;
+    [lightsView addGestureRecognizer:lightsTap];
     // A long press shows the window menu, as in zContainer; there
     // is no separate chevron button any more.
     [lightsView addInteraction:[[UIContextMenuInteraction alloc] initWithDelegate:self]];
@@ -518,7 +638,11 @@ static CGFloat LCSplitRatio = 0.5;
 // One traffic-light button: a solid dot with no glyph, centred in
 // its slot by layoutTrafficLightsAnimated:.
 - (UIButton *)trafficLightButtonWithColor:(UIColor *)color action:(SEL)action {
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    UIButton *button = [LCTrafficLightButton buttonWithType:UIButtonTypeCustom];
+    // Load-bearing tint, as on the capsule itself: the button's
+    // whole hit frame must claim its touches over the guest,
+    // not just the dot drawn in its middle.
+    button.backgroundColor = [UIColor colorWithWhite:1 alpha:0.01];
     UIView *dot = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 6, 6)];
     dot.backgroundColor = color;
     dot.layer.cornerRadius = 3;
@@ -622,11 +746,18 @@ static CGFloat LCSplitRatio = 0.5;
             UIView *dot = self.trafficDots[index];
             CGFloat dotX = inset + index * pitch;
             if (expanded) {
-                // A pitch-wide, full-height hit area around each
-                // 18pt dot, so near misses still land on a button
-                // instead of the app behind.
-                button.frame = CGRectMake(dotX - 3, 0, pitch, capsuleSize.height);
-                dot.frame = CGRectMake(3, (capsuleSize.height - dotSide) / 2, dotSide, dotSide);
+                // A 32x44 hit frame centred on each 18pt dot —
+                // wider than the 24pt pitch, so neighbours
+                // overlap and the capsule's nearest-centre hit
+                // test splits them, and taller than the capsule,
+                // so a finger a little high or low is still on
+                // the button. The dot stays where it was drawn.
+                CGFloat centerX = dotX + dotSide / 2;
+                button.frame = CGRectMake(centerX - LCLightsButtonHitSize.width / 2,
+                                          (capsuleSize.height - LCLightsButtonHitSize.height) / 2,
+                                          LCLightsButtonHitSize.width, LCLightsButtonHitSize.height);
+                dot.frame = CGRectMake((LCLightsButtonHitSize.width - dotSide) / 2,
+                                       (LCLightsButtonHitSize.height - dotSide) / 2, dotSide, dotSide);
             } else {
                 button.frame = CGRectMake(dotX, (capsuleSize.height - dotSide) / 2, dotSide, dotSide);
                 dot.frame = button.bounds;
@@ -647,6 +778,7 @@ static CGFloat LCSplitRatio = 0.5;
     if (self.lightsExpanded == expanded) return;
     self.lightsExpanded = expanded;
     self.lightsView.expanded = expanded;
+    self.lightsTapGesture.enabled = !expanded;
     for (UIButton *button in self.trafficButtons) {
         button.userInteractionEnabled = expanded;
     }
@@ -815,7 +947,10 @@ static CGFloat LCSplitRatio = 0.5;
     UIView *hostView = self.view.superview;
     if (!hostView) return;
     CGRect capsuleRect = [hostView convertRect:self.lightsView.frame fromView:self.view];
-    if (!self.lightsView.hidden && CGRectContainsPoint(CGRectInset(capsuleRect, -12, -12), point)) {
+    // The capsule's whole hit ground, slop included: a touch
+    // the capsule is about to route to a button must not shrink
+    // the controls on its way down.
+    if (!self.lightsView.hidden && CGRectContainsPoint(CGRectInset(capsuleRect, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), point)) {
         return;
     }
     [self setLightsExpanded:NO animated:YES];
@@ -825,8 +960,14 @@ static CGFloat LCSplitRatio = 0.5;
 /// A status bar tap never reaches this window as a touch — the
 /// system intercepts the whole status bar band, which the
 /// capsule now overlaps (its top sits a few points inside the
-/// band, just under the clock). So the tap is sorted out here:
-/// while the controls are expanded, any status bar tap shrinks
+/// band, just under the clock). So the tap is sorted out here.
+/// Expanded, the capsule's top 12 points — more than a third
+/// of it, and the top of every dot — lie in the band, so a tap
+/// aimed at a dot and landing a little high arrives here, not
+/// on the button: with the tap's x over the capsule it runs
+/// that button, split at the dots' midpoints as the capsule's
+/// own hit test splits them, instead of shrinking the controls
+/// under the finger. A status bar tap elsewhere still shrinks
 /// them and is consumed, as a touch elsewhere does. With the
 /// small capsule showing under the clock (full screen, or the
 /// top half of a split), a tap in the left stretch — the clock
@@ -839,7 +980,41 @@ static CGFloat LCSplitRatio = 0.5;
 - (BOOL)handleStatusBarTapAction:(UIAction *)action {
     if (self.view.hidden) return NO;
     if (self.lightsMenuUp) return YES;
+    // The tap's x, when the action carries it (the private
+    // key the old tap-the-clock reveal read).
+    NSNumber *tapX = nil;
+    @try {
+        id value = [action valueForKey:@"xPosition"];
+        if ([value isKindOfClass:NSNumber.class]) tapX = value;
+    } @catch (NSException *exception) {
+    }
     if (self.lightsExpanded) {
+        UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
+        CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
+        // Only where the capsule actually stands in the band,
+        // and only over the capsule itself: the clock above it
+        // shares this x range, so while expanded that ground
+        // belongs to the buttons the user is aiming at, and a
+        // tap on the clock then runs the button under it
+        // rather than shrinking the controls.
+        if (tapX && statusBar && !statusBar.isStatusBarHidden
+            && CGRectGetMinY(capsule) < CGRectGetHeight(statusBar.statusBarFrame)
+            && tapX.doubleValue >= CGRectGetMinX(capsule)
+            && tapX.doubleValue <= CGRectGetMaxX(capsule)) {
+            [self raiseWindowForTouch];
+            CGFloat across = tapX.doubleValue - CGRectGetMinX(capsule);
+            // The dots' centres sit 16, 40 and 64 points in;
+            // their midpoints split the capsule as the
+            // nearest-centre hit test does below the band.
+            if (across < 28) {
+                [self closeWindow];
+            } else if (across < 52) {
+                [self minimizeWindow];
+            } else {
+                [self maximizeWindow];
+            }
+            return YES;
+        }
         [self dismissLights];
         return YES;
     }
@@ -849,17 +1024,10 @@ static CGFloat LCSplitRatio = 0.5;
     CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
     UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
     if (windowTop >= 1 || !statusBar || statusBar.isStatusBarHidden) return NO;
-    // The tap's x, when the action carries it (the private
-    // key the old tap-the-clock reveal read). Without it the
-    // whole band is consumed: never scrolling the guest from
-    // the capsule's ground matters more than keeping the
-    // right stretch's scroll-to-top on such a system.
-    NSNumber *tapX = nil;
-    @try {
-        id value = [action valueForKey:@"xPosition"];
-        if ([value isKindOfClass:NSNumber.class]) tapX = value;
-    } @catch (NSException *exception) {
-    }
+    // Without the tap's x the whole band is consumed: never
+    // scrolling the guest from the capsule's ground matters
+    // more than keeping the right stretch's scroll-to-top on
+    // such a system.
     CGRect capsule = [self.view convertRect:self.lightsView.frame toView:nil];
     // The clock plus the expanded capsule's hit ground and a
     // margin; follows the capsule when a landscape safe area
@@ -933,15 +1101,30 @@ static CGFloat LCSplitRatio = 0.5;
 
     // Resize handle (idea stolen from Notes debugging window).
     // Hidden full screen and in a half, where the frame is the
-    // screen's or the split's to decide.
-    UIPanGestureRecognizer *resizeGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resizeWindow:)];
-    resizeGesture.minimumNumberOfTouches = 1;
-    resizeGesture.maximumNumberOfTouches = 1;
+    // screen's or the split's to decide. A zero-duration long
+    // press drives it, not a pan: a pan only begins after the
+    // finger has already travelled its recognition threshold,
+    // so the corner sat still and then jumped by that much,
+    // while this begins on touch-down and every move applies
+    // its own delta, 1:1 from the first point. The touch is
+    // the handle's alone — it hit-tests above the guest scene
+    // and the drag strip, and exclusiveTouch keeps a second
+    // finger from joining in — so nothing else competes for
+    // the drag once it lands in the grab area.
+    UILongPressGestureRecognizer *resizeGesture = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(resizeWindow:)];
+    resizeGesture.minimumPressDuration = 0;
+    resizeGesture.numberOfTouchesRequired = 1;
+    resizeGesture.allowableMovement = CGFLOAT_MAX;
+    resizeGesture.cancelsTouchesInView = YES;
+    resizeGesture.delaysTouchesBegan = NO;
+    resizeGesture.delaysTouchesEnded = NO;
     self.resizeHandle = [[ResizeHandleView alloc] initWithFrame:CGRectMake(self.view.frame.size.width - LCResizeHandleSize, self.view.frame.size.height - LCResizeHandleSize, LCResizeHandleSize, LCResizeHandleSize)];
     self.resizeHandle.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleTopMargin;
     self.resizeHandle.alpha = (_isMaximized || self.snapSlot != 0) ? 0.0 : 1.0;
+    self.resizeHandle.exclusiveTouch = YES;
     [self.resizeHandle addGestureRecognizer:resizeGesture];
     [self.view addSubview:self.resizeHandle];
+    ((LCWindowView *)self.view).resizeHandle = self.resizeHandle;
 
     self.view.layer.borderWidth = _isMaximized ? 0.0 : 1.0;
     self.view.layer.borderColor = [UIColor.whiteColor colorWithAlphaComponent:0.18].CGColor;
@@ -2064,27 +2247,36 @@ static CGFloat LCSplitRatio = 0.5;
     }
 }
 
-- (void)resizeWindow:(UIPanGestureRecognizer*)sender {
+- (void)resizeWindow:(UILongPressGestureRecognizer*)sender {
     if (_isMaximized || self.snapSlot != 0) return;
+    // The finger in the host's coordinates: the window's
+    // top-left stays put while it resizes, so the finger's
+    // delta is the size's delta, with no rounding and no
+    // threshold to travel first.
+    CGPoint location = [sender locationInView:self.view.superview];
     if (sender.state == UIGestureRecognizerStateBegan) {
         self.isResizingWindow = YES;
+        self.lastResizeLocation = location;
         [self dismissLights];
         [self hideSnapPreview];
         [self raiseWindowForTouch];
-    } else if (sender.state == UIGestureRecognizerStateEnded
-               || sender.state == UIGestureRecognizerStateCancelled
-               || sender.state == UIGestureRecognizerStateFailed) {
-        self.isResizingWindow = NO;
-        // The corner under the handle is somewhere new;
-        // re-check the arc's colour against it.
+        return;
     }
+    if (sender.state == UIGestureRecognizerStateEnded
+        || sender.state == UIGestureRecognizerStateCancelled
+        || sender.state == UIGestureRecognizerStateFailed) {
+        self.isResizingWindow = NO;
+        return;
+    }
+    if (sender.state != UIGestureRecognizerStateChanged) return;
 
-    CGPoint point = [sender translationInView:self.view];
-    [sender setTranslation:CGPointZero inView:self.view];
+    CGPoint delta = CGPointMake(location.x - self.lastResizeLocation.x,
+                                location.y - self.lastResizeLocation.y);
+    self.lastResizeLocation = location;
 
     CGRect frame = self.view.frame;
-    frame.size.width = MAX(50, frame.size.width + point.x);
-    frame.size.height = MAX(50, frame.size.height + point.y);
+    frame.size.width = MAX(50, frame.size.width + delta.x);
+    frame.size.height = MAX(50, frame.size.height + delta.y);
     self.view.frame = frame;
     [self updateOriginalFrame];
 }
@@ -2102,7 +2294,7 @@ static CGFloat LCSplitRatio = 0.5;
     for (UITouch *touch in touches) {
         CGPoint location = [touch locationInView:self.view];
         if (!self.lightsView || self.lightsView.hidden
-            || !CGRectContainsPoint(CGRectInset(self.lightsView.frame, -12, -12), location)) {
+            || !CGRectContainsPoint(CGRectInset(self.lightsView.frame, -LCLightsExpandedSlopX, -LCLightsExpandedSlopY), location)) {
             [self dismissLights];
             break;
         }

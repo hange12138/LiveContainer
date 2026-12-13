@@ -1007,6 +1007,15 @@ final class LCHomeWallpaperStore: ObservableObject {
 
     @Published private(set) var image: UIImage?
     @Published private(set) var isCustom = false
+    /// Average luminance (0...1) of the wallpaper as
+    /// shown behind the edit controls (top band) and
+    /// behind the search pill, sampled when the
+    /// wallpaper is set or loaded, so their glyphs
+    /// and text can go black on a bright photo and
+    /// stay white on a dark one. Nil for the default
+    /// wallpaper, which is dark by construction.
+    @Published private(set) var topLuminance: Double?
+    @Published private(set) var pillLuminance: Double?
 
     private var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -1021,9 +1030,12 @@ final class LCHomeWallpaperStore: ObservableObject {
         let url = fileURL
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let data = try? Data(contentsOf: url), let image = UIImage(data: data) else { return }
+            let luminance = Self.sampleLuminance(of: image)
             DispatchQueue.main.async {
                 self?.image = image
                 self?.isCustom = true
+                self?.topLuminance = luminance.top
+                self?.pillLuminance = luminance.pill
             }
         }
     }
@@ -1045,9 +1057,12 @@ final class LCHomeWallpaperStore: ObservableObject {
             if let jpeg = resized.jpegData(compressionQuality: 0.85) {
                 try? jpeg.write(to: self.fileURL, options: .atomic)
             }
+            let luminance = Self.sampleLuminance(of: resized)
             DispatchQueue.main.async {
                 self.image = resized
                 self.isCustom = true
+                self.topLuminance = luminance.top
+                self.pillLuminance = luminance.pill
             }
         }
     }
@@ -1056,6 +1071,84 @@ final class LCHomeWallpaperStore: ObservableObject {
         try? FileManager.default.removeItem(at: fileURL)
         image = nil
         isCustom = false
+        topLuminance = nil
+        pillLuminance = nil
+    }
+
+    /// The shown wallpaper's average luminance in the
+    /// two bands the desktop's own chrome stands over:
+    /// the top 60pt (edit capsules) and the search
+    /// pill's band above the Dock. The photo shows
+    /// scaledToFill full screen, so a band's screen
+    /// rows map into the image through the fill crop
+    /// (centred); sampling a 48pt-wide thumbnail's
+    /// rows in those bands is plenty for a black-or-
+    /// white decision and costs nothing per frame —
+    /// it runs once per wallpaper change, off the
+    /// main queue with the decode that feeds it.
+    private static func sampleLuminance(of image: UIImage) -> (top: Double?, pill: Double?) {
+        let screen = UIScreen.main.bounds.size
+        guard screen.width > 0, screen.height > 0,
+              image.size.width > 0, image.size.height > 0 else {
+            return (nil, nil)
+        }
+        let layout = LCHomeDesign.layout(screenSize: screen)
+        let pillCenterY = screen.height - layout.dockInset
+            - layout.dockHeight - layout.pillAboveDock
+        // Band edges as fractions of the screen height.
+        let bands: [(Double, Double)] = [
+            (0, 60 / screen.height),
+            ((pillCenterY - 15) / screen.height,
+             (pillCenterY + 15) / screen.height),
+        ]
+        // scaledToFill crop: a wider image fills the
+        // height (rows map 1:1); a taller one is
+        // centre-cropped vertically.
+        let imageAspect = image.size.width / image.size.height
+        let screenAspect = screen.width / screen.height
+        let visibleFraction = imageAspect >= screenAspect
+            ? 1.0 : Double(imageAspect / screenAspect)
+        let cropTop = (1 - visibleFraction) / 2
+
+        let thumbWidth = 48
+        let thumbHeight = max(1, Int((CGFloat(thumbWidth)
+            * image.size.height / image.size.width).rounded()))
+        var pixels = [UInt8](repeating: 0, count: thumbWidth * thumbHeight * 4)
+        guard let context = CGContext(
+            data: &pixels, width: thumbWidth, height: thumbHeight,
+            bitsPerComponent: 8, bytesPerRow: thumbWidth * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let cgImage = image.cgImage else {
+            return (nil, nil)
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0,
+                                         width: thumbWidth,
+                                         height: thumbHeight))
+        func average(_ band: (Double, Double)) -> Double? {
+            // Image rows run bottom-up in the context;
+            // band fractions run top-down on screen.
+            let topFraction = cropTop + band.0 * visibleFraction
+            let bottomFraction = cropTop + band.1 * visibleFraction
+            let rowFromTop = Int((topFraction * Double(thumbHeight)).rounded(.down))
+            let rowToTop = Int((bottomFraction * Double(thumbHeight)).rounded(.up))
+            let rows = max(rowFromTop, 0)..<min(max(rowToTop, rowFromTop + 1), thumbHeight)
+            guard !rows.isEmpty else { return nil }
+            var sum = 0.0
+            var count = 0
+            for row in rows {
+                let contextRow = thumbHeight - 1 - row
+                for column in 0..<thumbWidth {
+                    let offset = (contextRow * thumbWidth + column) * 4
+                    sum += 0.299 * Double(pixels[offset])
+                        + 0.587 * Double(pixels[offset + 1])
+                        + 0.114 * Double(pixels[offset + 2])
+                    count += 1
+                }
+            }
+            return count > 0 ? sum / Double(count) / 255 : nil
+        }
+        return (average(bands[0]), average(bands[1]))
     }
 }
 
@@ -1197,6 +1290,14 @@ extension View {
 /// Holding it still past a second is the hidden
 /// apps' unlock.
 struct LCHomeSearchPill: View {
+    /// Text, glyph and dots colour: black over a
+    /// bright wallpaper, white over a dark one,
+    /// sampled from the wallpaper behind the pill by
+    /// the caller (the clear glass lets it through,
+    /// so the old fixed light grey vanished on a
+    /// light photo). The same colour in and out of
+    /// edit mode — one capsule, one rule.
+    var foregroundColor: Color = LCHomeDesign.pillTextColor
     /// How many desktop pages there are, and which is
     /// showing — the dots a held pill displays.
     var pageCount: Int = 1
@@ -1260,7 +1361,7 @@ struct LCHomeSearchPill: View {
                     HStack(spacing: LCHomeDesign.pageDotSpacing) {
                         ForEach(0..<pageCount, id: \.self) { page in
                             Circle()
-                                .fill(Color.white.opacity(dotOpacity(page)))
+                                .fill(foregroundColor.opacity(dotOpacity(page)))
                                 .frame(width: LCHomeDesign.pageDotSize, height: LCHomeDesign.pageDotSize)
                         }
                     }
@@ -1273,7 +1374,7 @@ struct LCHomeSearchPill: View {
                         Text("搜索")
                             .font(.system(size: LCHomeDesign.pillFontSize, weight: .medium))
                     }
-                    .foregroundStyle(LCHomeDesign.pillTextColor)
+                    .foregroundStyle(foregroundColor)
                     .frame(height: LCHomeDesign.pillHeight)
                     .padding(.horizontal, LCHomeDesign.pillPadding)
                 }
