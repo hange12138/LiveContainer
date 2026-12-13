@@ -179,6 +179,11 @@ final class LCHomeDragHoverBox: ObservableObject {
     /// limit that stops boundary tremor shuffling
     /// neighbours back and forth.
     var lastReflowCommitAt: Date?
+    /// Pending page-settle commit: the offset springs
+    /// to the target page first, currentPage only
+    /// commits once it lands (see pageSwipeGesture).
+    var pageSettleWorkItem: DispatchWorkItem?
+    var pageSettleTarget: Int?
 }
 
 /// The pages row with its swipe offset: the only
@@ -713,8 +718,21 @@ struct LCAppGridView: View {
                            currentPage: currentPage) {
                 HStack(spacing: 0) {
                     ForEach(0..<pageCount, id: \.self) { page in
-                        pageView(page)
-                            .frame(width: screenSize.width, height: screenSize.height)
+                        // Only the showing page and its
+                        // neighbours render: every page's
+                        // glass/jiggle layers transformed
+                        // per swipe frame was the paging
+                        // stutter. Far pages keep their
+                        // place as clear spacers; an icon
+                        // drag turns one page at a time,
+                        // so its cell is always adjacent.
+                        if abs(page - currentPage) <= 1 {
+                            pageView(page)
+                                .frame(width: screenSize.width, height: screenSize.height)
+                        } else {
+                            Color.clear
+                                .frame(width: screenSize.width, height: screenSize.height)
+                        }
                     }
                 }
             }
@@ -935,9 +953,36 @@ struct LCAppGridView: View {
     /// or long press on an icon is untouched, and a
     /// sideways pull anywhere else turns the page
     /// with a rubber band at the ends.
+    /// Commit a settled page turn: currentPage and
+    /// the offset reset together with animations
+    /// disabled, so the row's sum (-page*width+offset)
+    /// does not move. Changing currentPage inside the
+    /// settle animation instead jumped the row a page
+    /// width and sprang it back — the icons bouncing
+    /// at every page turn.
+    private func commitPageSettle() {
+        guard let target = hoverBox.pageSettleTarget else { return }
+        hoverBox.pageSettleTarget = nil
+        hoverBox.pageSettleWorkItem?.cancel()
+        hoverBox.pageSettleWorkItem = nil
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            currentPage = target
+            pagingModel.update(offset: 0, progress: Double(target))
+        }
+    }
+
     private var pageSwipeGesture: some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
+                // Grabbed mid-settle: land the pending
+                // turn first, then follow the finger
+                // from the settled page.
+                if hoverBox.pageSettleTarget != nil,
+                   pageSwipeAxis == .undecided {
+                    commitPageSettle()
+                }
                 guard !dragCoordinator.isDragging, openFolderID == nil,
                       resizeSession == nil else {
                     if pagingModel.offset != 0 {
@@ -1033,17 +1078,27 @@ struct LCAppGridView: View {
                 target = min(max(target, 0), max(pageCount - 1, 0))
                 // Settle from wherever the finger left
                 // the pages, at the speed it left them:
-                // the page, the offset and the dots'
-                // progress animate together under the
-                // velocity-carrying spring, so there is
-                // no snap and no stop at the handover.
+                // the OFFSET springs to the target
+                // page's place and the dots follow;
+                // currentPage commits only once it
+                // lands (commitPageSettle), because
+                // changing it inside this animation
+                // moved the row a whole page width in
+                // one frame and sprang it back.
+                hoverBox.pageSettleWorkItem?.cancel()
+                hoverBox.pageSettleTarget = target
                 withAnimation(pageSettleAnimation(
                     travel: travel, predicted: predicted,
                     target: target)) {
-                    currentPage = target
-                    pagingModel.update(offset: 0,
-                                       progress: Double(target))
+                    pagingModel.update(
+                        offset: -CGFloat(target - currentPage)
+                            * screenSize.width,
+                        progress: Double(target))
                 }
+                let work = DispatchWorkItem { commitPageSettle() }
+                hoverBox.pageSettleWorkItem = work
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.5, execute: work)
             }
     }
 
@@ -4256,61 +4311,89 @@ struct LCAppGridView: View {
     /// the grid, centred; past a screenful it clamps
     /// to the desktop's first row and the grid
     /// scrolls under it.
+    // iOS folder geometry: a glass panel narrower
+    // than the screen, three columns of large icons
+    // inside it, the folder's name large above the
+    // panel's top-left — the whole block (title +
+    // panel) centred in the visible area.
+    private var folderColumns: Int { 3 }
+    private var folderPanelWidth: CGFloat {
+        min(screenSize.width - 92, 320)
+    }
+    private var folderPanelPadding: CGFloat { 24 }
+    private var folderCellWidth: CGFloat {
+        (folderPanelWidth - folderPanelPadding * 2)
+            / CGFloat(folderColumns)
+    }
+    private var folderIconSize: CGFloat { 74 }
+    private var folderCellHeight: CGFloat {
+        folderIconSize + LCHomeDesign.labelSpacing
+            + LCHomeDesign.labelLineHeight
+    }
+    private var folderRowPitch: CGFloat { 112 }
+    private var folderTitleHeight: CGFloat { 48 }
+    private var folderTitleGap: CGFloat { 16 }
+
+    /// The panel's height for the showing count,
+    /// capped so title + panel stay in the visible
+    /// area; past that the grid scrolls inside.
+    private var folderPanelHeight: CGFloat {
+        let wanted = folderContentHeight(
+            count: folderGeometryCount)
+            + folderPanelPadding * 2
+        let visible = screenSize.height - layout.firstRowTop
+            - layout.dockInset - layout.dockHeight
+            - folderTitleHeight - folderTitleGap
+        return min(wanted, max(visible, folderCellHeight
+                               + folderPanelPadding * 2))
+    }
+
     private var folderBlockTop: CGFloat {
-        // Whole block (title + grid) centred in the
-        // visible area between first row and Dock,
-        // not the full screen: full-screen centring
-        // sat the block ~15pt low and read as the
-        // title alone centred with grid hanging.
-        let total = 68 + folderContentHeight(count: folderGeometryCount)
+        let total = folderTitleHeight + folderTitleGap
+            + folderPanelHeight
         let visibleTop = layout.firstRowTop
         let visibleBottom = screenSize.height
             - layout.dockInset - layout.dockHeight
         return max(visibleTop,
-                   visibleTop + (visibleBottom - visibleTop - total) / 2)
+                   visibleTop
+                   + (visibleBottom - visibleTop - total) / 2)
+    }
+
+    private var folderPanelRect: CGRect {
+        CGRect(x: (screenSize.width - folderPanelWidth) / 2,
+               y: folderBlockTop + folderTitleHeight
+                   + folderTitleGap,
+               width: folderPanelWidth,
+               height: folderPanelHeight)
     }
 
     private var folderTitleRect: CGRect {
-        CGRect(x: layout.sideInset, y: folderBlockTop,
-               width: max(screenSize.width - 2 * layout.sideInset, 0),
-               height: 48)
+        CGRect(x: folderPanelRect.minX + folderPanelPadding,
+               y: folderBlockTop,
+               width: folderPanelWidth - folderPanelPadding * 2,
+               height: folderTitleHeight)
     }
 
-    /// Where the folder grid's first row of icons
-    /// starts: 68 below the title's top (its 48 of
-    /// height and 20 of air).
     private var folderGridTop: CGFloat {
-        folderTitleRect.minY + 68
+        folderPanelRect.minY + folderPanelPadding
     }
 
     private var folderFirstIconCenter: CGPoint {
-        CGPoint(x: layout.sideInset + layout.iconSize / 2,
-                y: folderGridTop + layout.iconSize / 2)
+        CGPoint(x: folderPanelRect.minX + folderPanelPadding
+                    + folderCellWidth / 2,
+                y: folderGridTop + folderIconSize / 2)
     }
 
-    /// The folder content's rect: the centred block
-    /// itself, title top to grid bottom, clamped to
-    /// the visible area past a screenful (the grid
-    /// scrolls inside it). This is also the drag-out
-    /// judgement's exit rect: the icon's centre
-    /// crossing it by the drag margin, held a beat,
-    /// lets the icon out — the whole screen used to
-    /// count as inside, so an icon had to be carried
-    /// to the screen's edge and held there.
-    private var folderContentRect: CGRect {
-        let height = 68 + folderContentHeight(count: folderGeometryCount)
-        return CGRect(x: pagePadding, y: folderBlockTop,
-                      width: CGFloat(columns) * cellWidth,
-                      height: min(height,
-                                  max(screenSize.height - folderBlockTop
-                                      - layout.dockInset, 0)))
-    }
+    /// The panel itself: also the drag-out exit rect.
+    private var folderContentRect: CGRect { folderPanelRect }
 
-    /// How tall the folder's icons stand at four
-    /// columns: whole rows at the desktop pitch.
+    /// How tall the folder's icons stand at three
+    /// columns (inside the panel's padding).
     private func folderContentHeight(count: Int) -> CGFloat {
-        let rows = max((count + columns - 1) / columns, 1)
-        return CGFloat(rows - 1) * layout.rowPitch + cellHeight
+        let rows = max((count + folderColumns - 1)
+                       / folderColumns, 1)
+        return CGFloat(rows - 1) * folderRowPitch
+            + folderCellHeight
     }
 
     /// Whether a drag is still inside the open
@@ -4360,8 +4443,10 @@ struct LCAppGridView: View {
                                   scrolled: Bool = false) -> CGPoint {
         let first = folderFirstIconCenter
         return CGPoint(
-            x: first.x + CGFloat(index % columns) * cellWidth,
-            y: first.y + CGFloat(index / columns) * layout.rowPitch
+            x: first.x + CGFloat(index % folderColumns)
+                * folderCellWidth,
+            y: first.y + CGFloat(index / folderColumns)
+                * folderRowPitch
                 - (scrolled ? hoverBox.folderScrollOffset : 0))
     }
 
@@ -4411,11 +4496,12 @@ struct LCAppGridView: View {
             return folderHoverIndex
         }
         let first = folderFirstIconCenter
-        let column = min(max(Int(((location.x - first.x) / cellWidth).rounded()), 0),
-                         columns - 1)
+        let column = min(max(Int(((location.x - first.x)
+                                  / folderCellWidth).rounded()), 0),
+                         folderColumns - 1)
         let row = max(Int(((location.y + hoverBox.folderScrollOffset
-                            - first.y) / layout.rowPitch).rounded()), 0)
-        return min(row * columns + column, maxIndex)
+                            - first.y) / folderRowPitch).rounded()), 0)
+        return min(row * folderColumns + column, maxIndex)
     }
 
     /// The apps the folder's grid shows: the folder's
@@ -4531,18 +4617,16 @@ struct LCAppGridView: View {
             // appearing after the desktop is back.
             Color.clear
                 .frame(width: folderZoomedOut
-                           ? CGFloat(columns) * cellWidth + 24
-                           : tile.width,
+                           ? folderPanelRect.width : tile.width,
                        height: folderZoomedOut
-                           ? 68 + folderContentHeight(count: folderGeometryCount) + 28
-                           : tile.height)
+                           ? folderPanelRect.height : tile.height)
                 .lcFolderGlass(cornerRadius: folderZoomedOut
-                                   ? 36
+                                   ? 40
                                    : tile.width * LCHomeDesign.iconCornerFraction)
-                .position(x: folderZoomedOut ? screenSize.width / 2 : tile.midX,
+                .position(x: folderZoomedOut
+                              ? folderPanelRect.midX : tile.midX,
                           y: folderZoomedOut
-                              ? folderBlockTop + (68 + folderContentHeight(count: folderGeometryCount)) / 2
-                              : tile.midY)
+                              ? folderPanelRect.midY : tile.midY)
                 .animation(LCHomeDesign.folderZoom, value: folderZoomedOut)
                 .allowsHitTesting(false)
 
@@ -4585,14 +4669,15 @@ struct LCAppGridView: View {
                             folder: LCHomeFolder,
                             showsContent: Bool) -> some View {
         let contentHeight = folderContentHeight(count: members.count)
-        let availableHeight = max(folderContentRect.maxY - folderGridTop,
-                                  cellHeight)
+        let availableHeight = max(folderPanelRect.maxY
+                                  - folderPanelPadding - folderGridTop,
+                                  folderCellHeight)
         let frameHeight = min(contentHeight, availableHeight)
         return ScrollView {
             LazyVGrid(
-                columns: Array(repeating: GridItem(.fixed(cellWidth), spacing: 0),
-                               count: columns),
-                spacing: layout.rowPitch - cellHeight
+                columns: Array(repeating: GridItem(.fixed(folderCellWidth), spacing: 0),
+                               count: folderColumns),
+                spacing: folderRowPitch - folderCellHeight
             ) {
                 ForEach(Array(members.enumerated()),
                         id: \.element.id) { index, member in
@@ -4601,11 +4686,11 @@ struct LCAppGridView: View {
                         case .app(let app):
                             folderAppCell(app, folder: folder,
                                           index: index,
-                                          cellWidth: cellWidth)
+                                          cellWidth: folderCellWidth)
                         case .settings:
                             folderSettingsCell(folder: folder,
                                                index: index,
-                                               cellWidth: cellWidth)
+                                               cellWidth: folderCellWidth)
                         }
                     }
                     .id(member.id)
@@ -4614,7 +4699,8 @@ struct LCAppGridView: View {
             // The desktop's own side padding, so the
             // first icon's centre lands exactly on
             // folderFirstIconCenter.
-            .padding(.horizontal, pagePadding)
+            .padding(.horizontal,
+                     folderPanelRect.minX + folderPanelPadding)
             .background {
                 // The scroll offset, for the slot
                 // judgement past a screenful: the
@@ -4708,7 +4794,7 @@ struct LCAppGridView: View {
                     && dragCoordinator.source.folderID != nil
                 let stagger = Double(min(index, 8)) * 0.012
                 VStack(spacing: LCHomeDesign.labelSpacing) {
-                    memberArtwork(member, size: layout.iconSize)
+                    memberArtwork(member, size: folderIconSize)
                     Text(member.app?.displayName
                          ?? "lc.tabView.settings".loc)
                         .font(.system(size: LCHomeDesign.labelFontSize,
@@ -4726,11 +4812,13 @@ struct LCAppGridView: View {
                             .delay(folderZoomedOut ? 0.08 + stagger : 0),
                                    value: folderZoomedOut)
                 }
-                .frame(width: cellWidth, height: cellHeight, alignment: .top)
+                .frame(width: folderCellWidth,
+                       height: folderCellHeight, alignment: .top)
                 .scaleEffect(folderZoomedOut ? 1 : start.scale,
                              anchor: UnitPoint(
                                 x: 0.5,
-                                y: layout.iconSize / 2 / cellHeight))
+                                y: folderIconSize / 2
+                                    / folderCellHeight))
                 .opacity(showsContent || folderLetOutHidden || isDragged
                          || folderZoomFadingOut
                          || (index >= onTileCount && !folderZoomedOut) ? 0 : 1)
@@ -4740,7 +4828,7 @@ struct LCAppGridView: View {
                 .animation(.easeOut(duration: 0.13),
                            value: folderLetOutHidden)
                 .position(x: center.x,
-                          y: center.y - layout.iconSize / 2 + cellHeight / 2)
+                          y: center.y - folderIconSize / 2 + folderCellHeight / 2)
                 // Opening, each icon follows the one
                 // before it; shrinking home they travel
                 // together, so they land together.
@@ -4778,7 +4866,7 @@ struct LCAppGridView: View {
                         + column * (large.quadrant + large.spacing),
                     y: tile.minY + large.insetY + large.quadrant / 2
                         + row * (large.quadrant + large.spacing)),
-                    large.quadrant / layout.iconSize)
+                    large.quadrant / folderIconSize)
             }
             if index < 7 {
                 let clusterIndex = index - 3
@@ -4795,10 +4883,10 @@ struct LCAppGridView: View {
                     y: clusterY + large.clusterMini / 2
                         + row * (large.clusterMini
                                  + large.clusterSpacing)),
-                    large.clusterMini / layout.iconSize)
+                    large.clusterMini / folderIconSize)
             }
             return (CGPoint(x: tile.midX, y: tile.midY),
-                    large.clusterMini / layout.iconSize)
+                    large.clusterMini / folderIconSize)
         }
         if index < 9 {
             let column = CGFloat(index % 3)
@@ -4808,10 +4896,10 @@ struct LCAppGridView: View {
                     + column * (mini + gap),
                 y: tile.minY + tileInsetY + mini / 2
                     + row * (mini + gap)),
-                mini / layout.iconSize)
+                mini / folderIconSize)
         }
         return (CGPoint(x: tile.midX, y: tile.midY),
-                mini / layout.iconSize)
+                mini / folderIconSize)
     }
 
     /// The folder's name over its content: plain
@@ -4889,12 +4977,12 @@ struct LCAppGridView: View {
         )
         return LCAppGridCell(
             app: app,
-            iconSize: layout.iconSize,
+            iconSize: folderIconSize,
             darkModeIcon: darkModeIcon,
             actions: cellActions,
             isEditMode: folderEditing,
             isJiggling: folderEditing && !isDragging && !folderRenaming,
-            minusLeading: (folderCellWidth - layout.iconSize) / 2 - 8,
+            minusLeading: (folderCellWidth - folderIconSize) / 2 - 8,
             // Dragging out of its long-press menu picks
             // the icon up into edit mode inside the
             // folder, as on the desktop; carried past
@@ -4907,7 +4995,7 @@ struct LCAppGridView: View {
             },
             onUninstall: { runUninstallFlow(app) }
         )
-        .frame(width: folderCellWidth, height: cellHeight)
+        .frame(width: folderCellWidth, height: folderCellHeight)
         // The dragged icon is the ghost above
         // everything; its place stands empty while the
         // neighbors slide to make room at the hovered
@@ -4960,9 +5048,12 @@ struct LCAppGridView: View {
         }
         guard preview != index else { return .zero }
         return CGSize(
-            width: CGFloat(preview % columns - index % columns) * cellWidth,
-            height: CGFloat(preview / columns - index / columns)
-                * layout.rowPitch)
+            width: CGFloat(preview % folderColumns
+                           - index % folderColumns)
+                * folderCellWidth,
+            height: CGFloat(preview / folderColumns
+                            - index / folderColumns)
+                * folderRowPitch)
     }
 
     /// Settings inside the open folder: the same
@@ -4981,7 +5072,7 @@ struct LCAppGridView: View {
                 || dragEnteredFolderID == folder.id)
         let content = VStack(spacing: LCHomeDesign.labelSpacing) {
             LCGridSettingsIconHost(
-                iconSize: layout.iconSize,
+                iconSize: folderIconSize,
                 darkModeIcon: darkModeIcon,
                 isEditMode: folderEditing,
                 menuDragItemID: "settings",
@@ -4995,13 +5086,13 @@ struct LCAppGridView: View {
                     let center = folderSlotCenter(index: index,
                                                   scrolled: true)
                     openSettings(from: CGRect(
-                        x: center.x - layout.iconSize / 2,
-                        y: center.y - layout.iconSize / 2,
-                        width: layout.iconSize,
-                        height: layout.iconSize))
+                        x: center.x - folderIconSize / 2,
+                        y: center.y - folderIconSize / 2,
+                        width: folderIconSize,
+                        height: folderIconSize))
                 },
                 onEnterEditMode: { actions.onEnterEditMode() })
-                .frame(width: layout.iconSize, height: layout.iconSize)
+                .frame(width: folderIconSize, height: folderIconSize)
                 .opacity(isSettingsIconHidden ? 0 : 1)
                 .animation(nil, value: isSettingsIconHidden)
             Text("lc.tabView.settings".loc)
@@ -5016,8 +5107,8 @@ struct LCAppGridView: View {
         .accessibilityAddTraits(.isButton)
         return content
             .lcHomeJiggle(isActive: folderEditing && !isDragging,
-                          seed: 7, tileHeight: layout.iconSize)
-            .frame(width: folderCellWidth, height: cellHeight)
+                          seed: 7, tileHeight: folderIconSize)
+            .frame(width: folderCellWidth, height: folderCellHeight)
             .opacity(isDragging ? 0 : 1)
             .animation(nil, value: isDragging)
             .offset(folderPreviewOffset(index: index, folder: folder))
@@ -5777,8 +5868,15 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                 willEndFor configuration: UIContextMenuConfiguration,
                                 animator: UIContextMenuInteractionAnimating?) {
-        inMenu = false
-        applyDim()
+        // Lift the dim only after the dismiss flight
+        // lands: clearing it at willEnd repainted the
+        // real tile under the returning preview and
+        // the tile jittered as the menu closed.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            [weak self] in
+            self?.inMenu = false
+            self?.applyDim()
+        }
     }
 
     private func targetedPreview(reuseCached: Bool = false) -> UITargetedPreview {
@@ -5807,9 +5905,18 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             // The SwiftUI tile under this host, as it
             // stands (glass, minis, clock hands and
             // all), lifted in its own rounded shape.
+            // Lifted larger than the tile, as the
+            // home screen lifts a held icon: the
+            // snapshot preview at tile size read as
+            // no magnification at all.
+            let lift: CGFloat = 1.12
             let preview = UIImageView(image: image)
-            preview.frame = CGRect(origin: .zero, size: tileSize)
-            preview.layer.cornerRadius = tileCornerRadius
+            preview.contentMode = .scaleToFill
+            preview.frame = CGRect(
+                origin: .zero,
+                size: CGSize(width: tileSize.width * lift,
+                             height: tileSize.height * lift))
+            preview.layer.cornerRadius = tileCornerRadius * lift
             preview.layer.cornerCurve = .continuous
             preview.clipsToBounds = true
             let frameInWindow = convert(bounds, to: window)
@@ -5849,17 +5956,15 @@ final class LCGridIconHostView: UIView, UIContextMenuInteractionDelegate, UIDrag
             UIBezierPath(roundedRect: CGRect(origin: .zero,
                                              size: tileSize),
                          cornerRadius: tileCornerRadius).addClip()
-            // Crop 2pt inside the tile so the glass
-            // rim is not baked into the lift as a ring;
-            // the slight stretch is invisible.
-            let inset: CGFloat = 2
-            context.cgContext.translateBy(x: inset, y: inset)
-            context.cgContext.scaleBy(
-                x: tileSize.width / max(tileSize.width - inset * 2, 1),
-                y: tileSize.height / max(tileSize.height - inset * 2, 1))
+            // Exact crop, no inset stretch: the
+            // stretched snapshot shifted its contents
+            // against the real tile at handover and
+            // the tile jittered as the menu closed.
+            // The ring is handled by the empty
+            // shadowPath + visiblePath clip.
             context.cgContext.translateBy(
-                x: -(frameInWindow.minX + inset),
-                y: -(frameInWindow.minY + inset))
+                x: -frameInWindow.minX,
+                y: -frameInWindow.minY)
             window.drawHierarchy(in: window.bounds,
                                  afterScreenUpdates: false)
         }

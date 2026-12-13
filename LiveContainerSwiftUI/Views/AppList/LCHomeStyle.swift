@@ -85,7 +85,7 @@ enum LCHomeDesign {
     static let folderMiniSize = 13.0
     static let folderMiniGap = 3.0
     static let folderCornerRatio = 40.0 / 64.0
-    static let folderTitleSize = 34.0
+    static let folderTitleSize = 38.0
     static let folderDim = 0.3
     static let folderGlassRim = Color.white.opacity(0.16)
     static let folderGlassRimWidth = 0.75
@@ -2362,10 +2362,14 @@ private final class LCSettingsZoomModel: ObservableObject {
         isClosing = true
         isEdgeDragging = false
         isDownDragging = false
-        if let refreshed = iconFrameProvider?() {
-            iconFrame = refreshed
-            onIconFrameChanged?(refreshed)
-        }
+        // No frame refresh on close: while Settings
+        // is open the icon layer stands scaled 0.90,
+        // so the reported frame is the scaled one —
+        // refreshing shrank the panel to a place
+        // offset toward screen centre, then the
+        // layer unscaled and the icon jumped. The
+        // opening frame (unscaled, or the folder
+        // slot it grew from) is where it lands.
         isSettledOpen = false
         settleWorkItem?.cancel()
         settleWorkItem = nil
@@ -2403,7 +2407,7 @@ private final class LCSettingsZoomModel: ObservableObject {
                 self.onIconHiddenChange?(false)
             }
             iconUnhideWorkItem = unhide
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.60,
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.66,
                                           execute: unhide)
         }
         let work = DispatchWorkItem { [weak self] in
