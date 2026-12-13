@@ -27,10 +27,17 @@ struct SettingsPageMargins: ViewModifier {
                 .contentMargins(.leading, margins.map { CGFloat($0.leading) }, for: .scrollContent)
                 .contentMargins(.trailing, margins.map { CGFloat($0.trailing) }, for: .scrollContent)
                 .contentMargins(.top, SettingsDesign.uiKitPageTopMargin, for: .scrollContent)
-                .onGeometryChange(for: Double.self) { proxy in
-                    proxy.size.width
-                } action: { width in
-                    self.width = width
+                // onGeometryChange is iOS 18; the deployment target is
+                // 17.5, so measure with a background GeometryReader,
+                // which reports the same width on every version.
+                .background {
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { width = proxy.size.width }
+                            .onChange(of: proxy.size.width) { newWidth in
+                                width = newWidth
+                            }
+                    }
                 }
                 .environment(\.isSettingsPageSpacedAsUIKit, true)
         } else {

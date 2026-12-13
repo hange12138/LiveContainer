@@ -6,6 +6,17 @@
 import SwiftUI
 import UIKit
 
+extension UIImage {
+    /// The Settings app's graphic icon of `type`, `size` points square.
+    /// The fork has no IconServices graphic-icon route (its
+    /// IconServices code draws app icons from bundles), so this
+    /// returns nil and SettingsIcon draws its own colored tile, as
+    /// it does where the system has none.
+    static func graphicIcon(ofType type: String, size: Double, dark: Bool) -> UIImage? {
+        nil
+    }
+}
+
 /// The icons the Settings app draws beside its rows, which zContainer's rows
 /// show where the Settings app has one for the same thing: IconServices'
 /// graphic icons, such as com.apple.graphic-icon.gear for General, drawn by

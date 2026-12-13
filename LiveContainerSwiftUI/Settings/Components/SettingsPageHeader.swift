@@ -36,16 +36,9 @@ struct SettingsPageHeader<Icon: View>: View {
     }
 }
 
-extension SettingsPageHeader where Icon == SettingsIcon {
-    /// The card at the top of one of Settings' own pages, with the icon of
-    /// its row.
-    init(page: SettingsPage, detail: String) {
-        let icon = page.rowIcon
-        self.init(title: page.title, detail: detail) {
-            SettingsIcon(systemImage: icon?.systemImage ?? "gear", color: icon?.color ?? .gray, graphicIcon: icon?.graphicIcon, size: SettingsDesign.pageHeaderIconSize)
-        }
-    }
-}
+// The zc Settings root's page type (SettingsPage) was not transplanted
+// with these components, so there is no page-based header initializer;
+// pages pass their title, detail and icon directly.
 
 extension SettingsPageHeader where Icon == SettingsAppIcon {
     /// The card at the top of an app's page, with the app's icon.
