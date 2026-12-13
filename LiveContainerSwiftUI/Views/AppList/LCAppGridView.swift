@@ -185,6 +185,7 @@ final class LCHomeDragHoverBox: ObservableObject {
     /// edit mode: the tap that same touch's release
     /// fires must not exit it again at once.
     var blankEditEnteredAt: Date?
+    var blankPressEnteredEdit = false
 }
 
 struct LCAppGridView: View {
@@ -920,13 +921,21 @@ struct LCAppGridView: View {
     private var blankDesktopLayer: some View {
         Color.clear
             .contentShape(Rectangle())
-            .onLongPressGesture(minimumDuration: 0.5) {
+            .onLongPressGesture(minimumDuration: 0.5, perform: {
                 if !isEditMode, openFolderID == nil {
                     UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                    hoverBox.blankEditEnteredAt = Date()
+                    hoverBox.blankPressEnteredEdit = true
                     onEnterEditMode()
                 }
-            }
+            }, onPressingChanged: { pressing in
+                // Guard from release, not entry: holding
+                // past the window then releasing fired
+                // the tap and exited at once.
+                if !pressing, hoverBox.blankPressEnteredEdit {
+                    hoverBox.blankPressEnteredEdit = false
+                    hoverBox.blankEditEnteredAt = Date()
+                }
+            })
             .onTapGesture {
                 // The release of the long press that
                 // just entered edit mode also fires
@@ -2642,9 +2651,15 @@ struct LCAppGridView: View {
                 }
             }
             .onChanged { value in
-                guard case .second(true, let drag?) = value else {
+                guard case .second(true, let dragOpt) = value else {
                     return
                 }
+                // Stationary hold: second may carry nil
+                // drag; pick up at icon centre so scroll
+                // disables before first movement.
+                let dragLocation = dragOpt?.location
+                    ?? visualCenter(index: index, page: page)
+                let dragStart = dragOpt?.startLocation ?? dragLocation
                 // A touch that starts on the resize arc
                 // belongs to the arc (its gesture is
                 // simultaneous so it hears it too); the
@@ -2655,7 +2670,7 @@ struct LCAppGridView: View {
                 if dragCoordinator.draggingItemID != item.id,
                    resizeSession != nil
                     || isResizeArcTouch(item: item,
-                                        location: drag.startLocation) {
+                                        location: dragStart) {
                     return
                 }
                 if dragCoordinator.draggingItemID != item.id {
@@ -2675,23 +2690,23 @@ struct LCAppGridView: View {
                     hoverBox.pickedUpItemID = item.id
                     hoverBox.pickedUpAt = Date()
                     dragCoordinator.begin(itemID: item.id, source: .desktop,
-                                          location: drag.location,
+                                          location: dragLocation,
                                           iconCenter: visualCenter(index: index, page: page))
                     updateDragHover(at: dragCoordinator.location)
                 } else {
-                    dragCoordinator.update(location: drag.location)
+                    dragCoordinator.update(location: dragLocation)
                     queueDragHover(at: dragCoordinator.location)
                 }
             }
             .onEnded { value in
-                guard case .second(true, let drag?) = value,
+                guard case .second(true, let dragOpt) = value,
                       dragCoordinator.draggingItemID == item.id,
                       dragCoordinator.source == .desktop else {
                     return
                 }
                 dragEndedNormally = true
                 hoverBox.pickedUpAt = Date()
-                dragCoordinator.end(location: drag.location)
+                dragCoordinator.end(location: dragOpt?.location ?? dragCoordinator.location)
             }
     }
 
@@ -4391,8 +4406,11 @@ struct LCAppGridView: View {
         let column = min(max(Int(((location.x - first.x)
                                   / folderCellWidth).rounded()), 0),
                          folderColumns - 1)
-        let row = max(Int(((location.y + hoverBox.folderScrollOffset
-                            - first.y) / folderRowPitch).rounded()), 0)
+        // Clamp to visible page rows: no edge paging
+        // inside folder yet, unclamped row pushed the
+        // preview onto an unseen page.
+        let row = min(max(Int(((location.y + hoverBox.folderScrollOffset
+                            - first.y) / folderRowPitch).rounded()), 0), 2)
         return min(folderPage * 9 + row * folderColumns + column, maxIndex)
     }
 
@@ -5060,9 +5078,12 @@ struct LCAppGridView: View {
                 }
             }
             .onChanged { value in
-                guard case .second(true, let drag?) = value else {
+                guard case .second(true, let dragOpt) = value else {
                     return
                 }
+                let dragLocation = dragOpt?.location ?? folderSlotCenter(
+                    index: folder.appIDs.firstIndex(of: memberID) ?? 0,
+                    scrolled: true)
                 if dragCoordinator.draggingItemID != itemID {
                     // Freeze the centred geometry's
                     // count for this drag.
@@ -5072,7 +5093,7 @@ struct LCAppGridView: View {
                     dragCoordinator.begin(
                         itemID: itemID,
                         source: .folder(folder.id),
-                        location: drag.location,
+                        location: dragLocation,
                         iconCenter: folderSlotCenter(
                             index: folder.appIDs.firstIndex(of: memberID) ?? 0,
                             scrolled: true))
@@ -5087,18 +5108,18 @@ struct LCAppGridView: View {
                     // move judges — not the raw finger.
                     updateDragHover(at: dragCoordinator.location)
                 } else {
-                    dragCoordinator.update(location: drag.location)
+                    dragCoordinator.update(location: dragLocation)
                     queueDragHover(at: dragCoordinator.location)
                 }
             }
             .onEnded { value in
-                guard case .second(true, let drag?) = value,
+                guard case .second(true, let dragOpt) = value,
                       dragCoordinator.draggingItemID == itemID else {
                     return
                 }
                 folderDragEndedNormally = true
                 hoverBox.pickedUpAt = Date()
-                dragCoordinator.end(location: drag.location)
+                dragCoordinator.end(location: dragOpt?.location ?? dragCoordinator.location)
             }
     }
 

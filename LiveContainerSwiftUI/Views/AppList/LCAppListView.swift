@@ -164,6 +164,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // whether the search pill is showing its page
     // dots because the pages just moved.
     @StateObject private var homeDragCoordinator = LCHomeDragCoordinator()
+    @GestureState private var dockDragTouchActive = false
+    @State private var dockDragEndedNormally = false
     @State private var pillDotsWorkItem: DispatchWorkItem?
     /// A swipe's offset and fractional page: written
     /// by the grid's page swipe, observed only by
@@ -919,6 +921,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // the swipe settle's initial velocity.
             showPillDots()
         }
+        .onChange(of: dockDragTouchActive) { active in
+            // Dock drag cancelled by the system never
+            // reaches onEnded; resolve where it stood
+            // so isDragging/scroll-lock cannot stick.
+            if !active {
+                if dockDragEndedNormally {
+                    dockDragEndedNormally = false
+                } else if homeDragCoordinator.isDragging,
+                          homeDragCoordinator.landing == nil,
+                          homeDragCoordinator.source == .dock {
+                    homeDragCoordinator.end(
+                        location: homeDragCoordinator.location)
+                }
+            }
+        }
         .onChange(of: isHomeEditMode) { editing in
             if !editing {
                 // Wholly empty pages close up when edit
@@ -1504,7 +1521,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         .highPriorityGesture(
             DragGesture(minimumDistance: 4, coordinateSpace: .global)
+                .updating($dockDragTouchActive) { _, active, _ in
+                    active = true
+                }
                 .onChanged { value in
+                    // Second touch must not steal/end the
+                    // drag already in hand.
+                    if let current = homeDragCoordinator.draggingItemID,
+                       current != item.id,
+                       homeDragCoordinator.landing == nil {
+                        return
+                    }
                     if homeDragCoordinator.draggingItemID != item.id {
                         homeDragCoordinator.begin(
                             itemID: item.id, source: .dock, location: value.location,
@@ -1520,6 +1547,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     homeDragCoordinator.notifyHover()
                 }
                 .onEnded { value in
+                    guard homeDragCoordinator.draggingItemID == item.id,
+                          homeDragCoordinator.source == .dock else {
+                        return
+                    }
+                    dockDragEndedNormally = true
                     homeDragCoordinator.end(location: value.location)
                 },
             including: isHomeEditMode ? .all : .none
