@@ -206,6 +206,39 @@ struct LCHomeLanding: Equatable {
     var intoDock = false
 }
 
+/// The dragged icon's place under the finger, on its
+/// own observable object: it changes every frame of a
+/// drag, and only the ghost view observes it. While it
+/// was a @Published on the drag coordinator, every
+/// frame invalidated every view observing the
+/// coordinator — the whole list and grid trees
+/// re-evaluated their bodies per finger move, which
+/// was the make-way stutter. The coordinator below
+/// publishes only discrete state (which icon, what it
+/// hovers, the landing), so those trees re-render
+/// when something actually changes, not per frame.
+final class LCHomeGhostModel: ObservableObject {
+    @Published private(set) var location: CGPoint = .zero
+
+    func set(_ location: CGPoint) {
+        if self.location != location {
+            self.location = location
+        }
+    }
+}
+
+/// A page swipe's continuous values, likewise apart:
+/// the pages' offset while the finger pulls and the
+/// fractional page the search pill's dots cross-fade
+/// by. Only the pages row and the pill host observe
+/// this, so a swipe re-renders those two small views
+/// per frame instead of the list and grid trees that
+/// used to carry both values as @State.
+final class LCHomePagingModel: ObservableObject {
+    @Published var offset: CGFloat = 0
+    @Published var progress: Double = 0
+}
+
 /// The one icon being dragged in edit mode, shared by
 /// the desktop pages and the Dock: whichever side
 /// picked the icon up feeds the finger's place here,
@@ -217,7 +250,26 @@ struct LCHomeLanding: Equatable {
 final class LCHomeDragCoordinator: ObservableObject {
     @Published private(set) var draggingItemID: String?
     @Published private(set) var source: LCHomeDragSource = .desktop
-    @Published private(set) var location: CGPoint = .zero
+    /// The ghost's place, observed by the ghost view
+    /// alone (see LCHomeGhostModel). Read through
+    /// `location` where the current place is needed
+    /// for judgement; that read publishes nothing.
+    let ghost = LCHomeGhostModel()
+    var location: CGPoint { ghost.location }
+    /// The grid's hover judgement, registered by the
+    /// grid while it is on screen. The Dock's and the
+    /// menu drop's gestures live outside the grid, so
+    /// they feed the finger here and this calls the
+    /// grid directly from their onChanged — the hover
+    /// is worked out in the gesture, not from an
+    /// onChange of a per-frame published location.
+    /// Cleared when the grid leaves the screen, so
+    /// the registration never outlives it.
+    var onHoverLocation: ((CGPoint) -> Void)?
+
+    func notifyHover() {
+        onHoverLocation?(location)
+    }
     /// Icon centre minus finger at pickup (old zc's
     /// grabOffset): location is always the dragged
     /// icon's centre, so grabbing an icon by its edge
@@ -295,8 +347,8 @@ final class LCHomeDragCoordinator: ObservableObject {
         grabOffset = iconCenter.map {
             CGSize(width: $0.x - location.x, height: $0.y - location.y)
         } ?? .zero
-        self.location = CGPoint(x: location.x + grabOffset.width,
-                                y: location.y + grabOffset.height)
+        ghost.set(CGPoint(x: location.x + grabOffset.width,
+                          y: location.y + grabOffset.height))
         dockHoverIndex = nil
         folderCandidateID = nil
         folderPreviewID = nil
@@ -305,8 +357,8 @@ final class LCHomeDragCoordinator: ObservableObject {
 
     func update(location: CGPoint) {
         guard landing == nil else { return }
-        self.location = CGPoint(x: location.x + grabOffset.width,
-                                y: location.y + grabOffset.height)
+        ghost.set(CGPoint(x: location.x + grabOffset.width,
+                          y: location.y + grabOffset.height))
     }
 
     func end(location: CGPoint) {

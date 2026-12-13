@@ -538,14 +538,17 @@ static CGFloat LCSplitRatio = 0.5;
 // its top a few points under the status bar's height, rather
 // than a whole status bar plus the floating offset down, so the
 // expanded capsule clears the app's own top bar. There the
-// capsule keeps zContainer's phone metrics — expanded
-// x=12, closed x=31.5, plus the leading safe area —
-// instead of aligning with the clock (54pt read too far
-// right on device). The expanded left edge echoes the
-// guest content margin (search field starts at 12), and
-// both states share centre x=52, so expanding morphs in
-// place. The split halves use the same place. Heights
-// are unchanged.
+// closed capsule keeps zContainer's phone metric x=31.5
+// (plus the leading safe area) instead of aligning with
+// the clock (54pt read too far right on device), and the
+// expanded capsule sits at x=17: zc's x=12 read too far
+// left against the guest's content once expanded, so it
+// steps 5pt right and 2pt down from the phone metrics —
+// its centre y then matches the closed capsule's, so
+// expanding morphs around the same height. The split
+// halves use the same x; the bottom half's y is not
+// stepped down (no status bar above it). The small
+// window's own origin (12, 10) is untouched.
 - (void)layoutTrafficLightsAnimated:(BOOL)animated {
     if (!self.lightsView) return;
     BOOL expanded = self.lightsExpanded;
@@ -556,24 +559,25 @@ static CGFloat LCSplitRatio = 0.5;
     if (fillsArea) {
         CGFloat windowTop = CGRectGetMinY([self.view convertRect:self.view.bounds toView:nil]);
         UIStatusBarManager *statusBar = self.view.window.windowScene.statusBarManager;
-        // Full screen and both split halves, zc's
-        // phone metrics: expanded x=12, closed x=31.5
-        // (same centre, 52), clear of the leading safe
-        // area. A maximized window counts wherever its
-        // frame's top sits — the safe-area inset can
-        // hold it below 1.
-        origin.x = (expanded ? 12 : 31.5) + self.view.safeAreaInsets.left;
+        // Full screen and both split halves: expanded
+        // x=17, closed x=31.5 (zc's phone metric),
+        // clear of the leading safe area. A maximized
+        // window counts wherever its frame's top sits
+        // — the safe-area inset can hold it below 1.
+        origin.x = (expanded ? 17 : 31.5) + self.view.safeAreaInsets.left;
         if (windowTop < 1 && statusBar && !statusBar.isStatusBarHidden) {
-            // Full screen / top half: the capsule sits
-            // 6pt higher than before (expanded top =
-            // status-bar height - 14, closed = height
-            // - 7), just under the clock without
-            // touching it. The drag strip keeps its
+            // Full screen / top half: expanded top =
+            // status-bar height - 12, closed = height
+            // - 7, just under the clock without
+            // touching it. The expanded capsule's
+            // centre (height + 4) then matches the
+            // closed one's, so the morph grows around
+            // one height. The drag strip keeps its
             // old clearance so its touch band does
             // not slide up under the status bar.
             CGFloat stripTop = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 8 : 1);
             statusBarClearance = MAX(stripTop - origin.y, 0);
-            origin.y = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 14 : 7);
+            origin.y = CGRectGetHeight(statusBar.statusBarFrame) - (expanded ? 12 : 7);
         } else if (self.snapSlot != 0 && windowTop >= 1) {
             // Bottom half of a split: no status bar
             // above it, so lift the capsule 4pt

@@ -19,6 +19,21 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+extension CGRect {
+    /// Whether two frames agree to within half a
+    /// point on every edge: the guard for frame
+    /// write-backs from layout, where storing every
+    /// reported frame in @State re-rendered the
+    /// whole desktop for sub-point moves.
+    func lcIsApproximatelyEqual(to other: CGRect,
+                                epsilon: CGFloat = 0.5) -> Bool {
+        abs(minX - other.minX) <= epsilon
+            && abs(minY - other.minY) <= epsilon
+            && abs(width - other.width) <= epsilon
+            && abs(height - other.height) <= epsilon
+    }
+}
+
 // MARK: - Metrics (old zc HomeDesign / HomePhoneLayout)
 
 enum LCHomeDesign {
@@ -456,6 +471,19 @@ private struct LCHomeFolderGlassView: UIViewRepresentable {
     let cornerRadius: CGFloat
     let isDark: Bool
 
+    /// What updateUIView last applied, so an update
+    /// that changes neither value touches the view
+    /// not at all: re-setting the corner
+    /// configuration on every SwiftUI update made
+    /// every folder tile's glass re-lay-out on
+    /// every desktop frame.
+    final class Coordinator {
+        var cornerRadius: CGFloat?
+        var isDark: Bool?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeUIView(context: Context) -> UIVisualEffectView {
         let view = UIVisualEffectView(effect: UIGlassEffect(style: .clear))
         view.isUserInteractionEnabled = false
@@ -463,8 +491,14 @@ private struct LCHomeFolderGlassView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UIVisualEffectView, context: Context) {
-        view.cornerConfiguration = .corners(radius: .fixed(cornerRadius))
-        view.overrideUserInterfaceStyle = isDark ? .dark : .light
+        if context.coordinator.cornerRadius != cornerRadius {
+            context.coordinator.cornerRadius = cornerRadius
+            view.cornerConfiguration = .corners(radius: .fixed(cornerRadius))
+        }
+        if context.coordinator.isDark != isDark {
+            context.coordinator.isDark = isDark
+            view.overrideUserInterfaceStyle = isDark ? .dark : .light
+        }
     }
 }
 
@@ -1385,6 +1419,18 @@ struct LCHomeSearchView: View {
         onClose()
     }
 
+    /// Epsilon-guarded frame write-back, as on the
+    /// desktop: layout reports every pass, and
+    /// storing each report re-rendered the search
+    /// grid for sub-point moves.
+    private func storeSearchIconFrame(_ frame: CGRect, for name: String) {
+        if let existing = searchIconFrames[name],
+           existing.lcIsApproximatelyEqual(to: frame) {
+            return
+        }
+        searchIconFrames[name] = frame
+    }
+
     private func searchHeader(_ title: String) -> some View {
         Text(title)
             .font(.system(size: 15, weight: .medium))
@@ -1418,9 +1464,14 @@ struct LCHomeSearchView: View {
                             // running window forward.
                             GeometryReader { geo in
                                 Color.clear
-                                    .onAppear { searchIconFrames[app.displayName] = geo.frame(in: .global) }
+                                    .onAppear {
+                                        storeSearchIconFrame(
+                                            geo.frame(in: .global),
+                                            for: app.displayName)
+                                    }
                                     .onChange(of: geo.frame(in: .global)) { frame in
-                                        searchIconFrames[app.displayName] = frame
+                                        storeSearchIconFrame(frame,
+                                                             for: app.displayName)
                                     }
                             }
                         }

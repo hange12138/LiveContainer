@@ -166,10 +166,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @StateObject private var homeDragCoordinator = LCHomeDragCoordinator()
     @State private var pillDotsVisible = false
     @State private var pillDotsWorkItem: DispatchWorkItem?
-    /// The pages' fractional place for the pill's
-    /// dots: follows the finger mid-swipe, settles
-    /// with the pages on release.
-    @State private var homePageProgress: Double = 0
+    /// A swipe's offset and fractional page: written
+    /// by the grid's page swipe, observed only by
+    /// the pages row and the pill host, so a swipe
+    /// frame re-renders neither this list nor the
+    /// grid. (It was @State here, and every frame of
+    /// every swipe re-evaluated both trees.)
+    @StateObject private var homePagingModel = LCHomePagingModel()
     // No Settings rebound state: the panel's one
     // close spring overshoots into a briefly
     // swollen gear and settles as the plain icon
@@ -729,24 +732,33 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     installingProgress: isInstalling ? installingProgress : nil,
                     installingIsDownloading: downloadHelper.isDownloading,
                     dragCoordinator: homeDragCoordinator,
+                    pagingModel: homePagingModel,
                     onOpenSettingsHome: { openSettingsFromHomeIcon() },
                     onPagingChanged: { paging in
+                        // Once at the swipe's lock and
+                        // once at its end: hold the dots
+                        // up while it runs, let them go
+                        // after. Per-frame values travel
+                        // through homePagingModel.
                         if paging {
-                            showPillDots()
-                        }
-                    },
-                    onPageProgressChanged: { progress in
-                        homePageProgress = progress
-                    },
-                    onPageSettle: { page in
-                        withAnimation(LCHomeDesign.pageSettle) {
-                            homePageProgress = Double(page)
+                            holdPillDots()
+                        } else {
+                            releasePillDots()
                         }
                     },
                     onFolderOpenChanged: { open in
                         isFolderOpen = open
                     },
                     onSettingsIconFrame: { frame in
+                        // Epsilon-guarded: the frame is
+                        // reported on every layout pass,
+                        // and writing @State for a
+                        // sub-point move re-rendered the
+                        // whole list for nothing.
+                        if let settingsIconFrame,
+                           settingsIconFrame.lcIsApproximatelyEqual(to: frame) {
+                            return
+                        }
                         settingsIconFrame = frame
                     }
                 )
@@ -848,17 +860,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // from the first move, so the icon is in hand
         // as the menu lets go of it.
         .onDrop(of: [LCHomeMenuDrag.typeIdentifier], delegate: menuDropDelegate)
-        .onChange(of: homePage) { page in
+        .onChange(of: homePage) { _ in
+            // The dots show for the turn. Their
+            // fractional place is the paging model's,
+            // settled by whoever turned the page (the
+            // swipe's velocity spring, an edge turn,
+            // a scrub, a clamp) — writing it again
+            // here under a plain spring would override
+            // the swipe settle's initial velocity.
             showPillDots()
-            // Keep the dots' fractional place with the
-            // page however it changed — an edge turn
-            // mid-drag, a clamp — settling under the
-            // same pageSettle the pages move with. (A
-            // swipe's own settle says the same thing;
-            // the two animations agree.)
-            withAnimation(LCHomeDesign.pageSettle) {
-                homePageProgress = Double(page)
-            }
         }
         .onChange(of: isHomeEditMode) { editing in
             if !editing {
@@ -886,10 +896,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .padding(.bottom, layout.dockInset)
         .transition(.opacity)
 
-        LCHomeSearchPill(
+        // The pill in its host, which alone observes
+        // the paging model's progress: the dots
+        // cross-fade per swipe frame without this
+        // list (or the Dock beside it) re-rendering.
+        LCHomePillHost(
+            paging: homePagingModel,
             pageCount: pageCount,
             currentPage: min(homePage, max(pageCount - 1, 0)),
-            pageProgress: homePageProgress,
             showsDots: isHomeEditMode || pillDotsVisible,
             tapOpensSearch: !isHomeEditMode,
             action: {
@@ -913,7 +927,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     UISelectionFeedbackGenerator().selectionChanged()
                     withAnimation(LCHomeDesign.pageSettle) {
                         homePage = page
-                        homePageProgress = Double(page)
+                        homePagingModel.progress = Double(page)
                     }
                 }
             }
@@ -946,8 +960,38 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     /// The page dots take the pill's place while the
     /// pages move and for a beat after, as on iOS.
+    /// Showing is guarded: re-assigning the visible
+    /// flag and rebuilding the hide timer on every
+    /// call (a page turn reports in several ways at
+    /// once) invalidated this list each time for no
+    /// change.
     func showPillDots() {
-        pillDotsVisible = true
+        if !pillDotsVisible {
+            pillDotsVisible = true
+        }
+        schedulePillDotsHide()
+    }
+
+    /// A swipe is running: dots up, and no hide
+    /// timer while it runs — a long pull must not
+    /// lose its dots mid-swipe.
+    func holdPillDots() {
+        if !pillDotsVisible {
+            pillDotsVisible = true
+        }
+        pillDotsWorkItem?.cancel()
+        pillDotsWorkItem = nil
+    }
+
+    /// The swipe ended: the dots linger a beat, then
+    /// the search pill comes back.
+    func releasePillDots() {
+        if pillDotsVisible {
+            schedulePillDotsHide()
+        }
+    }
+
+    private func schedulePillDotsHide() {
         pillDotsWorkItem?.cancel()
         let work = DispatchWorkItem {
             pillDotsVisible = false
@@ -977,16 +1021,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// over in the frame the ghost arrives.
     @ViewBuilder
     func dragGhost(layout: LCHomePhoneLayout, size: CGSize) -> some View {
+        // Looked up in tables built once for this
+        // ghost, not searched linearly per app: the
+        // folder tile alone used to scan the whole
+        // app list for each of its nine minis, on
+        // every list update while dragging.
         let itemID = homeDragCoordinator.draggingItemID
-        let item = (homeLayoutStore.items + homeLayoutStore.dockItems)
-            .first { $0.id == itemID }
+        let itemByID = Dictionary(
+            (homeLayoutStore.items + homeLayoutStore.dockItems)
+                .map { ($0.id, $0) },
+            uniquingKeysWith: { first, _ in first })
+        let appByID = Dictionary(
+            sortedApps.map { ($0.appInfo.relativeBundlePath ?? "", $0) },
+            uniquingKeysWith: { first, _ in first })
+        let item = itemID.flatMap { itemByID[$0] }
             ?? itemID.flatMap { id -> LCHomeLayoutItem? in
                 guard id.hasPrefix("app:") else { return nil }
                 return .app(String(id.dropFirst("app:".count)))
             }
-        let app = item?.appID.flatMap { appID in
-            sortedApps.first { $0.appInfo.relativeBundlePath == appID }
-        }
+        let app = item?.appID.flatMap { appByID[$0] }
         let title: String = {
             switch item {
             case .app:
@@ -999,12 +1052,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 return ""
             }
         }()
-        LCHomeDragGhost(
+        // The host alone observes the ghost's place:
+        // following the finger re-renders the ghost,
+        // not this list. The landing still arrives
+        // from the coordinator's discrete state.
+        return LCHomeGhostHost(
+            ghost: homeDragCoordinator.ghost,
             iconSize: layout.iconSize,
             cellWidth: layout.columnPitch(screenWidth: size.width),
             title: title,
-            center: homeDragCoordinator.landing?.center
-                ?? homeDragCoordinator.location,
             landing: homeDragCoordinator.landing
         ) {
             Group {
@@ -1021,9 +1077,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 case .folder(let folder):
                     LCHomeFolderTile(
-                        apps: folder.appIDs.compactMap { appID in
-                            sortedApps.first { $0.appInfo.relativeBundlePath == appID }
-                        },
+                        apps: folder.appIDs.compactMap { appByID[$0] },
                         iconSize: layout.iconSize, darkModeIcon: darkModeIcon)
                 case .settings:
                     LCHomeSettingsArtwork(size: layout.iconSize, isDark: darkModeIcon)
@@ -1092,6 +1146,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     // MARK: - Home-screen Dock
 
+    /// Apps by id, for the Dock and ghost lookups:
+    /// built once per use instead of scanning the
+    /// app list for every Dock slot.
+    var homeAppByID: [String: LCAppModel] {
+        Dictionary(sortedApps.map { ($0.appInfo.relativeBundlePath ?? "", $0) },
+                   uniquingKeysWith: { first, _ in first })
+    }
+
     /// The apps in the Dock, in Dock order — only
     /// those, for search's suggestions. The Dock is
     /// the user's own arrangement now (persisted in
@@ -1100,9 +1162,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// recent use, and a Dock app does not also stand
     /// on the desktop.
     var dockApps: [LCAppModel] {
-        homeLayoutStore.dockItems.compactMap { item in
-            guard let appID = item.appID else { return nil }
-            return sortedApps.first { $0.appInfo.relativeBundlePath == appID }
+        let byID = homeAppByID
+        return homeLayoutStore.dockItems.compactMap { item in
+            item.appID.flatMap { byID[$0] }
         }
     }
 
@@ -1123,10 +1185,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     private var dockSlots: [DockSlot] {
+        let visibleIDs = Set(sortedApps.compactMap {
+            $0.appInfo.relativeBundlePath
+        })
         var slots = homeLayoutStore.dockItems
             .filter { item in
                 item.isSettings
-                    || sortedApps.contains { $0.appInfo.relativeBundlePath == item.appID }
+                    || (item.appID.map { visibleIDs.contains($0) } ?? false)
             }
             .map { DockSlot.item($0) }
         if homeDragCoordinator.isDragging, let hover = homeDragCoordinator.dockHoverIndex {
@@ -1158,8 +1223,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// stands there until dragged back) and desktop
     /// icons drag in, up to four.
     func homeDock(layout: LCHomePhoneLayout) -> some View {
-        HStack(spacing: layout.dockPitch - layout.iconSize) {
-            ForEach(dockSlots) { slot in
+        // The slots and the app table once for the
+        // whole Dock: the animation value below used
+        // to recompute the slots a second time, and
+        // each icon searched the app list for itself.
+        let slots = dockSlots
+        let appByID = homeAppByID
+        return HStack(spacing: layout.dockPitch - layout.iconSize) {
+            ForEach(slots) { slot in
                 switch slot {
                 case .gap:
                     Color.clear
@@ -1169,7 +1240,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // open, leaving its Dock place empty
                     // as in old zc; opacity only, so the
                     // slot and its frame stay put.
-                    dockIcon(item, size: layout.iconSize)
+                    dockIcon(item, size: layout.iconSize,
+                             app: item.appID.flatMap { appByID[$0] })
                         .opacity(homeDragCoordinator.draggingItemID == item.id
                                  || (item.isSettings && sharedModel.showSettingsSheet)
                                  ? 0 : 1)
@@ -1186,7 +1258,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // aside ride reflow, the desktop's own
         // make-room curve — the Dock is not special.
         .animation(LCHomeDesign.reflow,
-                   value: dockSlots.map { $0.id })
+                   value: slots.map { $0.id })
+    }
+
+    /// Remembers a Dock icon's window frame,
+    /// epsilon-guarded: layout reports it on every
+    /// pass, and writing @State for a sub-point move
+    /// re-rendered the whole list for nothing. Half
+    /// a point of staleness is invisible to the
+    /// Settings zoom and the drag pickup that read it.
+    func storeDockIconFrame(_ frame: CGRect, for itemID: String) {
+        if let existing = dockIconFrames[itemID],
+           existing.lcIsApproximatelyEqual(to: frame) {
+            return
+        }
+        dockIconFrames[itemID] = frame
     }
 
     /// One Dock icon: an app or Settings. An app
@@ -1203,10 +1289,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// neither does a shared app), tapping it runs
     /// the same uninstall flow as the desktop's.
     @ViewBuilder
-    func dockIcon(_ item: LCHomeLayoutItem, size: CGFloat) -> some View {
-        let app = item.appID.flatMap { appID in
-            sortedApps.first { $0.appInfo.relativeBundlePath == appID }
-        }
+    func dockIcon(_ item: LCHomeLayoutItem, size: CGFloat,
+                  app: LCAppModel?) -> some View {
         // A full Dock swaps on drop, but the slot it
         // would swap with wears no highlight of its
         // own: no scale, no shadow — the ghost over
@@ -1259,10 +1343,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             GeometryReader { geo in
                 Color.clear
                     .onAppear {
-                        dockIconFrames[item.id] = geo.frame(in: .global)
+                        storeDockIconFrame(geo.frame(in: .global),
+                                           for: item.id)
                     }
                     .onChange(of: geo.frame(in: .global)) { frame in
-                        dockIconFrames[item.id] = frame
+                        storeDockIconFrame(frame, for: item.id)
                     }
             }
         }
@@ -1278,6 +1363,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     } else {
                         homeDragCoordinator.update(location: value.location)
                     }
+                    // The grid judges the hover, fed
+                    // directly from this gesture — the
+                    // Dock route of the shared drag.
+                    homeDragCoordinator.notifyHover()
                 }
                 .onEnded { value in
                     homeDragCoordinator.end(location: value.location)
@@ -2722,6 +2811,63 @@ extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
 }
 
+/// The ghost with its place: the only view that
+/// observes the ghost model, so following the
+/// finger re-renders this and nothing above it.
+/// Everything else about the ghost (which icon,
+/// its name, the landing) is discrete and arrives
+/// as values from the list.
+struct LCHomeGhostHost<Icon: View>: View {
+    @ObservedObject var ghost: LCHomeGhostModel
+    let iconSize: CGFloat
+    let cellWidth: CGFloat
+    let title: String
+    let landing: LCHomeLanding?
+    @ViewBuilder let icon: () -> Icon
+
+    var body: some View {
+        LCHomeDragGhost(
+            iconSize: iconSize,
+            cellWidth: cellWidth,
+            title: title,
+            center: landing?.center ?? ghost.location,
+            landing: landing
+        ) {
+            icon()
+        }
+    }
+}
+
+/// The search pill with the pages' fractional
+/// place: the only view that observes the paging
+/// model's progress, so the dots cross-fade per
+/// swipe frame without the list or Dock
+/// re-rendering. The rest of the pill's state is
+/// discrete and arrives as values.
+struct LCHomePillHost: View {
+    @ObservedObject var paging: LCHomePagingModel
+    let pageCount: Int
+    let currentPage: Int
+    let showsDots: Bool
+    let tapOpensSearch: Bool
+    let action: () -> Void
+    var onLongHold: (() -> Void)? = nil
+    var onScrubPage: ((Int) -> Void)? = nil
+
+    var body: some View {
+        LCHomeSearchPill(
+            pageCount: pageCount,
+            currentPage: currentPage,
+            pageProgress: paging.progress,
+            showsDots: showsDots,
+            tapOpensSearch: tapOpensSearch,
+            action: action,
+            onLongHold: onLongHold,
+            onScrubPage: onScrubPage
+        )
+    }
+}
+
 /// The dragged icon as it follows the finger and
 /// flies to its place (old zc HomeLiftedIconCopy):
 /// laid out like the cell it stands in for — icon
@@ -2864,6 +3010,11 @@ struct LCHomeMenuDropDelegate: DropDelegate {
         } else {
             coordinator.update(location: location)
         }
+        // The grid judges the hover, fed directly
+        // from the drop's move — the menu route of
+        // the shared drag, like the desktop, folder
+        // and Dock gestures feed theirs.
+        coordinator.notifyHover()
     }
 
     private func finish(_ location: CGPoint) {
