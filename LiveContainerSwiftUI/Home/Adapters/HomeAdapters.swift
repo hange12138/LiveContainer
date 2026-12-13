@@ -54,7 +54,7 @@ private struct AppShortcutPresenter: ViewModifier {
             }
             .fullScreenCover(isPresented: $isShowingSafari) {
                 if let safariURL {
-                    SafariView(url: safariURL)
+                    SafariView(url: .constant(safariURL))
                 }
             }
     }

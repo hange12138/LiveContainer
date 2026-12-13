@@ -36,7 +36,7 @@ struct HomeSearchView: View {
     /// Spotlight's does, and on iPad the Home button goes.
     @State private var isKeyboardUp = false
     /// How tall the sections in iPad's panel are, for the panel to fit them.
-    @State private var padSectionsHeight = 0.0
+    @State private var padSectionsHeight: CGFloat = 0
 
     var body: some View {
         Group {
@@ -122,7 +122,7 @@ struct HomeSearchView: View {
             ZStack(alignment: .top) {
                 closesOnTap
 
-                padPanel(columns: columns, sectionsHeight: max(min(padSectionsHeight, sectionsRoom), 0))
+                padPanel(columns: columns, sectionsHeight: Double(max(min(padSectionsHeight, sectionsRoom), 0)))
                     .frame(width: panelWidth)
                     .padding(.top, HomeDesign.padSearchPanelTop)
 
