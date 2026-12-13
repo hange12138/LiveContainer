@@ -247,7 +247,9 @@ struct LCHomePagePanHost: UIViewRepresentable {
         context.coordinator.pan?.isEnabled = isEnabled
     }
     static func dismantleUIView(_ view: UIView, coordinator: Coordinator) {
-        coordinator.pan?.view?.removeGestureRecognizer(coordinator.pan!)
+        if let pan = coordinator.pan {
+            pan.view?.removeGestureRecognizer(pan)
+        }
         coordinator.pan = nil
     }
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
@@ -256,12 +258,31 @@ struct LCHomePagePanHost: UIViewRepresentable {
         var pan: UIPanGestureRecognizer?
         init(parent: LCHomePagePanHost) { self.parent = parent }
         func attachIfNeeded() {
-            guard pan == nil, let container = host?.superview else { return }
+            // The host stands in the grid's
+            // .background: its superview is the
+            // background's own container, NOT an
+            // ancestor of the icons, so a pan hung
+            // there never saw a touch that landed
+            // on the desktop -- swiping died
+            // outright. Walk to the root view below
+            // the window, which every desktop touch
+            // passes through, and filter by place
+            // in shouldBegin instead.
+            guard let host else { return }
+            var container = host
+            while let parent = container.superview,
+                  !(parent is UIWindow) {
+                container = parent
+            }
+            guard container !== host else { return }
+            if let pan, pan.view === container { return }
+            if let pan { pan.view?.removeGestureRecognizer(pan) }
             let recognizer = UIPanGestureRecognizer(
                 target: self, action: #selector(handle(_:)))
             recognizer.delegate = self
             recognizer.cancelsTouchesInView = false
             recognizer.maximumNumberOfTouches = 1
+            recognizer.isEnabled = parent.isEnabled
             container.addGestureRecognizer(recognizer)
             pan = recognizer
         }
@@ -280,10 +301,20 @@ struct LCHomePagePanHost: UIViewRepresentable {
         }
         func gestureRecognizerShouldBegin(
             _ recognizer: UIGestureRecognizer) -> Bool {
+            // Place, not direction: velocity at
+            // begin time is near zero and read as
+            // vertical half the time, killing real
+            // swipes; the axis lock in
+            // pageSwipeChanged already decides
+            // horizontal vs vertical from travel.
+            // Only refuse touches that start over
+            // the Dock/search band at the bottom
+            // (the root view also carries those).
             guard let pan = recognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else { return true }
-            let v = pan.velocity(in: view)
-            return abs(v.x) >= abs(v.y) * 0.65
+                  let view = pan.view, let host else { return true }
+            let place = pan.location(in: host)
+            return host.bounds.contains(place)
+                && place.y < host.bounds.height - 130
         }
         func gestureRecognizer(
             _ recognizer: UIGestureRecognizer,
@@ -380,6 +411,8 @@ struct LCAppGridView: View {
     /// and the edge direction. Forwarded to the box
     /// so writing them invalidates nothing.
     @StateObject private var hoverBox = LCHomeDragHoverBox()
+    @GestureState private var dragTouchActive = false
+    @State private var dragEndedNormally = false
     private var pendingHoverIndex: Int? {
         get { hoverBox.pendingHoverIndex }
         nonmutating set { hoverBox.pendingHoverIndex = newValue }
@@ -841,13 +874,35 @@ struct LCAppGridView: View {
         .coordinateSpace(name: "LCHomeDesktop")
         .background {
             LCHomePagePanHost(
-                isEnabled: openFolderID == nil && resizeSession == nil,
+                isEnabled: openFolderID == nil && resizeSession == nil
+                    && !isSettingsIconHidden,
                 onChanged: { pageSwipeChanged(dx: $0.x, dy: $0.y) },
                 onEnded: { translation, velocity in
                     pageSwipeEnded(dx: translation.x,
                                    predictedDx: translation.x
                                        + velocity.x * 0.35)
                 })
+        }
+        .onChange(of: dragTouchActive) { active in
+            // A cancelled move drag (its cell moved
+            // or was rebuilt under the finger by a
+            // reflow/page turn) never reaches
+            // onEnded: the drag stayed in hand with
+            // the ghost frozen -- the desktop felt
+            // stuck and the icon stopped following.
+            // GestureState resetting without a
+            // normal end is the cancel: resolve the
+            // drop where the finger last stood.
+            if !active {
+                if dragEndedNormally {
+                    dragEndedNormally = false
+                } else if dragCoordinator.isDragging,
+                          dragCoordinator.landing == nil,
+                          dragCoordinator.source.folderID == nil {
+                    dragCoordinator.end(
+                        location: dragCoordinator.location)
+                }
+            }
         }
         .onAppear {
             registerHoverHandler()
@@ -1830,12 +1885,12 @@ struct LCAppGridView: View {
                     folderTileLayer(folder, members: members, level: to,
                                     shown: shown)
                         .blur(radius: LCHomeDesign.resizeBlur
-                              * (1 - session.progress), opaque: true)
+                              * (1 - session.progress), opaque: false)
                 }
                 folderTileLayer(folder, members: members,
                                 level: session.fromLevel, shown: shown)
                     .blur(radius: LCHomeDesign.resizeBlur
-                          * session.progress, opaque: true)
+                          * session.progress, opaque: false)
                     .opacity(1 - session.progress)
             }
             .frame(width: shown.width, height: shown.height,
@@ -1980,12 +2035,12 @@ struct LCAppGridView: View {
                 if let to = session.toLevel {
                     widgetFaceLayer(widget, level: to, shown: shown)
                         .blur(radius: LCHomeDesign.resizeBlur
-                              * (1 - session.progress), opaque: true)
+                              * (1 - session.progress), opaque: false)
                 }
                 widgetFaceLayer(widget, level: session.fromLevel,
                                 shown: shown)
                     .blur(radius: LCHomeDesign.resizeBlur
-                          * session.progress, opaque: true)
+                          * session.progress, opaque: false)
                     .opacity(1 - session.progress)
             }
             .frame(width: shown.width, height: shown.height,
@@ -2889,6 +2944,9 @@ struct LCAppGridView: View {
 
     private func dragGesture(item: LCHomeLayoutItem, index: Int, page: Int) -> some Gesture {
         DragGesture(minimumDistance: 2, coordinateSpace: .global)
+            .updating($dragTouchActive) { _, active, _ in
+                active = true
+            }
             .onChanged { value in
                 // A touch that starts on the resize arc
                 // belongs to the arc (its gesture is
@@ -2924,6 +2982,7 @@ struct LCAppGridView: View {
                 }
             }
             .onEnded { value in
+                dragEndedNormally = true
                 dragCoordinator.end(location: value.location)
             }
     }
@@ -4411,12 +4470,12 @@ struct LCAppGridView: View {
         (folderPanelWidth - folderPanelPadding * 2)
             / CGFloat(folderColumns)
     }
-    private var folderIconSize: CGFloat { 74 }
+    private var folderIconSize: CGFloat { layout.iconSize }
     private var folderCellHeight: CGFloat {
         folderIconSize + LCHomeDesign.labelSpacing
             + LCHomeDesign.labelLineHeight
     }
-    private var folderRowPitch: CGFloat { 112 }
+    private var folderRowPitch: CGFloat { layout.rowPitch }
     private var folderTitleHeight: CGFloat { 48 }
     private var folderTitleGap: CGFloat { 16 }
 
@@ -4808,7 +4867,10 @@ struct LCAppGridView: View {
         .position(x: screenSize.width / 2,
                   y: folderGridTop + frameHeight / 2)
         .opacity(showsContent ? 1 : 0)
-        .animation(.easeInOut(duration: 0.08), value: showsContent)
+        // Instant swap with the zoom icons, same
+        // frame: crossfading both layers flashed
+        // the icons at the handover.
+        .animation(nil, value: showsContent)
         .allowsHitTesting(showsContent
             || dragCoordinator.source.folderID == folder.id)
         .onChange(of: members.count) { count in
@@ -4893,7 +4955,7 @@ struct LCAppGridView: View {
                 .opacity(showsContent || folderLetOutHidden || isDragged
                          || folderZoomFadingOut
                          || (index >= onTileCount && !folderZoomedOut) ? 0 : 1)
-                .animation(.easeInOut(duration: 0.08), value: showsContent)
+                .animation(nil, value: showsContent)
                 .animation(.easeOut(duration: 0.13),
                            value: folderZoomFadingOut)
                 .animation(.easeOut(duration: 0.13),

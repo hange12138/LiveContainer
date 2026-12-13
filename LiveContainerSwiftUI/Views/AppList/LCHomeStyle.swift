@@ -535,9 +535,18 @@ struct LCHomeFolderGlass: ViewModifier {
 }
 
 @available(iOS 26.0, *)
-private struct LCHomeFolderGlassView: UIViewRepresentable {
-    let cornerRadius: CGFloat
+private struct LCHomeFolderGlassView: UIViewRepresentable, Animatable {
+    var cornerRadius: CGFloat
     let isDark: Bool
+    // Interpolated by SwiftUI under withAnimation:
+    // a plain representable value jumped straight
+    // to the target radius while the panel frame
+    // was still travelling, so a large folder's
+    // corners ballooned then recovered on close.
+    var animatableData: CGFloat {
+        get { cornerRadius }
+        set { cornerRadius = newValue }
+    }
 
     /// What updateUIView last applied, so an update
     /// that changes neither value touches the view
@@ -3642,6 +3651,15 @@ struct LCHomeResizeArc: View {
     private var side: CGFloat {
         cornerRadius + LCHomeDesign.resizeHandleLineWidth
     }
+    /// The arc's own radius: inside the tile's
+    /// corner, sharing its centre. The fixed 18
+    /// outgrew a small folder's 14pt corner, so
+    /// the arc crossed the tile edge and read as
+    /// a square corner there.
+    private var arcRadius: CGFloat {
+        min(max(cornerRadius - 6, 8),
+            LCHomeDesign.resizeHandleArcRadius)
+    }
 
     var body: some View {
         // The glass host has interaction disabled (it
@@ -3653,7 +3671,8 @@ struct LCHomeResizeArc: View {
         // to the cell's move drag.
         ZStack {
             LCHomeResizeArcHost(isHighlighted: isTouched,
-                                isDark: colorScheme == .dark)
+                                isDark: colorScheme == .dark,
+                                arcRadius: arcRadius)
                 .allowsHitTesting(false)
             Color.clear
                 .contentShape(Rectangle().inset(
@@ -3674,8 +3693,16 @@ struct LCHomeResizeArc: View {
             // drag itself refuses touches that start
             // in this square, so the arc owns them.
             .simultaneousGesture(drag)
-            .position(x: tileSize.width - cornerRadius / 2,
-                      y: tileSize.height - cornerRadius / 2)
+            // Placed so the arc's centre is the
+            // tile corner's centre (see shape).
+            .position(x: tileSize.width - cornerRadius
+                      + arcRadius + 1
+                      + LCHomeDesign.resizeHandleLineWidth / 2
+                      - side / 2,
+                      y: tileSize.height - cornerRadius
+                      + arcRadius + 1
+                      + LCHomeDesign.resizeHandleLineWidth / 2
+                      - side / 2)
             .frame(width: tileSize.width, height: tileSize.height,
                    alignment: .topLeading)
             .background(cancelWatch)
@@ -3726,14 +3753,14 @@ struct LCHomeResizeArc: View {
 /// edges. The rect is the handle's view, reaching
 /// half the line width past the corner's square.
 struct LCHomeResizeArcShape: Shape {
+    var radius: CGFloat = LCHomeDesign.resizeHandleArcRadius
     func path(in rect: CGRect) -> Path {
         let edge = LCHomeDesign.resizeHandleLineWidth / 2
-        let inset = LCHomeDesign.resizeHandleArcRadius
-            + LCHomeDesign.resizeHandleInset
+        let inset = radius + 1
         var arc = Path()
         arc.addArc(center: CGPoint(x: rect.maxX - edge - inset,
                                    y: rect.maxY - edge - inset),
-                   radius: LCHomeDesign.resizeHandleArcRadius,
+                   radius: radius,
                    startAngle: .zero,
                    endAngle: .degrees(90),
                    clockwise: false)
@@ -3750,14 +3777,15 @@ struct LCHomeResizeArcShape: Shape {
 private struct LCHomeResizeArcGlass: View {
     let isHighlighted: Bool
     let isDark: Bool
+    var arcRadius: CGFloat = LCHomeDesign.resizeHandleArcRadius
 
     var body: some View {
-        LCHomeResizeArcShape()
+        LCHomeResizeArcShape(radius: arcRadius)
             .fill(LinearGradient(
                 colors: [Color(white: 0.84), Color(white: 0.5)],
                 startPoint: .top, endPoint: .bottom))
             .overlay {
-                LCHomeResizeArcShape()
+                LCHomeResizeArcShape(radius: arcRadius)
                     .stroke(.white.opacity(0.35), lineWidth: 1)
             }
             .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
@@ -3784,6 +3812,11 @@ private final class LCHomeResizeArcGlassEffectView: UIView {
     private let effectView = UIVisualEffectView(effect: nil)
     private let maskLayer = CAShapeLayer()
     private var lastBounds = CGRect.zero
+    var arcRadius: CGFloat = LCHomeDesign.resizeHandleArcRadius {
+        didSet {
+            if arcRadius != oldValue { lastBounds = .zero; setNeedsLayout() }
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -3824,7 +3857,7 @@ private final class LCHomeResizeArcGlassEffectView: UIView {
         lastBounds = bounds
         effectView.frame = bounds
         maskLayer.frame = bounds
-        maskLayer.path = LCHomeResizeArcShape().path(in: bounds).cgPath
+        maskLayer.path = LCHomeResizeArcShape(radius: arcRadius).path(in: bounds).cgPath
         // On this view's layer, not the effect
         // view's: the whole rendered glass, backdrop
         // included, is cut to the arc.
@@ -3847,24 +3880,29 @@ private final class LCHomeResizeArcGlassEffectView: UIView {
 private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
     let isHighlighted: Bool
     let isDark: Bool
+    var arcRadius: CGFloat = LCHomeDesign.resizeHandleArcRadius
 
     final class Coordinator {
         weak var glassView: LCHomeResizeArcGlassEffectView?
         weak var gradientHost: UIHostingController<LCHomeResizeArcGlass>?
         private var applied: (isHighlighted: Bool, isDark: Bool,
-                              bounds: CGRect)?
+                              bounds: CGRect, arcRadius: CGFloat)?
 
-        func apply(isHighlighted: Bool, isDark: Bool, bounds: CGRect) {
+        func apply(isHighlighted: Bool, isDark: Bool, bounds: CGRect,
+                   arcRadius: CGFloat) {
             if let applied,
                applied.isHighlighted == isHighlighted,
                applied.isDark == isDark,
-               applied.bounds == bounds {
+               applied.bounds == bounds,
+               applied.arcRadius == arcRadius {
                 return
             }
-            applied = (isHighlighted, isDark, bounds)
+            applied = (isHighlighted, isDark, bounds, arcRadius)
+            glassView?.arcRadius = arcRadius
             glassView?.apply(isHighlighted: isHighlighted, isDark: isDark)
             gradientHost?.rootView = LCHomeResizeArcGlass(
-                isHighlighted: isHighlighted, isDark: isDark)
+                isHighlighted: isHighlighted, isDark: isDark,
+                arcRadius: arcRadius)
         }
     }
 
@@ -3894,7 +3932,8 @@ private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
         } else {
             let host = UIHostingController(
                 rootView: LCHomeResizeArcGlass(
-                    isHighlighted: isHighlighted, isDark: isDark))
+                    isHighlighted: isHighlighted, isDark: isDark,
+                    arcRadius: arcRadius))
             host.view.backgroundColor = .clear
             host.view.isUserInteractionEnabled = false
             if #available(iOS 16.0, *) {
@@ -3921,7 +3960,8 @@ private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
         }
         context.coordinator.apply(isHighlighted: isHighlighted,
                                   isDark: isDark,
-                                  bounds: controller.view.bounds)
+                                  bounds: controller.view.bounds,
+                                  arcRadius: arcRadius)
         return controller
     }
 
@@ -3930,7 +3970,8 @@ private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
         context: Context) {
         context.coordinator.apply(isHighlighted: isHighlighted,
                                   isDark: isDark,
-                                  bounds: controller.view.bounds)
+                                  bounds: controller.view.bounds,
+                                  arcRadius: arcRadius)
     }
 }
 
