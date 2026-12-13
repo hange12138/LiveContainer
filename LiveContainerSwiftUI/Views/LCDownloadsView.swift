@@ -333,7 +333,7 @@ struct LCDownloadsView<SegmentPicker: View>: View {
                 .scaledToFill()
         } else if let bundleID = record.bundleID,
                   let app = (sharedModel.apps + sharedModel.hiddenApps).first(where: { $0.appInfo.bundleIdentifier() == bundleID }) {
-            Image(uiImage: app.appInfo.iconIsDarkIcon(false) ?? UIImage())
+            Image(uiImage: app.appInfo.iconIsDarkIcon(colorScheme == .dark) ?? UIImage())
                 .resizable()
                 .scaledToFill()
         } else if let iconURLString = record.iconURL, let url = URL(string: iconURLString) {

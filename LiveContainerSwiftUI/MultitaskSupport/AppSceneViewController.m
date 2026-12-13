@@ -15,6 +15,24 @@
 #import "UIKitPrivate+MultitaskSupport.h"
 
 @interface AppSceneViewController()
+/// The window corners last set by the decorated window (see
+/// setSceneCornerRadiiTopLeft:...), and the radii last
+/// actually pushed to the scene, so a state change pushes
+/// once and the settings updates that follow do not loop
+/// back through the scene-settings diff.
+@property(nonatomic) CGFloat sceneCornerRadiusTopLeft;
+@property(nonatomic) CGFloat sceneCornerRadiusBottomLeft;
+@property(nonatomic) CGFloat sceneCornerRadiusBottomRight;
+@property(nonatomic) CGFloat sceneCornerRadiusTopRight;
+@property(nonatomic) CACornerMask sceneMaskedCorners;
+@property(nonatomic) CGFloat sceneLayerCornerRadius;
+@property(nonatomic) BOOL hasPushedSceneCornerRadii;
+@property(nonatomic) CGFloat pushedCornerRadiusTopLeft;
+@property(nonatomic) CGFloat pushedCornerRadiusBottomLeft;
+@property(nonatomic) CGFloat pushedCornerRadiusBottomRight;
+@property(nonatomic) CGFloat pushedCornerRadiusTopRight;
+- (void)applySceneCornerLayers;
+- (void)applyCornerRadiusConfigurationToSettings:(UIMutableApplicationSceneSettings *)settings;
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
 @property CGPoint normalizedOrigin;
@@ -38,6 +56,11 @@
     self.dataUUID = dataUUID;
     self.bundleId = bundleId;
     self.scaleRatio = 1.0;
+    // Floating-window corners until the decorated window
+    // syncs the real state in setup, before the scene exists.
+    _sceneCornerRadiusTopLeft = _sceneCornerRadiusBottomLeft = _sceneCornerRadiusBottomRight = _sceneCornerRadiusTopRight = 28;
+    _sceneLayerCornerRadius = 28;
+    _sceneMaskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner | kCALayerMinXMaxYCorner | kCALayerMaxXMaxYCorner;
     self.isAppTerminationCleanUpCalled = false;
     self.isNativeWindow = [NSUserDefaults.lcSharedDefaults integerForKey:@"LCMultitaskMode" ] == 1;
     
@@ -128,7 +151,7 @@
     
     void (^updateSceneSettings)(id) = ^void(UIMutableApplicationSceneSettings *settings) {
         settings.canShowAlerts = YES;
-        settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
+        [self applyCornerRadiusConfigurationToSettings:settings];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = YES;
         //settings.interruptionPolicy = 2; // reconnect
@@ -159,7 +182,6 @@
         self.hostingController = [[_UISceneHostingController alloc] initWithAdvancedConfiguration:config];
         /// !! do NOT use self.hostingController.sceneView here as it breaks keyboard focus on iOS 26 below. I have no idea why this happens even though both return the same object. Maybe sceneView didn't initialize its ViewController properly?
         self.contentView = self.hostingController.sceneViewController.view;
-        self.contentView.clipsToBounds = NO;
         // _scenePresenter was a property in 26, but made only ivar in 27
         self.presenter = [self.contentView valueForKey:@"_scenePresenter"];
         self.sceneID = self.presenter.identifier;
@@ -220,6 +242,15 @@
         [self.contentView addSubview:self.presenter.presentationView];
     }
     [self.view addSubview:_contentView];
+    // The scene was just configured with the stored radii
+    // above; the view and content view clip to the same
+    // corners from the first frame.
+    [self applySceneCornerLayers];
+    self.hasPushedSceneCornerRadii = YES;
+    self.pushedCornerRadiusTopLeft = self.sceneCornerRadiusTopLeft;
+    self.pushedCornerRadiusBottomLeft = self.sceneCornerRadiusBottomLeft;
+    self.pushedCornerRadiusBottomRight = self.sceneCornerRadiusBottomRight;
+    self.pushedCornerRadiusTopRight = self.sceneCornerRadiusTopRight;
     
     // If we have a staging URL scheme, pass it now
     NSString *launchUrl = [NSUserDefaults.standardUserDefaults stringForKey:@"launchAppUrlScheme"];
@@ -236,6 +267,67 @@
     self.contentView.layer.position = CGPointMake(0, 0);
     
     [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+}
+
+/// Clips this controller's view and the scene's content
+/// view to the stored window corners. The content view may
+/// not exist yet when the window first syncs its state;
+/// setUpAppPresenter applies this again once it does.
+- (void)applySceneCornerLayers {
+    for (UIView *view in @[self.view, self.contentView ?: [NSNull null]]) {
+        if (![view isKindOfClass:UIView.class]) continue;
+        view.layer.cornerRadius = self.sceneLayerCornerRadius;
+        view.layer.cornerCurve = kCACornerCurveContinuous;
+        view.layer.maskedCorners = self.sceneMaskedCorners;
+        view.clipsToBounds = YES;
+    }
+}
+
+/// Writes the stored per-corner radii into scene settings.
+/// BSCornerRadiusConfiguration is private; if it is missing
+/// or its initializer changes, the guest simply keeps
+/// square corners and the layers above still clip.
+- (void)applyCornerRadiusConfigurationToSettings:(UIMutableApplicationSceneSettings *)settings {
+    @try {
+        Class configurationClass = PrivClass(BSCornerRadiusConfiguration);
+        if (!configurationClass) return;
+        settings.cornerRadiusConfiguration = [[configurationClass alloc] initWithTopLeft:self.sceneCornerRadiusTopLeft bottomLeft:self.sceneCornerRadiusBottomLeft bottomRight:self.sceneCornerRadiusBottomRight topRight:self.sceneCornerRadiusTopRight];
+    } @catch (NSException *exception) {
+    }
+}
+
+- (void)setSceneCornerRadiiTopLeft:(CGFloat)topLeft bottomLeft:(CGFloat)bottomLeft bottomRight:(CGFloat)bottomRight topRight:(CGFloat)topRight maskedCorners:(CACornerMask)maskedCorners layerCornerRadius:(CGFloat)layerCornerRadius {
+    self.sceneCornerRadiusTopLeft = topLeft;
+    self.sceneCornerRadiusBottomLeft = bottomLeft;
+    self.sceneCornerRadiusBottomRight = bottomRight;
+    self.sceneCornerRadiusTopRight = topRight;
+    self.sceneMaskedCorners = maskedCorners;
+    self.sceneLayerCornerRadius = layerCornerRadius;
+    [self applySceneCornerLayers];
+    // Push a real change to the scene now — the hosting
+    // path's settings updates never reach it (only the frame
+    // is taken from them), so waiting for one would leave
+    // the guest drawing the old corners. Unchanged radii
+    // push nothing, so the diff this causes cannot loop:
+    // the decorated window answering it re-syncs the same
+    // values and stops here.
+    BOOL unchanged = self.hasPushedSceneCornerRadii
+        && self.pushedCornerRadiusTopLeft == topLeft
+        && self.pushedCornerRadiusBottomLeft == bottomLeft
+        && self.pushedCornerRadiusBottomRight == bottomRight
+        && self.pushedCornerRadiusTopRight == topRight;
+    if (unchanged || !self.presenter.scene) return;
+    self.hasPushedSceneCornerRadii = YES;
+    self.pushedCornerRadiusTopLeft = topLeft;
+    self.pushedCornerRadiusBottomLeft = bottomLeft;
+    self.pushedCornerRadiusBottomRight = bottomRight;
+    self.pushedCornerRadiusTopRight = topRight;
+    @try {
+        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            [self applyCornerRadiusConfigurationToSettings:settings];
+        }];
+    } @catch (NSException *exception) {
+    }
 }
 
 - (void)terminate {
@@ -305,8 +397,13 @@
     }
     
     if(!_hostingController && self.contentView) {
-        // Legacy path
-        [self.presenter.scene updateSettingsWithBlock:updateSettingsBlock];
+        // Legacy path: the caller's block, then the window
+        // corners, so every settings update carries the
+        // radii the window currently has.
+        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            if (updateSettingsBlock) updateSettingsBlock(settings);
+            [self applyCornerRadiusConfigurationToSettings:settings];
+        }];
         return;
     }
     
@@ -316,7 +413,8 @@
     if(!tempSettings) {
         tempSettings = [UIMutableApplicationSceneSettings new];
     }
-    updateSettingsBlock(tempSettings);
+    if (updateSettingsBlock) updateSettingsBlock(tempSettings);
+    [self applyCornerRadiusConfigurationToSettings:tempSettings];
     CGRect frame = tempSettings.frame;
     if(UIInterfaceOrientationIsLandscape(tempSettings.interfaceOrientation)) {
         frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.height, frame.size.width);

@@ -1364,9 +1364,9 @@ class AppInfoProvider {
         // has almost always rendered in the dock
         // already); misses load the way the dock loads
         // them and land when they land.
-        let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
+        let darkIcon = LCAppearance.isDarkIcon
         for (index, app) in orderedApps.enumerated() {
-            let cacheKey = "\(app.appName)_\(app.appUUID)"
+            let cacheKey = "\(app.appName)_\(app.appUUID)_\(darkIcon ? "dark" : "light")"
             if let icon = IconCacheManager.shared.getIcon(for: cacheKey) {
                 strip.setIcon(icon, at: index)
             } else if let info = app.appInfo {
@@ -2294,9 +2294,9 @@ class AppInfoProvider {
             // icon already cached never flashes a
             // blank stop (Ann 2026-11-30). Same key
             // and recipe the dock itself uses.
-            let cacheKey = "\(appName)_\(appUUID)"
+            let darkIcon = LCAppearance.isDarkIcon
+            let cacheKey = "\(appName)_\(appUUID)_\(darkIcon ? "dark" : "light")"
             if IconCacheManager.shared.getIcon(for: cacheKey) == nil, let appInfo {
-                let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
                 DispatchQueue.global(qos: .userInitiated).async {
                     if let icon = appInfo.iconIsDarkIcon(darkIcon) {
                         IconCacheManager.shared.setIcon(icon, for: cacheKey)
@@ -3268,7 +3268,8 @@ struct AppIconView: View {
     @State private var appIcon: UIImage?
     @State private var isLoading = true
     @EnvironmentObject var dockManager: MultitaskDockManager
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @Environment(\.colorScheme) private var colorScheme
+    private var darkModeIcon: Bool { colorScheme == .dark }
     
     private var iconSize: CGFloat {
         return dockManager.adaptiveIconSize
@@ -3352,6 +3353,14 @@ struct AppIconView: View {
         .onAppear {
             loadAppIcon()
         }
+        // Appearance switched: reload so the dock icon
+        // follows light/dark instead of keeping the
+        // variant it first loaded (the cache key
+        // carries the appearance, so this cannot hit
+        // the stale entry).
+        .onChange(of: colorScheme) { _ in
+            loadAppIcon()
+        }
         // Long-press closes the app, through the very same path as the
         // red X (terminateApp closes the window without the exit
         // animation), with a medium haptic when it fires. Simultaneous,
@@ -3395,7 +3404,8 @@ struct AppIconView: View {
     }
 
     private func loadAppIcon() {
-        let cacheKey = "\(app.appName)_\(app.appUUID)"
+        let darkModeIcon = self.darkModeIcon
+        let cacheKey = "\(app.appName)_\(app.appUUID)_\(darkModeIcon ? "dark" : "light")"
         
         if let cachedIcon = IconCacheManager.shared.getIcon(for: cacheKey) {
             self.appIcon = cachedIcon

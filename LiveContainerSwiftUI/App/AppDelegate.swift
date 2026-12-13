@@ -77,6 +77,15 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         self.window = (scene as? UIWindowScene)?.keyWindow
+        // Appearance mode: stamp the stored
+        // automatic/light/dark choice onto every
+        // window as scenes connect (and once more on
+        // the next runloop turn, in case SwiftUI's
+        // window lands after willConnectTo).
+        LCAppearance.applyToAllWindows()
+        DispatchQueue.main.async {
+            LCAppearance.applyToAllWindows()
+        }
     }
     
 }

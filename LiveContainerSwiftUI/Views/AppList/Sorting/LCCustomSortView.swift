@@ -10,7 +10,8 @@ import Combine
 struct LCCustomSortView: View {
     @EnvironmentObject private var sharedModel: SharedModel
     @Environment(\.presentationMode) var presentationMode
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @Environment(\.colorScheme) private var colorScheme
+    private var darkModeIcon: Bool { colorScheme == .dark }
     
     // Local state for editing without modifying shared model
     @State private var localApps: [LCAppModel] = []

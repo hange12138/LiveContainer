@@ -98,6 +98,13 @@ enum LCHomeDesign {
     /// shrinks back into its tile and lets it out.
     static let folderDragMargin = 24.0
     static let folderLeaveDelay = 0.5
+    /// Held over an existing folder past its merge
+    /// target (mergeDelay) this long again, the
+    /// folder opens under the drag so the icon can
+    /// be placed inside it without letting go
+    /// (zc's timing: 350ms to the target, then
+    /// 650ms more to the open panel).
+    static let folderHoverOpenDelay = 0.65
     // MARK: Animations (old zc HomeDesign's table)
     //
     // Old zc writes these as spring(duration:bounce:),
@@ -113,23 +120,30 @@ enum LCHomeDesign {
     /// Dock's gap opening (duration 0.35 bounce 0.12).
     static let reflow = Animation.spring(response: 0.35, dampingFraction: 0.88)
     /// A picked-up icon rising under the finger, its
-    /// name fading as it goes (0.25 / 0.2).
-    static let lift = Animation.spring(response: 0.25, dampingFraction: 0.8)
+    /// name fading as it goes.
+    static let lift = Animation.spring(response: 0.22, dampingFraction: 0.78)
     /// A dropped icon flying to its place, shrinking
     /// back to size, its name fading back in on the
-    /// way (0.4 / 0.12). The Settings icon's rebound
-    /// after its panel lands back in it rides this
-    /// and lift, as a drop landing does.
-    static let drop = Animation.spring(response: 0.4, dampingFraction: 0.88)
+    /// way. The real icon takes over from the ghost
+    /// after a distance-scaled beat (0.3s for a short
+    /// flight, 0.45s for a long one; see the grid's
+    /// finishDrop), not on a fixed timer.
+    static let drop = Animation.spring(response: 0.38, dampingFraction: 0.86)
     /// A folder zooming out of its tile or back into
-    /// it (0.42 / 0.1).
-    static let folderZoom = Animation.spring(response: 0.42, dampingFraction: 0.9)
+    /// it; its real icons settle in at 0.42s, once
+    /// the zoom has all but landed.
+    static let folderZoom = Animation.spring(response: 0.40, dampingFraction: 0.88)
+    static let folderZoomSettledDelay = 0.42
+    /// Pages settling after a swipe (or an edge turn
+    /// mid-drag): zc's page turn is 0.3s, quicker
+    /// than a reflow, so it has its own spring.
+    static let pageSettle = Animation.spring(response: 0.30, dampingFraction: 0.90)
     /// An icon making ready to go into another, or
     /// giving up on it (0.3 / 0.2).
     static let mergeHighlight = Animation.spring(response: 0.3, dampingFraction: 0.8)
     /// Edit mode, search and the page dots appearing
     /// or going away (duration 0.3, no bounce).
-    static let modeChange = Animation.spring(response: 0.3, dampingFraction: 0.9)
+    static let modeChange = Animation.spring(response: 0.28, dampingFraction: 0.92)
     /// How an icon comes back to rest when edit mode
     /// ends (HomeDesign.jiggleSettle).
     static let jiggleSettle = Animation.easeOut(duration: 0.3)
@@ -148,10 +162,6 @@ enum LCHomeDesign {
     /// first (HomeDesign pageTurnEdge / Delay).
     static let pageTurnEdge = 28.0
     static let pageTurnDelay = 0.55
-    /// The Settings icon's rebound once its panel has
-    /// shrunk back into it: it swells to this and
-    /// settles back to 1, as a dropped icon lands.
-    static let settingsReboundScale = 1.1
     /// Jiggle (HomeDesign jiggle* values).
     static let jiggleTilt = 0.03
     static let jiggleShift = 0.4
@@ -765,7 +775,7 @@ struct LCHomeMinusBadge: View {
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .transition(.scale.combined(with: .opacity))
+        .transition(.scale(scale: 0.4).combined(with: .opacity))
         .accessibilityLabel(Text("卸载 \(title)"))
     }
 }
@@ -1682,7 +1692,7 @@ private final class LCSettingsZoomModel: ObservableObject {
         finishWorkItem?.cancel()
         finishWorkItem = nil
         settleWorkItem?.cancel()
-        withAnimation(.spring(response: 0.42, dampingFraction: 0.86)) {
+        withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
             progress = 1
             dragOffset = 0
             onProgress?(1)
@@ -1702,7 +1712,16 @@ private final class LCSettingsZoomModel: ObservableObject {
         isSettledOpen = false
         settleWorkItem?.cancel()
         settleWorkItem = nil
-        withAnimation(.spring(response: 0.38, dampingFraction: 0.88)) {
+        // One continuous spring home, underdamped
+        // enough to overshoot past the icon a touch
+        // (progress < 0: the gear swells a little
+        // where it stands — see the content) and
+        // settle as a normal icon. There is no
+        // second rebound stage after it lands, as
+        // zc's close has none. The left-edge swipe
+        // release lands here too, so both ways out
+        // share the one spring.
+        withAnimation(.spring(response: 0.40, dampingFraction: 0.72)) {
             progress = 0
             // An edge swipe that earned the close
             // leaves the panel pulled right; the
@@ -1717,7 +1736,7 @@ private final class LCSettingsZoomModel: ObservableObject {
             self?.onFinish?()
         }
         finishWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.58, execute: work)
     }
 
     // MARK: Left-edge swipe back to the desktop
@@ -2213,7 +2232,13 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y,
                        width: $0.width, height: $0.height)
             } ?? CGRect(x: size.width / 2 - 32, y: size.height - 140, width: 64, height: 64)
-            let p: Double = min(max(model.progress, 0), 1)
+            // Progress is NOT clamped for geometry:
+            // the close spring overshoots below 0 and
+            // the open spring a touch above 1, and
+            // the panel follows it through. Only
+            // opacities (and the caller's backdrop)
+            // clamp, below.
+            let p: Double = model.progress
             let width: CGFloat = icon.width + (size.width - icon.width) * p
             let height: CGFloat = icon.height + (size.height - icon.height) * p
             // A left-edge swipe pulls the open panel
@@ -2222,12 +2247,18 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // back into the icon runs it melts to
             // nothing and the panel lands in the icon
             // instead of beside it.
-            let drag: CGFloat = max(model.dragOffset, 0) * p
+            let drag: CGFloat = p > 0 ? max(model.dragOffset, 0) * p : 0
             let dragFraction: Double = size.width > 0
-                ? min(Double(drag / size.width), 1) : 0
-            let center = CGPoint(
-                x: icon.midX + (size.width / 2 - icon.midX) * p + drag,
-                y: icon.midY + (size.height / 2 - icon.midY) * p)
+                ? min(max(Double(drag / size.width), 0), 1) : 0
+            // Below 0 the centre stays pinned to the
+            // icon's: the overshoot swells the gear
+            // where it stands instead of sliding the
+            // panel past its home.
+            let center = p < 0
+                ? CGPoint(x: icon.midX, y: icon.midY)
+                : CGPoint(
+                    x: icon.midX + (size.width / 2 - icon.midX) * p + drag,
+                    y: icon.midY + (size.height / 2 - icon.midY) * p)
             // The icon's radius at the icon, rounder
             // as the panel grows, flattening only in
             // the last stretch so the open screen
@@ -2239,6 +2270,13 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             let morphRadius: CGFloat = min(width * LCHomeDesign.iconCornerFraction, 44) * (1 - flatten)
             let radius: CGFloat = max(morphRadius, min(drag / 3, 28))
             let scale: CGFloat = icon.width / size.width + (1 - icon.width / size.width) * p
+            // The panel plate's fade (gone at the
+            // icon, only the gear standing) and the
+            // gear's size through the overshoot.
+            let panelOpacity: Double = min(max((p - 0.02) / 0.08, 0), 1)
+            let gearSize: CGFloat = p < 0
+                ? icon.width * (1 + min(abs(p) * 5.5, 0.12))
+                : width
 
             ZStack {
                 // The panel's shadow, on a plate the
@@ -2249,11 +2287,17 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                     .fill(Color(UIColor.systemGroupedBackground))
                     .frame(width: width, height: height)
                     .position(center)
+                    // At the icon (p <= 0.02) the panel
+                    // is gone and only the gear stands,
+                    // as zc's close ends on the plain
+                    // icon; it fades in just past there.
+                    .opacity(panelOpacity)
                     // The shadow deepens as an edge
                     // swipe lifts the panel off the
                     // desktop, not only mid-morph.
-                    .shadow(color: .black.opacity(0.3 * (1 - p) + 0.05 + 0.2 * dragFraction),
-                            radius: 24 * (1 - p) + 4 + 16 * dragFraction,
+                    .shadow(color: .black.opacity(
+                                min(max(0.3 * (1 - p) + 0.05 + 0.2 * dragFraction, 0), 1)),
+                            radius: max(24 * (1 - p) + 4 + 16 * dragFraction, 0),
                             y: 8 * (1 - p))
 
                 ZStack {
@@ -2262,6 +2306,8 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                     settingsContent()
                         .padding(.top, safe.top)
                         .padding(.bottom, safe.bottom)
+                        // Zero at p <= 0.02 with the
+                        // panel: only the gear shows.
                         .opacity(min(max((p - 0.15) / 0.5, 0), 1))
                         .allowsHitTesting(p > 0.9)
 
@@ -2279,9 +2325,16 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 // the panel itself: at the icon it is
                 // the icon, and it fades as the panel
                 // outgrows it.
-                LCHomeSettingsArtwork(size: width, isDark: model.isDarkIcon)
+                // The gear: panel-sized while it grows
+                // out of the icon, and in the close
+                // spring's overshoot (p < 0) a normal
+                // icon swollen by up to 12% around the
+                // pinned centre, settling back to 1 —
+                // the whole rebound, in the one spring.
+                LCHomeSettingsArtwork(size: gearSize,
+                                      isDark: model.isDarkIcon)
                     .position(center)
-                    .opacity(min(max(1 - p * 2.2, 0), 1))
+                    .opacity(min(max(1 - p * 3.2, 0), 1))
                     .allowsHitTesting(false)
             }
             .frame(width: size.width, height: size.height)

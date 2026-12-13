@@ -16,6 +16,12 @@
 #import "ResizeHandleView.h"
 
 @implementation ResizeHandleView
+- (void)setStrokeColor:(UIColor *)strokeColor {
+    if (_strokeColor == strokeColor) return;
+    _strokeColor = strokeColor;
+    [self setNeedsDisplay];
+}
+
 - (instancetype)initWithFrame:(CGRect)frame {
     self = [super initWithFrame:frame];
     self.backgroundColor = UIColor.clearColor;
@@ -37,8 +43,21 @@
                                                    startAngle:M_PI_4 * 0.35
                                                      endAngle:M_PI_4 * 1.65
                                                     clockwise:YES];
-    arc.lineWidth = 3.5;
     arc.lineCapStyle = kCGLineCapRound;
+    if (self.strokeColor) {
+        arc.lineWidth = 3.5;
+        [self.strokeColor setStroke];
+        [arc stroke];
+        return;
+    }
+    // No sampled colour to trust: the white arc over a
+    // slightly wider dark one, so a thin dark edge outlines
+    // it on a light guest and the white itself carries on a
+    // dark one.
+    arc.lineWidth = 5.5;
+    [[UIColor.blackColor colorWithAlphaComponent:0.35] setStroke];
+    [arc stroke];
+    arc.lineWidth = 3.5;
     [[UIColor.whiteColor colorWithAlphaComponent:0.85] setStroke];
     [arc stroke];
 }

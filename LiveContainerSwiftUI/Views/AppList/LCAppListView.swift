@@ -170,11 +170,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// dots: follows the finger mid-swipe, settles
     /// with the pages on release.
     @State private var homePageProgress: Double = 0
-    /// The Settings icon's rebound scale once its
-    /// panel has landed back in it (1 at rest), and
-    /// the timer that settles it.
-    @State private var settingsIconScale: CGFloat = 1
-    @State private var settingsReboundWorkItem: DispatchWorkItem?
+    // No Settings rebound state: the panel's one
+    // close spring overshoots into a briefly
+    // swollen gear and settles as the plain icon
+    // (zc has no second bounce after it lands).
     // zContainer 1:1 home (2026-12-12): wallpaper
     // picker, and Settings zooming out of its icon
     // wherever it stands — its frame in the Dock or
@@ -203,7 +202,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // off forces it off in the settings UI).
     @AppStorage("LCSaveDownloadedPackages") var saveDownloadedPackages = true
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+    // Icons follow the appearance: dark artwork in
+    // Dark Mode, light in Light Mode. Derived from
+    // the environment (the appearance round drives
+    // colorScheme), not a stored toggle of its own.
+    @Environment(\.colorScheme) private var colorScheme
+    private var darkModeIcon: Bool { colorScheme == .dark }
     
     @State private var isViewAppeared = false
     
@@ -537,12 +541,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     sharedModel.selectedTab = .apps
                 }
                 // The panel has landed back in its
-                // icon (this runs from the morph's
-                // onClosed, after the shrink, whichever
-                // way out was taken — X, edge swipe or
-                // the binding): the icon, just
-                // unhidden, rebounds where it stands.
-                reboundSettingsIcon()
+                // icon in the one close spring,
+                // whichever way out was taken — X,
+                // edge swipe or the binding. Nothing
+                // rebounds after it.
             }
         ) {
             LCSettingsView()
@@ -675,6 +677,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let installingProgress: Double = downloadHelper.isDownloading
             ? Double(downloadHelper.downloadProgress)
             : Double(downloadHelper.installProgressPercentage)
+        // The Settings morph's sink, clamped: its
+        // progress overshoots past both ends.
+        let settingsSink = min(max(settingsBackdropProgress, 0), 1)
         let pageCount: Int = LCAppGridView.pageCount(
             itemCount: resolvableItems.count + (isInstalling ? 1 : 0),
             hiddenCount: sharedModel.hiddenApps.count,
@@ -717,7 +722,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     isEditMode: isHomeEditMode,
                     pruneLayout: sharedModel.multiLCStatus != 2,
                     isSettingsIconHidden: sharedModel.showSettingsSheet,
-                    settingsIconScale: settingsIconScale,
                     onUnlockHidden: { Task { await authenticateUser() } },
                     onEnterEditMode: { enterHomeEditMode() },
                     onEnterEditModeAfterMenu: { enterHomeEditMode(afterMenu: true) },
@@ -735,7 +739,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         homePageProgress = progress
                     },
                     onPageSettle: { page in
-                        withAnimation(LCHomeDesign.reflow) {
+                        withAnimation(LCHomeDesign.pageSettle) {
                             homePageProgress = Double(page)
                         }
                     },
@@ -761,8 +765,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // An open folder takes the screen: both
                 // step aside, as in the screenshots,
                 // while edit mode's top controls stay.
-                if !isSearching, !isFolderOpen {
+                // They fade rather than unmount: a
+                // folder opened under a drag held over
+                // it must not tear down the Dock cell
+                // whose gesture is carrying the icon.
+                // Hit testing steps aside with them,
+                // except mid-drag, where taking it away
+                // would cancel that same gesture.
+                if !isSearching {
                     homeDockAndPill(layout: layout, size: size, pageCount: pageCount)
+                        .opacity(isFolderOpen ? 0 : 1)
+                        .allowsHitTesting(!isFolderOpen
+                            || homeDragCoordinator.isDragging)
+                        .accessibilityHidden(isFolderOpen)
                 }
 
                 if isHomeEditMode && !isSearching {
@@ -777,13 +792,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         .frame(width: size.width)
                         .position(x: size.width / 2,
                                   y: max(safeTop * 0.53, 24))
-                        .transition(.opacity)
+                        .transition(.opacity
+                            .combined(with: .scale(scale: 0.8, anchor: .top))
+                            .combined(with: .offset(y: -8)))
                         .zIndex(10)
                 }
             }
             .frame(width: size.width, height: size.height)
-            .scaleEffect(1 - settingsBackdropProgress * 0.10)
-            .opacity(1 - settingsBackdropProgress * 0.12)
+            // The morph's progress overshoots past
+            // both ends; the icon layer's sink clamps
+            // to it, so the layer never grows past
+            // its rest size on the close overshoot.
+            .scaleEffect(min(1 - settingsSink * 0.10, 1))
+            .opacity(1 - settingsSink * 0.12)
             // The Dock and pill stepping aside for an
             // open folder or search, and coming back,
             // fade under modeChange (their transitions
@@ -832,10 +853,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // Keep the dots' fractional place with the
             // page however it changed — an edge turn
             // mid-drag, a clamp — settling under the
-            // same reflow the pages move with. (A
+            // same pageSettle the pages move with. (A
             // swipe's own settle says the same thing;
             // the two animations agree.)
-            withAnimation(LCHomeDesign.reflow) {
+            withAnimation(LCHomeDesign.pageSettle) {
                 homePageProgress = Double(page)
             }
         }
@@ -890,7 +911,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // to the new one instead of
                     // jumping a screenful.
                     UISelectionFeedbackGenerator().selectionChanged()
-                    withAnimation(LCHomeDesign.reflow) {
+                    withAnimation(LCHomeDesign.pageSettle) {
                         homePage = page
                         homePageProgress = Double(page)
                     }
@@ -1013,39 +1034,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    /// The Settings icon rebounding where it stands
-    /// — Dock slot or desktop place — once its panel
-    /// has shrunk back into it: swell to
-    /// settingsReboundScale under lift, settle back
-    /// to 1 under drop, the curves a dropped icon
-    /// lands with. Runs from the morph's onClosed,
-    /// so X, the edge swipe and the binding all
-    /// rebound alike; the icon's hidden-while-open
-    /// place is untouched, and the scale is a
-    /// transform around the icon's centre, so no
-    /// frame measurement or drag math moves.
-    func reboundSettingsIcon() {
-        settingsReboundWorkItem?.cancel()
-        settingsIconScale = 1
-        // Next runloop turn, so the icon is back on
-        // screen at rest size for a frame before it
-        // swells — set in the same turn as the
-        // unhiding, the swell's first frames would
-        // be spent still invisible.
-        DispatchQueue.main.async {
-            withAnimation(LCHomeDesign.lift) {
-                settingsIconScale = CGFloat(LCHomeDesign.settingsReboundScale)
-            }
-            let work = DispatchWorkItem {
-                withAnimation(LCHomeDesign.drop) {
-                    settingsIconScale = 1
-                }
-            }
-            settingsReboundWorkItem = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.13, execute: work)
-        }
-    }
-
     /// Starts edit mode. From a menu item it waits
     /// for the menu to close first (old zc's
     /// menuCloseDuration): started at once, the
@@ -1097,11 +1085,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             withAnimation(LCHomeDesign.modeChange) { isHomeEditMode = false }
             return
         }
-        // A rebound still settling must not carry
-        // into the panel's growth from the icon.
-        settingsReboundWorkItem?.cancel()
-        settingsReboundWorkItem = nil
-        settingsIconScale = 1
         sharedModel.selectedTab = .settings
         sharedModel.settingsDestination = nil
         sharedModel.showSettingsSheet = true
@@ -1267,11 +1250,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .offset(x: -19, y: -19)
             }
         }
-        // Settings rebounding as its panel lands
-        // back in its Dock slot, around its centre;
-        // a transform only, so the slot and the frame
-        // reported below never move.
-        .scaleEffect(item.isSettings ? settingsIconScale : 1)
         .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
                       seed: lcHomeStableSeed(item.id))
         .background {

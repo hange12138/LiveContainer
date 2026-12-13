@@ -48,13 +48,12 @@ struct LCSettingsView: View {
     @StateObject private var certificateImportPasswordAlert = InputHelper()
     
 
-    @AppStorage("LCFrameShortcutIcons") var frameShortIcon = false
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
     @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @AppStorage(LCAppearance.defaultsKey, store: LCUtils.appGroupUserDefault) var appearanceModeRawValue = LCAppearanceMode.automatic.rawValue
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
@@ -81,7 +80,6 @@ struct LCSettingsView: View {
     // pushed page. As sheets that swipe reached the
     // morph host's edge gesture instead and froze.
     @State private var showSources = false
-    @State private var wallpaperPickerPresent = false
     @Environment(\.dismiss) private var dismissSettings
     // The morph's explicit close (shrink back into
     // the desktop Settings icon, as the left-edge
@@ -301,34 +299,18 @@ struct LCSettingsView: View {
                     Toggle(isOn: $dynamicColors) {
                         Text("lc.settings.dynamicColors".loc)
                     }
-                    if #available(iOS 18.0, *) {
-                        Toggle(isOn: $darkModeIcon) {
-                            Text("lc.settings.darkModeIcon".loc)
-                        }
-                    }
-                    Toggle(isOn: $frameShortIcon) {
-                        Text("lc.settings.FrameIcon".loc)
-                    }
-                    // Home-screen wallpaper (zContainer
-                    // style): pick a photo, or go back to
-                    // the default halo.
-                    Button {
-                        wallpaperPickerPresent = true
+                    // Appearance (zContainer style):
+                    // automatic / light / dark preview
+                    // cards, with the home-wallpaper
+                    // entry below them on that page.
+                    NavigationLink {
+                        LCAppearanceSettingsView()
                     } label: {
                         HStack {
-                            Text("桌面壁纸")
-                                .foregroundStyle(.primary)
+                            Text("外观")
                             Spacer()
-                            Text(LCHomeWallpaperStore.shared.isCustom ? "自定义照片" : "默认")
+                            Text((LCAppearanceMode(rawValue: appearanceModeRawValue) ?? .automatic).displayName)
                                 .foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if LCHomeWallpaperStore.shared.isCustom {
-                        Button("恢复默认壁纸") {
-                            LCHomeWallpaperStore.shared.useDefault()
                         }
                     }
                 } header: {
@@ -573,7 +555,6 @@ struct LCSettingsView: View {
             )
         }
         .navigationViewStyle(StackNavigationViewStyle())
-        .lcWallpaperPicker(isPresented: $wallpaperPickerPresent)
         .onChange(of: showSources) { shown in
             if shown {
                 sharedModel.selectedTab = .sources

@@ -248,7 +248,7 @@ private struct SplitScreenPickerCell: View {
         .onAppear {
             guard icon == nil else { return }
             let appInfo = app.appInfo
-            let darkIcon = LCUtils.appGroupUserDefault.bool(forKey: "darkModeIcon")
+            let darkIcon = LCAppearance.isDarkIcon
             DispatchQueue.global(qos: .userInitiated).async {
                 let loaded = appInfo.iconIsDarkIcon(darkIcon)
                 DispatchQueue.main.async {

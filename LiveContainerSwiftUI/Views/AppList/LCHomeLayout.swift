@@ -580,6 +580,52 @@ final class LCHomeLayoutStore: ObservableObject {
         return result
     }
 
+    /// Puts one app into an existing folder at
+    /// `index` (clamped to the folder's end), taking
+    /// it off the desktop or out of the Dock. The
+    /// hover-open folder drop: the icon was placed
+    /// inside the open panel, so it joins where it
+    /// was let go instead of at the end as dropApp
+    /// joins it. An app already in that folder just
+    /// moves within it. False when the app or the
+    /// folder is not there to move — nothing is
+    /// removed before that is known, so the app
+    /// cannot vanish on a refused drop.
+    @discardableResult
+    func insertApp(_ appID: String, intoFolder folderID: String,
+                   at index: Int) -> Bool {
+        var inserted = false
+        update { items, dock in
+            guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
+                  var folder = items[place].folder else { return }
+            if folder.appIDs.contains(appID) {
+                folder.appIDs.removeAll { $0 == appID }
+                folder.appIDs.insert(
+                    appID, at: min(max(index, 0), folder.appIDs.count))
+                items[place] = .folder(folder)
+                inserted = true
+                return
+            }
+            let fromDesktop = items.firstIndex(where: { $0.appID == appID })
+            let fromDock = dock.firstIndex(where: { $0.appID == appID })
+            guard fromDesktop != nil || fromDock != nil else { return }
+            if let fromDesktop {
+                items.remove(at: fromDesktop)
+            } else if let fromDock {
+                dock.remove(at: fromDock)
+            }
+            // The folder's place after the removal.
+            guard let folderPlace = items.firstIndex(
+                where: { $0.folder?.id == folderID }),
+                  var target = items[folderPlace].folder else { return }
+            target.appIDs.insert(
+                appID, at: min(max(index, 0), target.appIDs.count))
+            items[folderPlace] = .folder(target)
+            inserted = true
+        }
+        return inserted
+    }
+
     /// Takes an app out of its folder and puts it on the
     /// desktop just after the folder. A folder left with
     /// one app dissolves into that app in the folder's

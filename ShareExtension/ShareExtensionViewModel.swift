@@ -347,7 +347,11 @@ final class ShareExtensionViewModel: ObservableObject {
 
         let preferredIconURL: URL
         let fallbackIconURL: URL
-        if #available(iOS 18.0, *), sharedDefaults?.bool(forKey: "darkModeIcon") == true {
+        // LCAppearanceMode (app-group defaults):
+        // 2 is explicit dark; automatic (0) has no
+        // window trait to resolve against here and
+        // falls back to the light icon.
+        if #available(iOS 18.0, *), sharedDefaults?.integer(forKey: "LCAppearanceMode") == 2 {
             preferredIconURL = darkIconURL
             fallbackIconURL = lightIconURL
         } else {
