@@ -57,7 +57,7 @@ struct LCHomePagingScrollHost<Content: View>: UIViewRepresentable {
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
         scroll.contentInsetAdjustmentBehavior = .never
-        scroll.directionalLockEnabled = true
+        scroll.isDirectionalLockEnabled = true
         scroll.delaysContentTouches = false
         scroll.backgroundColor = .clear
         scroll.delegate = context.coordinator
