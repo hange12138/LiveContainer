@@ -829,6 +829,12 @@ struct LCAppGridView: View {
                     }
                 }
             }
+            // Explicit page-size frame: paging snaps
+            // by the scroll view's bounds, so its
+            // bounds must be exactly one page, never
+            // whatever the ZStack proposes.
+            .frame(width: screenSize.width,
+                   height: screenSize.height)
             // No ignoresSafeArea here: the parent
             // already runs edge to edge, and under
             // the icon layer's Settings-open scale
@@ -2088,20 +2094,22 @@ struct LCAppGridView: View {
                        y: icon.y - layout.iconSize / 2 + cellHeight / 2)
     }
 
-    /// A tile's drawn size: its columns wide less
-    /// the cell slack, and an icon tall plus a
-    /// cell width per extra row — the tile is as
-    /// tall as it is wide per cell, as the
-    /// reference screenshot's clock stands, not a
-    /// row pitch (which carries the label room) per
-    /// row. A 1x1 tile is the icon size.
+    /// A tile's drawn size spans exactly the icon
+    /// positions it covers: width is the first
+    /// column's icon left edge to the last column's
+    /// icon right edge (icon + column pitch per
+    /// extra column), height the first row's icon
+    /// top to the last row's icon bottom (icon +
+    /// row pitch per extra row, label room inside
+    /// the pitch). On 402x874: 2x2 = 156.55x164.33,
+    /// 4x2 = 341.66x164.33, 4x4 = 341.66x364.99.
     private func tileSize(cols: Int, rows: Int) -> CGSize {
         CGSize(
             width: cols > 1
                 ? CGFloat(cols) * cellWidth - (cellWidth - layout.iconSize)
                 : layout.iconSize,
             height: layout.iconSize
-                + CGFloat(max(rows - 1, 0)) * cellWidth)
+                + CGFloat(max(rows - 1, 0)) * layout.rowPitch)
     }
 
     /// The placement centre of an item anchored at
@@ -2112,11 +2120,10 @@ struct LCAppGridView: View {
                                  page: Int) -> CGPoint {
         var center = cellCenter(index: anchor, page: page)
         center.x += cellWidth * CGFloat(cols - 1) / 2
-        // The cell is the tile over its label, so its
-        // centre sits half the tile's extra height
-        // below the anchor cell's — a cell width per
-        // extra row, matching tileSize.
-        center.y += cellWidth * CGFloat(rows - 1) / 2
+        // Half the tile's extra height below the
+        // anchor cell's — a row pitch per extra row,
+        // matching tileSize.
+        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
         return center
     }
 
@@ -2129,7 +2136,7 @@ struct LCAppGridView: View {
                                  page: Int) -> CGPoint {
         var center = slotCenter(index: anchor, page: page)
         center.x += cellWidth * CGFloat(cols - 1) / 2
-        center.y += cellWidth * CGFloat(rows - 1) / 2
+        center.y += layout.rowPitch * CGFloat(rows - 1) / 2
         return center
     }
 
@@ -2294,7 +2301,7 @@ struct LCAppGridView: View {
         guard cols > 1 || rows > 1 else { return location }
         return CGPoint(
             x: location.x - cellWidth * CGFloat(cols - 1) / 2,
-            y: location.y - cellWidth * CGFloat(rows - 1) / 2)
+            y: location.y - layout.rowPitch * CGFloat(rows - 1) / 2)
     }
 
     /// The grid slot nearest a point on the page
@@ -4157,9 +4164,19 @@ struct LCAppGridView: View {
         }
         folderZoomWorkItem?.cancel()
         let work = DispatchWorkItem {
+            // Only a drag still in hand from this
+            // folder blocks the unmount. The source
+            // alone must not: it used to stand after
+            // the drag ended, this guard then never
+            // passed, and the invisible backdrop
+            // stayed over the desktop eating every
+            // touch -- tap outside and the desktop
+            // was dead, paging included.
             guard self.openFolderID == openFolderID, !folderZoomedOut,
                   folderPhase == .closing,
-                  dragCoordinator.source.folderID != openFolderID else { return }
+                  !(dragCoordinator.isDragging
+                    && dragCoordinator.source.folderID == openFolderID)
+            else { return }
             folderEditing = false
             folderRenaming = false
             folderPhase = .closed
@@ -4216,7 +4233,7 @@ struct LCAppGridView: View {
     /// to the desktop's first row and the grid
     /// scrolls under it.
     // iOS folder geometry: a glass panel narrower
-    // than the screen, three columns of large icons
+    // than the screen, three columns of desktop-size icons
     // inside it, the folder's name large above the
     // panel's top-left — the whole block (title +
     // panel) centred in the visible area.
@@ -4229,12 +4246,12 @@ struct LCAppGridView: View {
         (folderPanelWidth - folderPanelPadding * 2)
             / CGFloat(folderColumns)
     }
-    private var folderIconSize: CGFloat { 74 }
+    private var folderIconSize: CGFloat { layout.iconSize }
     private var folderCellHeight: CGFloat {
         folderIconSize + LCHomeDesign.labelSpacing
             + LCHomeDesign.labelLineHeight
     }
-    private var folderRowPitch: CGFloat { 112 }
+    private var folderRowPitch: CGFloat { layout.rowPitch }
     private var folderTitleHeight: CGFloat { 48 }
     private var folderTitleGap: CGFloat { 16 }
 
@@ -4604,13 +4621,23 @@ struct LCAppGridView: View {
                             .id(member.id)
                         }
                     }
+                    // Top inset inside the page: the
+                    // edit minus badge stands 8pt
+                    // above its icon, and the paging
+                    // TabView clips at its bounds --
+                    // the first row's badges were
+                    // half cut off. The frame grows
+                    // by the inset and the whole grid
+                    // shifts up by it below, so icon
+                    // places do not move.
+                    .padding(.top, 12)
                     .frame(width: folderPanelWidth - folderPanelPadding * 2,
-                           height: frameHeight, alignment: .topLeading)
+                           height: frameHeight + 12, alignment: .topLeading)
                     .tag(page)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(width: folderPanelWidth, height: frameHeight)
+            .frame(width: folderPanelWidth, height: frameHeight + 12)
             if pageCount > 1 {
                 HStack(spacing: 6) {
                     ForEach(0..<pageCount, id: \.self) { page in
@@ -4622,9 +4649,9 @@ struct LCAppGridView: View {
                 .offset(y: 18)
             }
         }
-        .frame(width: folderPanelWidth, height: frameHeight)
+        .frame(width: folderPanelWidth, height: frameHeight + 12)
         .position(x: screenSize.width / 2,
-                  y: folderGridTop + frameHeight / 2)
+                  y: folderGridTop + frameHeight / 2 - 6)
         .opacity(showsContent ? 1 : 0)
         // Instant swap with the zoom icons, same
         // frame: crossfading both layers flashed

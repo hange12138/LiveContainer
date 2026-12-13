@@ -1131,15 +1131,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let ghostCols = item?.spanCols ?? 1
         let ghostRows = item?.spanRows ?? 1
         let ghostCellWidth = layout.columnPitch(screenWidth: size.width)
-        // The grid's tileSize, mirrored: an icon tall
-        // plus a cell width per extra row.
+        // The grid's tileSize, mirrored: icon plus a
+        // column pitch per extra column wide and a
+        // row pitch per extra row tall.
         let ghostTile = CGSize(
             width: ghostCols > 1
                 ? CGFloat(ghostCols) * ghostCellWidth
                     - (ghostCellWidth - layout.iconSize)
                 : layout.iconSize,
             height: layout.iconSize
-                + CGFloat(max(ghostRows - 1, 0)) * ghostCellWidth)
+                + CGFloat(max(ghostRows - 1, 0)) * layout.rowPitch)
         return LCHomeGhostHost(
             ghost: homeDragCoordinator.ghost,
             iconSize: layout.iconSize,

@@ -699,6 +699,12 @@ final class LCHomeDragCoordinator: ObservableObject {
 
     func clear() {
         ghostRaisedItemID = nil
+        // The source goes with the drag: left
+        // standing, a folder source blocked the
+        // folder's close unmount forever (see
+        // closeFolder) and judged later drags
+        // against a folder nobody was in.
+        if source != .desktop { source = .desktop }
         if draggingItemID != nil { draggingItemID = nil }
         if landing != nil { landing = nil }
         grabOffset = .zero
