@@ -55,12 +55,18 @@ static Class ResizeGrabberPillClass(void) {
     return pillClass;
 }
 
+/// The window corner the arc follows. Every window state
+/// that shows the handle rounds its corners by this much;
+/// nothing ever set it to anything else.
+static const CGFloat ResizeHandleWindowCornerRadius = 28.0;
+
 @implementation ResizeHandleView {
     UIView<LCLumaDodgePill> *_pill;
     CAShapeLayer *_arcLayer;
     /// The side of the square the arc is drawn in, whose bottom-right is
     /// the window's corner.
     CGFloat _side;
+    BOOL _luminanceSamplingSuspended;
 }
 
 /// SpringBoard's grabber for a window corner of `radius`, as
@@ -99,7 +105,6 @@ static Class ResizeGrabberPillClass(void) {
     // the whole square the grab area; at 1% white it does not
     // show over the guest.
     self.backgroundColor = [UIColor colorWithWhite:1 alpha:0.01];
-    _windowCornerRadius = 28.0;
     Class pillClass = ResizeGrabberPillClass();
     if (pillClass) {
         id settings = [NSClassFromString(@"MTLumaDodgePillSettings") sharedInstance];
@@ -127,17 +132,26 @@ static Class ResizeGrabberPillClass(void) {
     return self;
 }
 
-- (void)setWindowCornerRadius:(CGFloat)windowCornerRadius {
-    if (_windowCornerRadius == windowCornerRadius) {
+- (void)setLuminanceSamplingSuspended:(BOOL)suspended {
+    if (_luminanceSamplingSuspended == suspended) {
         return;
     }
-    _windowCornerRadius = windowCornerRadius;
-    [self updateGrabberPath];
+    _luminanceSamplingSuspended = suspended;
+    if (!_pill || ![_pill respondsToSelector:@selector(setBackgroundLumninanceObserver:)]) {
+        return;
+    }
+    // Private material: hand the observer back and forth
+    // guarded, so a changed signature degrades to the
+    // sampling simply continuing, never a crash mid-drag.
+    @try {
+        [_pill setBackgroundLumninanceObserver:suspended ? nil : self];
+    } @catch (NSException *exception) {
+    }
 }
 
 - (void)updateGrabberPath {
     CGFloat side = 0;
-    UIBezierPath *path = [ResizeHandleView grabberPathForCornerRadius:self.windowCornerRadius side:&side];
+    UIBezierPath *path = [ResizeHandleView grabberPathForCornerRadius:ResizeHandleWindowCornerRadius side:&side];
     _side = side;
     [_pill setCustomPillShapePath:path animated:NO];
     _arcLayer.path = path.CGPath;

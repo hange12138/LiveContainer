@@ -114,10 +114,22 @@ static const CGFloat LCSplitDetentReach = 0.05;
     CGSize size = self.stacksVertically
         ? CGSizeMake(LCSplitDividerPillLength * scale, LCSplitDividerPillThickness)
         : CGSizeMake(LCSplitDividerPillThickness, LCSplitDividerPillLength * scale);
-    _pill.bounds = CGRectMake(0, 0, size.width, size.height);
-    _pill.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
-    _pill.layer.cornerRadius = LCSplitDividerPillThickness / 2;
-    _pill.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_pill.bounds cornerRadius:LCSplitDividerPillThickness / 2].CGPath;
+    CGRect pillBounds = CGRectMake(0, 0, size.width, size.height);
+    CGPoint pillCenter = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
+    // The shadow path is rebuilt only when the pill's
+    // shape actually changes: layout passes that merely
+    // re-assert the same frame (the host refreshes the
+    // divider on its own layout) used to allocate a fresh
+    // path and re-rasterize the shadow each time.
+    BOOL shapeChanged = !CGRectEqualToRect(_pill.bounds, pillBounds);
+    if (shapeChanged) {
+        _pill.bounds = pillBounds;
+        _pill.layer.cornerRadius = LCSplitDividerPillThickness / 2;
+        _pill.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:pillBounds cornerRadius:LCSplitDividerPillThickness / 2].CGPath;
+    }
+    if (!CGPointEqualToPoint(_pill.center, pillCenter)) {
+        _pill.center = pillCenter;
+    }
 }
 
 /// The gap between the windows, all along, and around the pill a
@@ -197,6 +209,12 @@ static const CGFloat LCSplitDetentReach = 0.05;
 @property(nonatomic) UIGestureRecognizer *touchObserver;
 @property(nonatomic, weak) UIWindow *touchObserverWindow;
 @property(nonatomic) BOOL isRefreshingDivider;
+/// The bounds the divider was last refreshed for from
+/// layoutSubviews, so a layout pass at the same size
+/// (safe-area changes, a subview coming forward) does
+/// not re-run the refresh. Pair changes refresh
+/// explicitly at the state change, never through layout.
+@property(nonatomic) CGRect lastDividerLayoutBounds;
 // Declared so call sites above the definitions see prototypes.
 - (void)windowTouchObserved:(UIGestureRecognizer *)observer;
 - (void)reportTouchAtPoint:(CGPoint)point;
@@ -219,7 +237,11 @@ static const CGFloat LCSplitDetentReach = 0.05;
 - (void)layoutSubviews {
     [super layoutSubviews];
     // Rotation moves the split and the divider with it; the
-    // snapped windows relayout themselves.
+    // snapped windows relayout themselves. Only a bounds
+    // change can move the divider, though: layout passes
+    // at the same size leave it where it stands.
+    if (CGRectEqualToRect(self.bounds, self.lastDividerLayoutBounds)) return;
+    self.lastDividerLayoutBounds = self.bounds;
     [self refreshSplitDivider];
 }
 
@@ -466,7 +488,9 @@ static const CGFloat LCSplitDetentReach = 0.05;
         self.splitBackdrop = backdrop;
     }
     UIView *backdrop = self.splitBackdrop;
-    backdrop.frame = self.bounds;
+    if (!CGRectEqualToRect(backdrop.frame, self.bounds)) {
+        backdrop.frame = self.bounds;
+    }
     // Below the lower half — and below every other window
     // too, whichever order they opened in: the black
     // covers the desktop behind the pair, never a guest.
@@ -474,11 +498,14 @@ static const CGFloat LCSplitDetentReach = 0.05;
     // it, say) must not end up under a backdrop that was
     // re-inserted for the pair afterwards.
     UIView *lower = pair.firstObject;
-    for (UIView *subview in self.subviews) {
+    NSUInteger lowerIndex = MIN([self.subviews indexOfObject:lower], self.subviews.count);
+    for (NSUInteger index = 0; index < lowerIndex; index++) {
+        UIView *subview = self.subviews[index];
         DecoratedAppSceneViewController *window = (id)subview._viewDelegate;
-        if ([window isKindOfClass:DecoratedAppSceneViewController.class]
-            && [self.subviews indexOfObject:subview] < [self.subviews indexOfObject:lower]) {
+        if ([window isKindOfClass:DecoratedAppSceneViewController.class]) {
             lower = subview;
+            lowerIndex = index;
+            break;
         }
     }
     if (backdrop.superview != self
@@ -530,7 +557,7 @@ static const CGFloat LCSplitDetentReach = 0.05;
         [UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:0.86 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction animations:^{
             divider.frame = dividerFrame;
         } completion:nil];
-    } else {
+    } else if (!CGRectEqualToRect(divider.frame, dividerFrame)) {
         divider.frame = dividerFrame;
     }
     if (divider.superview != self) {

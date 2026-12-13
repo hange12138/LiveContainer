@@ -7,7 +7,6 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic) AppSceneViewController* appSceneVC;
 @property(nonatomic) UIStackView *view;
 @property(nonatomic) UIView *resizeHandle;
-@property(nonatomic) UIView* contentView;
 @property(nonatomic) UIView *tapOutsideScrim;
 
 @property(nonatomic) BOOL isMaximized;

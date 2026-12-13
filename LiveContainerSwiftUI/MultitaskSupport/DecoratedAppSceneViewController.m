@@ -231,7 +231,6 @@ static CGFloat LCSplitRatio = 0.5;
 
 @interface DecoratedAppSceneViewController() <UIContextMenuInteractionDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
-@property(nonatomic) UIPanGestureRecognizer *moveGesture;
 @property(nonatomic, readwrite) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
@@ -305,12 +304,33 @@ static CGFloat LCSplitRatio = 0.5;
 /// layout puts the frame back in the half at once, so the
 /// entrance animation lands in the half directly.
 @property(nonatomic) BOOL isOpeningIntoSplitSlot;
-@property(nonatomic) BOOL isResizingWindow;
 /// A floating-window drag is running: layout passes the
 /// drag itself triggers must not re-place the capsule on
 /// every move (it does not move with the window), so
 /// viewDidLayoutSubviews skips it until the drag ends.
 @property(nonatomic) BOOL isDraggingFloatingWindow;
+/// The drag's finger tracking, in the host's coordinates:
+/// where the finger last was, and the whole travel since
+/// the drag began. The travel rides on the view's
+/// transform while the drag runs (see moveWindow:) and is
+/// baked into the frame when it ends, so a move never
+/// writes the frame — no layout pass, no safe-area
+/// recompute, no scene-geometry sync per move.
+@property(nonatomic) CGPoint dragLastFingerLocation;
+@property(nonatomic) CGPoint dragTranslation;
+/// The transform the window carried when the drag began
+/// (identity in every resting state), restored when the
+/// travel is baked into the frame at the drag's end.
+@property(nonatomic) CGAffineTransform dragBaseTransform;
+/// The snap half the drag last previewed (-1 before the
+/// first judgement), so a move inside one zone does not
+/// re-ask the preview to show or hide itself.
+@property(nonatomic) NSInteger dragSnapSlot;
+/// The capsule state layoutTrafficLightsAnimated: last
+/// laid out, so a layout pass that changes nothing the
+/// capsule depends on writes nothing (see there).
+@property(nonatomic) BOOL lastLightsLayoutExpanded;
+@property(nonatomic) BOOL hasLaidOutLights;
 /// A frame animation (restore / maximize either way /
 /// settings-driven windowed placement) is running: scene
 /// settings callbacks arriving mid-flight must not grab
@@ -360,6 +380,9 @@ static CGFloat LCSplitRatio = 0.5;
 - (void)splitPickerPickedContainer:(NSString *)container bundlePath:(NSString *)bundlePath slot:(NSInteger)slot;
 - (void)tapOutsideScrimTapped;
 - (void)moveWindow:(UIPanGestureRecognizer *)sender;
+- (void)lc_applyDragTranslation;
+- (void)lc_bakeDragTranslation;
+- (void)lc_updateSnapPreviewForFingerLocation:(CGPoint)finger;
 - (void)resizeWindow:(UILongPressGestureRecognizer *)sender;
 - (void)updateOriginalFrame;
 - (CGRect)lc_clampedFloatingFrame:(CGRect)frame;
@@ -612,10 +635,11 @@ static CGFloat LCSplitRatio = 0.5;
         [self layoutTrafficLightsAnimated:NO];
     }
     if (self.splitPickerVC) {
-        self.splitPickerVC.view.frame = [self snapFrameForSlot:self.splitPickerSlot];
+        CGRect pickerFrame = [self snapFrameForSlot:self.splitPickerSlot];
+        if (!CGRectEqualToRect(self.splitPickerVC.view.frame, pickerFrame)) {
+            self.splitPickerVC.view.frame = pickerFrame;
+        }
     }
-    // The guest's corner may have moved or resized under the
-    // handle; re-check its colour, throttled inside.
 }
 
 #pragma mark - Window menu
@@ -782,22 +806,51 @@ static CGFloat LCSplitRatio = 0.5;
     CGFloat dotSide = expanded ? 18 : 6;
     CGFloat pitch = expanded ? 24 : 10.25;
     CGFloat inset = expanded ? 7 : 7.25;
-    NSArray<UIColor *> *colors = expanded ? @[
-        [UIColor colorWithRed:1.000 green:0.045 blue:0.096 alpha:1],
-        [UIColor colorWithRed:1.000 green:0.790 blue:0.000 alpha:1],
-        [UIColor colorWithRed:0.000 green:0.794 blue:0.281 alpha:1],
-    ] : @[
-        [UIColor colorWithRed:0.878 green:0.451 blue:0.400 alpha:1],
-        [UIColor colorWithRed:0.933 green:0.761 blue:0.380 alpha:1],
-        [UIColor colorWithRed:0.478 green:0.765 blue:0.380 alpha:1],
-    ];
+    // Built once: this runs on layout passes, and three
+    // fresh colours plus an array per pass was pure churn.
+    static NSArray<UIColor *> *expandedColors;
+    static NSArray<UIColor *> *closedColors;
+    static dispatch_once_t colorsOnce;
+    dispatch_once(&colorsOnce, ^{
+        expandedColors = @[
+            [UIColor colorWithRed:1.000 green:0.045 blue:0.096 alpha:1],
+            [UIColor colorWithRed:1.000 green:0.790 blue:0.000 alpha:1],
+            [UIColor colorWithRed:0.000 green:0.794 blue:0.281 alpha:1],
+        ];
+        closedColors = @[
+            [UIColor colorWithRed:0.878 green:0.451 blue:0.400 alpha:1],
+            [UIColor colorWithRed:0.933 green:0.761 blue:0.380 alpha:1],
+            [UIColor colorWithRed:0.478 green:0.765 blue:0.380 alpha:1],
+        ];
+    });
+    NSArray<UIColor *> *colors = expanded ? expandedColors : closedColors;
     // The drag strip runs the window's whole top edge under the
     // capsule, full screen nowhere.
+    // In the top half the strip sits below the status bar with
+    // the capsule, where a finger can actually reach it; the
+    // guest's top inset covers both.
+    CGRect topStripFrame = CGRectMake(0, statusBarClearance, self.view.bounds.size.width, LCWindowTopStripHeight);
+    CGRect capsuleFrame = CGRectMake(origin.x, origin.y, capsuleSize.width, capsuleSize.height);
+    // Nothing the capsule or the strip depends on has
+    // changed since the last layout — same state, same
+    // frames, same glass: writing the same frames, colours
+    // and corner radius again only invalidated layout and
+    // the glass's backdrop. A capsule spring already
+    // running toward this frame is left to finish, too:
+    // its model frame already stands here.
+    if (self.hasLaidOutLights && self.lastLightsLayoutExpanded == expanded
+        && CGRectEqualToRect(self.lightsView.frame, capsuleFrame)
+        && CGRectEqualToRect(self.lightsGlassView.frame, self.lightsView.bounds)
+        && self.lightsGlassView.alpha == (expanded ? 1 : 0.85)
+        && (!self.topStripView
+            || (CGRectEqualToRect(self.topStripView.frame, topStripFrame)
+                && self.topStripView.hidden == self.isMaximized))) {
+        return;
+    }
+    self.hasLaidOutLights = YES;
+    self.lastLightsLayoutExpanded = expanded;
     if (self.topStripView) {
-        // In the top half the strip sits below the status bar with
-        // the capsule, where a finger can actually reach it; the
-        // guest's top inset covers both.
-        self.topStripView.frame = CGRectMake(0, statusBarClearance, self.view.bounds.size.width, LCWindowTopStripHeight);
+        self.topStripView.frame = topStripFrame;
         self.topStripView.hidden = self.isMaximized;
     }
     void (^changes)(void) = ^{
@@ -982,9 +1035,6 @@ static CGFloat LCSplitRatio = 0.5;
 /// it.
 - (void)guestAppWasTouched {
     if (self.view.hidden || self.view.alpha < 0.1) return;
-    // The touch may change what the guest draws in its
-    // bottom-right corner; the resize arc re-checks its
-    // colour against it, throttled inside.
     // The touch that just expanded the capsule may also reach
     // the guest under it; it must not shrink it again in the
     // same instant.
@@ -1283,15 +1333,11 @@ static CGFloat LCSplitRatio = 0.5;
     self.view.layer.masksToBounds = YES;
     [self updateWindowCornerMask];
 
-    UIView *fixedPositionContentView = [[UIView alloc] initWithFrame:self.view.bounds];
-    fixedPositionContentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [self.view addArrangedSubview:fixedPositionContentView];
-    [self.view sendSubviewToBack:fixedPositionContentView];
-
-    self.contentView = [[UIView alloc] initWithFrame:self.view.bounds];
-    self.contentView.layer.anchorPoint = self.contentView.layer.position = CGPointMake(0, 0);
-    self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    [fixedPositionContentView addSubview:self.contentView];
+    // No arranged content view: the guest scene is pinned
+    // to the window's edges by constraints below and the
+    // controls are frame-placed overlays, so the clear
+    // full-window views that used to sit under them drew
+    // nothing and only joined every layout pass.
 
     // Resize handle (idea stolen from Notes debugging window).
     // Hidden full screen and in a half, where the frame is the
@@ -1345,7 +1391,6 @@ static CGFloat LCSplitRatio = 0.5;
     UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
     moveGesture.minimumNumberOfTouches = 1;
     moveGesture.maximumNumberOfTouches = 1;
-    self.moveGesture = moveGesture;
     [topStrip addGestureRecognizer:moveGesture];
     [self.view addSubview:topStrip];
     self.topStripView = topStrip;
@@ -2430,9 +2475,25 @@ static CGFloat LCSplitRatio = 0.5;
 // Full screen the strip is hidden and there is no drag.
 - (void)moveWindow:(UIPanGestureRecognizer*)sender {
     if (_isMaximized) return;
+    // A window on its way out — minimizing, or fading into
+    // picture in picture (model alpha already 0) — is not
+    // grabbed back by its strip: the exit finishes and the
+    // drag never starts. An entrance's model alpha is
+    // already 1, so a window grabbed while it grows in
+    // still drags (below).
+    if (self.isMinimizing || self.view.alpha < 0.99) return;
 
     CGPoint finger = [sender locationInView:self.view.superview];
     if (sender.state == UIGestureRecognizerStateBegan) {
+        // The finger takes the window over from whatever
+        // transition was running — entrance, snap, restore,
+        // settle: finish it now (their completions write
+        // the settled frame unconditionally) rather than
+        // fighting its animation for the transform the
+        // drag is about to drive.
+        if (self.view.layer.animationKeys.count) {
+            [self.view.layer removeAllAnimations];
+        }
         [self dismissLights];
         [self dismissSplitPicker];
         [self raiseWindowForTouch];
@@ -2442,6 +2503,15 @@ static CGFloat LCSplitRatio = 0.5;
         [self lc_ensureSnapPreviewView];
         self.isDraggingFloatingWindow = YES;
         self.dragOriginSlot = self.snapSlot;
+        self.dragLastFingerLocation = finger;
+        self.dragTranslation = CGPointZero;
+        self.dragBaseTransform = self.view.transform;
+        self.dragSnapSlot = -1;
+        // The resize arc's luminance sampling watches the
+        // guest corner under it, which travels with the
+        // window: sampling it again on every move is work
+        // for a colour that cannot change by moving.
+        [(ResizeHandleView *)self.resizeHandle setLuminanceSamplingSuspended:YES];
         if (self.snapSlot == 0) {
             // The floating frame this drag started from, so a
             // snap at the end of it can return here.
@@ -2473,29 +2543,57 @@ static CGFloat LCSplitRatio = 0.5;
                 [weakSelf applyWindowedInsetsToSettings:settings];
             }];
         }
+        if (self.dragOriginSlot == 0) {
+            // The pan only began once the finger had
+            // travelled its recognition threshold; that
+            // travel is the drag's first step, applied
+            // now so the window keeps the grab offset it
+            // was touched at, exactly as the old
+            // frame-writing drag applied it. A window
+            // dragged out of a half was just placed under
+            // the finger above, so it starts from zero
+            // instead of overshooting by the threshold.
+            self.dragTranslation = [sender translationInView:self.view.superview];
+            [self lc_applyDragTranslation];
+        }
+        // The finger may already stand in a snap zone (a
+        // snapped window grabbed by its strip at the top
+        // edge): preview that half from the first moment,
+        // as the old frame-writing drag did.
+        [self lc_updateSnapPreviewForFingerLocation:finger];
+        return;
     }
 
-    CGPoint point = [sender translationInView:self.view.superview];
-    [sender setTranslation:CGPointZero inView:self.view.superview];
+    if (!self.isDraggingFloatingWindow) return;
 
-    self.view.center = CGPointMake(self.view.center.x + point.x, self.view.center.y + point.y);
-    // The remembered frame updates once, when the drag
-    // ends — not on every move, where it only fed layout
-    // churn alongside the frame change itself.
-
-    if (sender.state == UIGestureRecognizerStateBegan || sender.state == UIGestureRecognizerStateChanged) {
-        NSInteger slot = [self snapSlotForFingerLocation:finger];
-        if (slot != 0) {
-            [self showSnapPreviewForSlot:slot];
-        } else {
-            [self hideSnapPreview];
-        }
+    if (sender.state == UIGestureRecognizerStateChanged) {
+        CGPoint delta = CGPointMake(finger.x - self.dragLastFingerLocation.x,
+                                    finger.y - self.dragLastFingerLocation.y);
+        self.dragLastFingerLocation = finger;
+        // A move that went nowhere (coalesced touch
+        // samples repeat) writes nothing and re-judges
+        // nothing: the snap zone cannot have changed
+        // under a still finger.
+        if (delta.x == 0 && delta.y == 0) return;
+        self.dragTranslation = CGPointMake(self.dragTranslation.x + delta.x,
+                                           self.dragTranslation.y + delta.y);
+        [self lc_applyDragTranslation];
+        // The remembered frame updates once, when the drag
+        // ends — not on every move.
+        [self lc_updateSnapPreviewForFingerLocation:finger];
     } else if (sender.state == UIGestureRecognizerStateEnded) {
+        // The finger's last step, between the final move
+        // and lifting, is travel too.
+        self.dragTranslation = CGPointMake(self.dragTranslation.x + finger.x - self.dragLastFingerLocation.x,
+                                           self.dragTranslation.y + finger.y - self.dragLastFingerLocation.y);
+        self.dragLastFingerLocation = finger;
         // Judged while the preview is still up, so the
         // exit hysteresis applies to letting go too.
         NSInteger slot = [self snapSlotForFingerLocation:finger];
         [self hideSnapPreview];
         self.isDraggingFloatingWindow = NO;
+        [self lc_bakeDragTranslation];
+        [(ResizeHandleView *)self.resizeHandle setLuminanceSamplingSuspended:NO];
         if (slot != 0) {
             // frameBeforeSnap must stay the floating frame from
             // before this drag reached the edge.
@@ -2513,12 +2611,79 @@ static CGFloat LCSplitRatio = 0.5;
             [self lc_settleFloatingWindowAfterDrag];
         }
         self.dragOriginSlot = 0;
+        self.dragSnapSlot = -1;
     } else if (sender.state == UIGestureRecognizerStateCancelled || sender.state == UIGestureRecognizerStateFailed) {
+        self.dragTranslation = CGPointMake(self.dragTranslation.x + finger.x - self.dragLastFingerLocation.x,
+                                           self.dragTranslation.y + finger.y - self.dragLastFingerLocation.y);
+        self.dragLastFingerLocation = finger;
         [self hideSnapPreview];
         self.isDraggingFloatingWindow = NO;
+        [self lc_bakeDragTranslation];
+        [(ResizeHandleView *)self.resizeHandle setLuminanceSamplingSuspended:NO];
         [self lc_settleFloatingWindowAfterDrag];
         self.dragOriginSlot = 0;
+        self.dragSnapSlot = -1;
     }
+}
+
+/// Puts the drag's travel on the view's transform. The
+/// travel rides there, not on the frame: writing the
+/// centre every move made UIKit recompute the window's
+/// safe area as it crossed the screen's edges — a layout
+/// pass through the whole window, the guest's layout
+/// callback and its debounced scene sync behind it —
+/// exactly where the snap zones are. A transform is the
+/// compositor's alone: no layout, no safe area, no scene
+/// geometry until the drop bakes it into the frame once.
+/// Rounded to the pixel grid, so the guest's layer is
+/// never resampled at a fractional offset while it
+/// travels.
+- (void)lc_applyDragTranslation {
+    static CGFloat screenScale;
+    static dispatch_once_t scaleOnce;
+    dispatch_once(&scaleOnce, ^{
+        screenScale = UIScreen.mainScreen.scale;
+    });
+    CGPoint applied = CGPointMake(round(self.dragTranslation.x * screenScale) / screenScale,
+                                  round(self.dragTranslation.y * screenScale) / screenScale);
+    self.view.transform = CGAffineTransformConcat(self.dragBaseTransform,
+                                                  CGAffineTransformMakeTranslation(applied.x, applied.y));
+}
+
+/// Shows or hides the snap preview for where the finger
+/// stands, only when the half it stands in has changed
+/// since the last move: inside one zone every move used
+/// to re-ask, and each ask walked the host's subviews to
+/// confirm the preview was already where it belonged.
+- (void)lc_updateSnapPreviewForFingerLocation:(CGPoint)finger {
+    NSInteger slot = [self snapSlotForFingerLocation:finger];
+    if (slot == self.dragSnapSlot) return;
+    self.dragSnapSlot = slot;
+    if (slot != 0) {
+        [self showSnapPreviewForSlot:slot];
+    } else {
+        [self hideSnapPreview];
+    }
+}
+
+/// Lands the drag's travel in the frame, once, where the
+/// finger let go: the transform goes back to what it was
+/// when the drag began and the centre takes the travel,
+/// pixel-rounded as it was applied, so the window does
+/// not jump by the rounding at the drop. Everything
+/// after the drag — snap, settle, the remembered frame,
+/// the guest's safe area — reads the frame as it always
+/// did.
+- (void)lc_bakeDragTranslation {
+    CGPoint translation = self.dragTranslation;
+    self.dragTranslation = CGPointZero;
+    self.view.transform = self.dragBaseTransform;
+    if (translation.x == 0 && translation.y == 0) return;
+    CGFloat screenScale = UIScreen.mainScreen.scale;
+    CGPoint applied = CGPointMake(round(translation.x * screenScale) / screenScale,
+                                  round(translation.y * screenScale) / screenScale);
+    self.view.center = CGPointMake(self.view.center.x + applied.x,
+                                   self.view.center.y + applied.y);
 }
 
 /// A floating drag ended without snapping: the window may
@@ -2552,7 +2717,6 @@ static CGFloat LCSplitRatio = 0.5;
     // threshold to travel first.
     CGPoint location = [sender locationInView:self.view.superview];
     if (sender.state == UIGestureRecognizerStateBegan) {
-        self.isResizingWindow = YES;
         self.lastResizeLocation = location;
         [self dismissLights];
         [self hideSnapPreview];
@@ -2562,7 +2726,6 @@ static CGFloat LCSplitRatio = 0.5;
     if (sender.state == UIGestureRecognizerStateEnded
         || sender.state == UIGestureRecognizerStateCancelled
         || sender.state == UIGestureRecognizerStateFailed) {
-        self.isResizingWindow = NO;
         [self updateOriginalFrame];
         return;
     }
@@ -2630,12 +2793,18 @@ static CGFloat LCSplitRatio = 0.5;
             }];
         }
 
-        [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
-        self.activatedVerticalConstraints = @[
-            [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-            [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
-        ];
-        [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
+        // The scene view is pinned to the window's top and
+        // bottom in every state, so the pair is built once
+        // and left active: tearing it down and rebuilding
+        // the same two constraints on every state change
+        // only invalidated the layout it then forced.
+        if (!self.activatedVerticalConstraints) {
+            self.activatedVerticalConstraints = @[
+                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor]
+            ];
+            [NSLayoutConstraint activateConstraints:self.activatedVerticalConstraints];
+        }
 
         [self.view layoutIfNeeded];
     };
@@ -2709,12 +2878,16 @@ static CGFloat LCSplitRatio = 0.5;
 }
 
 - (void)updateWindowedFrameWithSettings:(UIMutableApplicationSceneSettings *)settings {
-    if (self.isWindowFrameTransitioning) {
+    if (self.isWindowFrameTransitioning || self.isDraggingFloatingWindow) {
         // A restore / maximize / settle animation owns the
-        // frame right now; a settings sync arriving
-        // mid-flight applies its insets and leaves the
-        // frame to the animation, whose completion writes
-        // the settled frame back.
+        // frame right now — or the finger does, through
+        // the drag's transform, with the frame still
+        // standing where the drag began. A settings sync
+        // arriving mid-flight applies its insets and
+        // leaves the frame to the animation's completion,
+        // or to the drop that bakes the travel into it;
+        // animating the frame to the remembered place
+        // under the finger would fight the drag.
         [self applyWindowedInsetsToSettings:settings];
         return;
     }

@@ -60,6 +60,16 @@ typedef NS_ENUM(NSInteger, GeneratedIconStyle){
 
 @interface UIImage(LiveContainer)
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder;
+/// A system app's own Home Screen icon by bundle
+/// identifier (the Settings icon, com.apple.Preferences),
+/// light or dark. The app's bundle lives outside this
+/// app's sandbox, so the bundle URL is resolved through
+/// LaunchServices and drawn by IconServices; the file
+/// itself is never read here. Nil where no route yields
+/// an icon — for dark before iOS 18 always nil, as the
+/// generator forces the light style there and a light
+/// icon must not be mislabelled dark.
++ (instancetype)systemAppIconForBundleIdentifier:(NSString*)bundleIdentifier dark:(BOOL)dark;
 @end
 BOOL saveCGImage(CGImageRef image, NSURL *url);
 CGImageRef loadCGImageFromURL(NSURL *url);

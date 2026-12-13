@@ -751,20 +751,86 @@ final class LCHomeLayoutStore: ObservableObject {
     // MARK: Moving things around the desktop
 
     /// Moves the item with `itemID` so it lands at
-    /// `targetIndex` in the final order (clamped).
-    /// Landing on an empty slot swaps with it, so a
-    /// page break's gaps can be filled exactly.
+    /// `targetIndex` in the final order (clamped):
+    /// a plain remove-and-insert, exactly the order
+    /// the drag preview shows, so the neighbours
+    /// that made room in the preview are already
+    /// standing where the commit leaves them. (It
+    /// used to swap when the target index held an
+    /// empty slot -- but the target is a final
+    /// index among the others, so that read the
+    /// empty only when the drag came from its
+    /// right; from the left the same drop inserted
+    /// before the empty instead, and the preview,
+    /// which always inserted, disagreed with the
+    /// commit on one side: neighbours that had
+    /// made room jumped back at the drop. Landing
+    /// in an empty slot is swapWithEmpty below,
+    /// chosen by the empty's identity, not by an
+    /// index that may or may not hold it.)
     func move(itemID: String, toIndex targetIndex: Int) {
         update { items, _ in
             guard let from = items.firstIndex(where: { $0.id == itemID }) else { return }
-            let to = min(max(targetIndex, 0), items.count - 1)
-            if items[to].isEmpty, to != from {
-                items.swapAt(from, to)
-                return
-            }
             let item = items.remove(at: from)
             items.insert(item, at: min(max(targetIndex, 0), items.count))
         }
+    }
+
+    /// Lands a desktop item in an empty slot: the
+    /// two trade places, so every neighbour keeps
+    /// its slot and the empty stands where the
+    /// item was picked up -- the free placement
+    /// the gap was holding is preserved, just
+    /// moved. The preview shows the same swap
+    /// while hovering, so nothing moves at the
+    /// drop. False when either is not there.
+    @discardableResult
+    func swapWithEmpty(itemID: String, emptyID: String) -> Bool {
+        var swapped = false
+        update { items, _ in
+            guard let from = items.firstIndex(where: { $0.id == itemID }),
+                  let to = items.firstIndex(where: { $0.id == emptyID }),
+                  items[to].isEmpty, from != to else { return }
+            items.swapAt(from, to)
+            swapped = true
+        }
+        return swapped
+    }
+
+    /// Lands an app let out of its folder in an
+    /// empty slot: the empty is consumed (the app
+    /// has no desktop place to leave it in), the
+    /// folder is rewritten where it stands --
+    /// dissolved to its last app, or to an empty
+    /// slot of its own when the dragged app was
+    /// its only one -- and every neighbour keeps
+    /// its slot, as the preview showed. False
+    /// when the app, folder or empty is not there;
+    /// nothing is removed before that is known.
+    @discardableResult
+    func placeFromFolder(appID: String, folderID: String,
+                         ontoEmptyID emptyID: String) -> Bool {
+        var placed = false
+        update { items, _ in
+            guard let place = items.firstIndex(
+                    where: { $0.folder?.id == folderID }),
+                  var folder = items[place].folder,
+                  folder.appIDs.contains(appID),
+                  let emptyPlace = items.firstIndex(
+                    where: { $0.id == emptyID }),
+                  items[emptyPlace].isEmpty else { return }
+            folder.appIDs.removeAll { $0 == appID }
+            if folder.appIDs.count >= 2 {
+                items[place] = .folder(folder)
+            } else if let only = folder.appIDs.first {
+                items[place] = .app(only)
+            } else {
+                items[place] = .empty(UUID().uuidString)
+            }
+            items[emptyPlace] = .app(appID)
+            placed = true
+        }
+        return placed
     }
 
     /// Drops one app onto another desktop item: onto

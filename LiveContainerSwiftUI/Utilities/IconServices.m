@@ -121,6 +121,22 @@
 @property NSBundle* bundle;
 @end
 
+/// LaunchServices' record for an installed app, asked
+/// for a system app's bundle URL and icon: both come
+/// from the daemon, so neither needs this app to read
+/// outside its sandbox. Every use is guarded with
+/// respondsToSelector: and @try, as none of this is
+/// public API.
+@interface LSApplicationProxy : NSObject
++ (instancetype)applicationProxyForIdentifier:(NSString*)identifier;
+- (NSURL*)bundleURL;
+- (NSData*)iconDataForVariant:(NSUInteger)variant;
+@end
+
+@interface UIImage(PrivateIcon)
++ (instancetype)_applicationIconImageForBundleIdentifier:(NSString*)bundleIdentifier format:(NSInteger)format scale:(CGFloat)scale;
+@end
+
 @interface UIImageAsset(private)
 +(instancetype)_dynamicAssetNamed:(NSString*)arg1 generator:(UIImage* (^)(UIImageAsset *asset, UIImageConfiguration *config, UIImage *image))arg2 ;
 @end
@@ -278,6 +294,16 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     return image;
 }
 
+/// Whether an image is big enough to be a Home Screen
+/// icon rather than a placeholder speck: the drawn
+/// icon is 60pt at the screen's scale, so anything
+/// under 40px on a side is not it.
+static BOOL LCIsUsableIconImage(UIImage* image) {
+    return image != nil && image.CGImage != NULL
+        && CGImageGetWidth(image.CGImage) >= 40
+        && CGImageGetHeight(image.CGImage) >= 40;
+}
+
 @implementation UIImage(LiveContainer)
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
     static dispatch_once_t onceToken;
@@ -341,12 +367,107 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     
     IFImage* ifImage = [request generateImageReturningRecordIdentifiers:nil];
     CGImageRef imageRef = [ifImage CGImage];
-    
+
     if(style == Original) {
         [iconsNeedToGenerateOriginalIcon removeObject:icon];
     }
 
+    // A bundle IconServices cannot resolve (a system
+    // app's, from inside the sandbox) yields no image
+    // at all; say so plainly instead of wrapping NULL.
+    if(!imageRef) {
+        return nil;
+    }
     return [UIImage imageWithCGImage:imageRef];
+}
+
++ (instancetype)systemAppIconForBundleIdentifier:(NSString*)bundleIdentifier dark:(BOOL)dark {
+    // Before iOS 18 there is no dark variant to ask
+    // for: the generator forces the light style, and
+    // the daemon routes below only ever hand back the
+    // light icon, so a dark request gets nothing and
+    // the caller's drawn dark stand-in shows instead.
+    if(dark) {
+        if(@available(iOS 18.0, *)) {
+        } else {
+            return nil;
+        }
+    }
+    GeneratedIconStyle style = dark ? Dark : Light;
+
+    // The daemon-resolved bundle URL first: on current
+    // iOS the system apps live in a cryptex mount, and
+    // the literal /Applications path is not readable
+    // from the sandbox — gating on reading its
+    // Info.plist, as the first version did, refused
+    // every device and left the drawn stand-in up.
+    // IconServices resolves the bundle itself, so no
+    // file is read here either way.
+    @try {
+        if(!PrivClass(LSApplicationProxy)) {
+            dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY|RTLD_GLOBAL);
+        }
+        Class proxyClass = PrivClass(LSApplicationProxy);
+        if([proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+            LSApplicationProxy* proxy = [proxyClass applicationProxyForIdentifier:bundleIdentifier];
+            NSURL* bundleURL = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
+            if(bundleURL) {
+                UIImage* image = [UIImage generateIconForBundleURL:bundleURL style:style hasBorder:NO];
+                if(LCIsUsableIconImage(image)) {
+                    return image;
+                }
+            }
+            // The daemon's own icon data, light only:
+            // the variants carry no appearance, so this
+            // route must not answer a dark request.
+            // Variant 2 is the 60pt Home Screen size.
+            if(!dark && [proxy respondsToSelector:@selector(iconDataForVariant:)]) {
+                NSData* data = [proxy iconDataForVariant:2];
+                UIImage* image = data ? [UIImage imageWithData:data] : nil;
+                if(LCIsUsableIconImage(image)) {
+                    return image;
+                }
+            }
+        }
+    } @catch(NSException* exception) {
+    }
+
+    // The literal system path, drawn without reading
+    // it: where LaunchServices would not answer, the
+    // generator may still resolve the bundle. Only
+    // the Settings app's path is known literally, and
+    // on the Simulator that path is the host Mac's,
+    // so neither case is tried there.
+#if !targetEnvironment(simulator)
+    if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
+        @try {
+            NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
+            UIImage* image = [UIImage generateIconForBundleURL:app style:style hasBorder:NO];
+            if(LCIsUsableIconImage(image)) {
+                return image;
+            }
+        } @catch(NSException* exception) {
+        }
+    }
+#endif
+
+    // UIKit's own app-icon lookup, light only for the
+    // same reason as the daemon data above. Format 2
+    // is the 60pt icon.
+    if(!dark) {
+        @try {
+            if([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
+                UIImage* image = [UIImage _applicationIconImageForBundleIdentifier:bundleIdentifier
+                                                                             format:2
+                                                                              scale:UIScreen.mainScreen.scale];
+                if(LCIsUsableIconImage(image)) {
+                    return image;
+                }
+            }
+        } @catch(NSException* exception) {
+        }
+    }
+    return nil;
 }
 
 @end

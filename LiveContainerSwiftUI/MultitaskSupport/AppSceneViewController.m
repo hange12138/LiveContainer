@@ -34,8 +34,15 @@
 - (void)applySceneCornerLayers;
 - (void)applyCornerRadiusConfigurationToSettings:(UIMutableApplicationSceneSettings *)settings;
 @property int resizeDebounceToken;
-@property CFTimeInterval lastResizeRequestTime;
-@property CGPoint normalizedOrigin;
+/// The frame size, orientation and scale the guest was
+/// last told (or is about to be told, debounce pending),
+/// so a layout pass at the same size — a window merely
+/// moving, its safe area shifting — does not queue
+/// another scene sync for a frame the guest already has.
+@property CGSize lastQueuedFrameSize;
+@property UIInterfaceOrientation lastQueuedOrientation;
+@property CGFloat lastQueuedScaleRatio;
+@property BOOL hasQueuedFrame;
 @property bool isNativeWindow;
 @property NSUUID* identifier;
 @end
@@ -358,6 +365,29 @@
     }
 }
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block {
+    // A plain frame sync (no extra settings to apply) at
+    // the size the guest already has queues nothing: the
+    // layout callback above fires for moves and safe-area
+    // shifts as well as resizes, and each one used to
+    // allocate a block and a 50ms timer only for the
+    // debounce to throw it away. A caller carrying its
+    // own settings, or demanding the sync now, always
+    // runs.
+    if (!block && !_shouldSkipDebounceOnce && _hasQueuedFrame
+        && CGSizeEqualToSize(self.view.frame.size, _lastQueuedFrameSize)
+        && self.view.window.windowScene.interfaceOrientation == _lastQueuedOrientation
+        && self.scaleRatio == _lastQueuedScaleRatio) {
+        return;
+    }
+    if (!_shouldIgnoreSceneUpdates) {
+        // While scene updates are ignored (picture in
+        // picture) the queued sync will not reach the
+        // guest, so it must not count as told.
+        _hasQueuedFrame = YES;
+        _lastQueuedFrameSize = self.view.frame.size;
+        _lastQueuedOrientation = self.view.window.windowScene.interfaceOrientation;
+        _lastQueuedScaleRatio = self.scaleRatio;
+    }
     __block int currentDebounceToken = ++_resizeDebounceToken;
     dispatch_block_t queueBlock = ^{
         if(currentDebounceToken != self.resizeDebounceToken) {

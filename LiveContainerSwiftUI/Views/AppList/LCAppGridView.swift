@@ -1950,23 +1950,118 @@ struct LCAppGridView: View {
     /// judgement can read a place from. No hover yet
     /// (a Dock or menu drag just picked up) shows the
     /// layout as it stands.
-    private func previewItems(draggingID: String) -> [LCHomeLayoutItem] {
+    ///
+    /// A hover that names an empty slot -- the empty
+    /// at that place among the others -- previews
+    /// the landing in it, not an insertion beside
+    /// it: a desktop drag trades places with the
+    /// empty, a Dock or let-out drag consumes it,
+    /// and in both the neighbours stand still.
+    /// That is exactly what the commit writes
+    /// (swapWithEmpty / moveFromDock's fill /
+    /// placeFromFolder), so the drop itself moves
+    /// nobody. Previewing an insertion there while
+    /// the commit swapped (or filled) was the
+    /// landing jump: the chain that had made room
+    /// snapped back as the finger lifted. The gap
+    /// before an empty slot and the empty slot
+    /// itself are the same landing, which is what
+    /// a free-placement gap means.
+    ///
+    /// `placeOverride` previews a hover other than
+    /// the standing one: the drop recomputes its
+    /// hover from the finger (a quick drop beats
+    /// the reflow delay), and its landing anchor
+    /// must pack that preview, not the standing
+    /// one the neighbours last showed.
+    private func previewItems(draggingID: String,
+                              at placeOverride: Int? = nil)
+        -> [LCHomeLayoutItem] {
         var preview = items
-        guard let hoverIndex else { return preview }
+        guard let hoverIndex = placeOverride ?? hoverIndex else {
+            return preview
+        }
         let place = min(max(hoverIndex, 0), preview.count)
         if dragCoordinator.source == .desktop,
            let dragIndex = snapshot.indexByID[draggingID],
            dragIndex < preview.count {
-            let dragged = preview.remove(at: dragIndex)
-            preview.insert(dragged, at: min(place, preview.count))
+            let others = preview.filter { $0.id != draggingID }
+            if place < others.count, others[place].isEmpty,
+               let emptyIndex = snapshot.indexByID[others[place].id],
+               emptyIndex < preview.count {
+                preview.swapAt(dragIndex, emptyIndex)
+            } else {
+                let dragged = preview.remove(at: dragIndex)
+                preview.insert(dragged, at: min(place, preview.count))
+            }
         } else if dragCoordinator.source == .dock
                     || (dragCoordinator.source.folderID != nil
                         && folderLetOut) {
             let dragged = snapshot.itemByID[draggingID]
                 ?? .app(String(draggingID.dropFirst("app:".count)))
-            preview.insert(dragged, at: place)
+            if place < preview.count, preview[place].isEmpty {
+                preview[place] = dragged
+            } else {
+                preview.insert(dragged, at: place)
+            }
         }
         return preview
+    }
+
+    /// The empty slot a hover names, if any: the
+    /// empty at that place among the others (a
+    /// desktop drag's others leave the dragged icon
+    /// out; a Dock or let-out drag's are the whole
+    /// desktop). The commit lands in it by identity
+    /// -- see previewItems.
+    private func hoverEmptyID(draggingID: String, hover: Int) -> String? {
+        let others = dragCoordinator.source == .desktop
+            ? items.filter { $0.id != draggingID } : items
+        guard hover >= 0, hover < others.count,
+              others[hover].isEmpty else { return nil }
+        return others[hover].id
+    }
+
+    /// The point a dragged item is judged by, old
+    /// zc's gridPoint: its centre for a 1x1 icon,
+    /// the centre of its top-left cell for a block
+    /// (a widget, a large folder). Judging a block
+    /// by its centre made the make-way start a
+    /// half-block early -- dragging the clock a
+    /// finger's width right already read as over
+    /// the neighbour and shuffled it, where zc's
+    /// neighbours stand until the block's leading
+    /// cell actually reaches them (the zc video's
+    /// clock drags: Duolingo and 番茄小说 never
+    /// move). A folder candidate is never judged
+    /// for a block drag (folders and widgets fold
+    /// into nothing), so this changes no merge
+    /// judgement; a 1x1 drag is judged where it
+    /// always was.
+    private func judgementLocation(_ location: CGPoint,
+                                   draggingID: String) -> CGPoint {
+        let dragged = snapshot.itemByID[draggingID]
+        let cols = dragged?.spanCols ?? 1
+        let rows = dragged?.spanRows ?? 1
+        guard cols > 1 || rows > 1 else { return location }
+        return CGPoint(
+            x: location.x - cellWidth * CGFloat(cols - 1) / 2,
+            y: location.y - layout.rowPitch * CGFloat(rows - 1) / 2)
+    }
+
+    /// The grid slot nearest a point on the page
+    /// showing, clamped to the page: old zc's
+    /// HomeMetrics.gridIndex(nearest:).
+    private func nearestSlot(at location: CGPoint) -> Int {
+        let first = slotCenter(index: currentPage * perPage,
+                               page: currentPage)
+        let column = min(max(Int(((location.x - first.x)
+                                  / cellWidth).rounded()), 0),
+                         columns - 1)
+        let row = min(max(Int(((location.y - first.y)
+                               / layout.rowPitch).rounded()), 0),
+                      rows - 1)
+        return currentPage * perPage + row * columns + column
     }
 
     /// The icon at the grid place nearest `location`
@@ -1989,15 +2084,9 @@ struct LCAppGridView: View {
 
     private func nearestSpot(at location: CGPoint,
                              draggingID: String) -> NearestSpot? {
-        let first = slotCenter(index: currentPage * perPage,
-                               page: currentPage)
-        let column = min(max(Int(((location.x - first.x)
-                                  / cellWidth).rounded()), 0),
-                         columns - 1)
-        let row = min(max(Int(((location.y - first.y)
-                               / layout.rowPitch).rounded()), 0),
-                      rows - 1)
-        let slot = currentPage * perPage + row * columns + column
+        let slot = nearestSlot(at: location)
+        let column = (slot % perPage) % columns
+        let row = (slot % perPage) / columns
         let preview = previewItems(draggingID: draggingID)
         let packed = lcHomePack(items: preview, columns: columns,
                                 rows: rows)
@@ -2057,9 +2146,20 @@ struct LCAppGridView: View {
     /// middle with the standing hover already beside
     /// it, the hover stands rather than swapping
     /// sides as the finger wavers. The dragged icon's
-    /// own preview place lands back in it, and a free
-    /// place past the page's icons lands at the
-    /// page's end.
+    /// own preview place lands back in it. An empty
+    /// slot is landed in, whichever half of it the
+    /// finger is over (see previewItems), and a free
+    /// cell -- a packing hole, or past the page's
+    /// icons -- inserts before the first other whose
+    /// packed anchor lies past the finger's slot, so
+    /// the icon lands in the hole it was dropped in
+    /// instead of at the page's end. Held over a
+    /// block, or holding one, the two trade places
+    /// by origin side (old zc's slot(beside:) widget
+    /// rule): the x-sign rule flipped the target
+    /// before/after as the finger crossed a block's
+    /// centre, resetting the reflow beat each time,
+    /// so the neighbours waited, then jumped.
     ///
     /// One retained deviation from zc's plain x-sign
     /// rule: outside the spot's merge row band, a
@@ -2068,23 +2168,44 @@ struct LCAppGridView: View {
     /// not slide the aimed-at icon away 110ms before
     /// the finger reaches its middle (zc dodges
     /// there; sim/folder_drag_sim.py slow_down). A
-    /// spot that cannot take a folder (Settings, an
-    /// empty slot) and a drag that cannot fold
-    /// (Settings, a folder) keep the plain beside
-    /// rule: there is no hold to protect.
+    /// spot that cannot take a folder (Settings) and
+    /// a drag that cannot fold (Settings, a folder)
+    /// keep the plain beside rule: there is no hold
+    /// to protect.
     private func dropIndex(at location: CGPoint, draggingID: String,
                            spot: NearestSpot?) -> Int {
         let others = dragCoordinator.source == .desktop
             ? items.filter { $0.id != draggingID }
             : items
-        let pageStart = currentPage * perPage
         guard let spot else {
-            let onPage = pageStart < others.count
-                ? min(perPage, others.count - pageStart) : 0
-            return min(pageStart + onPage, others.count)
+            // By packed anchor, not by count: a page
+            // with a block or empties on it has fewer
+            // items than slots, and reading the page
+            // start as an index into the others put
+            // the landing a span's width of places
+            // from the finger (past the next page's
+            // head, on a page held open by empties).
+            let fingerSlot = nearestSlot(at: location)
+            let packed = lcHomePack(items: others, columns: columns,
+                                    rows: rows)
+            if let place = packed.anchors.firstIndex(
+                where: { $0 > fingerSlot }) {
+                return place
+            }
+            return others.count
         }
         if spot.item.id == draggingID {
-            return min(spot.previewIndex, others.count)
+            // The standing hover is the place the
+            // preview already shows it in. Its
+            // preview index reads the same for an
+            // insertion, but not for an empty-slot
+            // swap, where the dragged icon stands in
+            // the empty's slot while the hover names
+            // the empty among the others: returning
+            // the preview index there re-armed the
+            // reflow to a plain insertion and the
+            // neighbours jumped a beat after settling.
+            return hoverIndex ?? min(spot.previewIndex, others.count)
         }
         guard let index = others.firstIndex(
             where: { $0.id == spot.item.id }) else {
@@ -2092,6 +2213,15 @@ struct LCAppGridView: View {
         }
         let before = index
         let after = index + 1
+        if spot.item.isEmpty {
+            return before
+        }
+        let dragged = snapshot.itemByID[draggingID]
+        if (dragged?.spanCols ?? 1) > 1 || (dragged?.spanRows ?? 1) > 1
+            || spot.item.spanCols > 1 || spot.item.spanRows > 1,
+           let dragIndex = snapshot.indexByID[draggingID] {
+            return dragIndex <= index ? after : before
+        }
         if isOverIcon(spot.center, at: location, item: spot.item),
            let hoverIndex, hoverIndex == before || hoverIndex == after {
             return hoverIndex
@@ -2119,12 +2249,18 @@ struct LCAppGridView: View {
     /// neighbour making room travels to its packed
     /// place around a 2x2 block instead of shifting
     /// one slot into it. Standing still (no drag,
-    /// no hover yet, over the Dock, landing) the
-    /// preview is the layout as it stands -- and
-    /// while a folder candidate is held the hover
-    /// stands frozen (scheduleReflow refuses to
-    /// move it), so the target stays where the
-    /// finger sees it.
+    /// no hover yet, landing) the preview is the
+    /// layout as it stands -- and while a folder
+    /// candidate is held the hover stands frozen
+    /// (scheduleReflow refuses to move it), so the
+    /// target stays where the finger sees it. Over
+    /// the Dock, or on the fresh page past the
+    /// last, a desktop icon's preview is the
+    /// desktop without it: the neighbours close
+    /// its gap while it hovers there, as old zc's
+    /// preview (the layout moving it to the Dock
+    /// slot) shows, instead of closing all at once
+    /// under the drop.
     private func previewAnchorsByID() -> [String: Int] {
         // Resizing: the neighbours pack around the
         // room level, as the drag preview packs
@@ -2141,10 +2277,23 @@ struct LCAppGridView: View {
                 zip(preview.map { $0.id }, packed.anchors))
         }
         guard dragCoordinator.isDragging,
-              dragCoordinator.dockHoverIndex == nil,
               dragCoordinator.landing == nil,
-              hoverIndex != nil,
               let draggingID = dragCoordinator.draggingItemID else {
+            return Dictionary(uniqueKeysWithValues:
+                zip(items.map { $0.id }, snapshot.anchors))
+        }
+        if dragCoordinator.source == .desktop,
+           dragCoordinator.dockHoverIndex != nil
+            || (showsExtraPage
+                && currentPage == normalPageCount) {
+            let preview = items.filter { $0.id != draggingID }
+            let packed = lcHomePack(items: preview, columns: columns,
+                                    rows: rows)
+            return Dictionary(uniqueKeysWithValues:
+                zip(preview.map { $0.id }, packed.anchors))
+        }
+        guard dragCoordinator.dockHoverIndex == nil,
+              hoverIndex != nil else {
             return Dictionary(uniqueKeysWithValues:
                 zip(items.map { $0.id }, snapshot.anchors))
         }
@@ -2293,13 +2442,19 @@ struct LCAppGridView: View {
         // ticks stay: those are events, not places).
         if isDockable, let dockIndex = dockHoverIndex(at: location) {
             if dragCoordinator.dockHoverIndex != dockIndex {
-                dragCoordinator.dockHoverIndex = dockIndex
-            }
-            // Guarded writes: this runs per finger
-            // move, and re-assigning nil to @State
-            // still invalidates the grid each time.
-            if hoverIndex != nil {
-                withAnimation(LCHomeDesign.reflow) { hoverIndex = nil }
+                // Under the reflow spring: entering the
+                // Dock closes the icon's desktop gap in
+                // the preview (previewAnchorsByID), and
+                // the neighbours travel there instead
+                // of snapping. The standing hoverIndex
+                // is kept, not cleared: carried back
+                // onto the desktop, the preview resumes
+                // where it stood until the reflow beat
+                // moves it, instead of reopening the
+                // origin gap and closing it again.
+                withAnimation(LCHomeDesign.reflow) {
+                    dragCoordinator.dockHoverIndex = dockIndex
+                }
             }
             if pendingHoverIndex != nil { pendingHoverIndex = nil }
             if reflowWorkItem != nil {
@@ -2312,7 +2467,9 @@ struct LCAppGridView: View {
             return
         }
         if dragCoordinator.dockHoverIndex != nil {
-            dragCoordinator.dockHoverIndex = nil
+            withAnimation(LCHomeDesign.reflow) {
+                dragCoordinator.dockHoverIndex = nil
+            }
         }
 
         // A screen edge, held, turns the page — past
@@ -2342,9 +2499,15 @@ struct LCAppGridView: View {
         // the drop slot and the diagnostics all read
         // the same spot. Each used to search (and
         // re-pack the preview) for itself, three
-        // times a move.
+        // times a move. The spot and the drop slot
+        // are judged by the dragged item's judgement
+        // point (a block's top-left cell, old zc's
+        // gridPoint); the candidate keeps the icon
+        // centre, which for the 1x1 apps that can
+        // fold is the same point.
+        let judged = judgementLocation(location, draggingID: draggingID)
         let spot = currentPage < normalPageCount
-            ? nearestSpot(at: location, draggingID: draggingID) : nil
+            ? nearestSpot(at: judged, draggingID: draggingID) : nil
         var candidate: String?
         if draggingAppID != nil,
            dragCoordinator.source == .desktop
@@ -2377,7 +2540,7 @@ struct LCAppGridView: View {
         // after a beat — and not at all while a folder
         // candidate is held.
         let drop = currentPage < normalPageCount
-            ? dropIndex(at: location, draggingID: draggingID, spot: spot)
+            ? dropIndex(at: judged, draggingID: draggingID, spot: spot)
             : items.count
         scheduleReflow(to: drop)
         reportDiagnostics(at: location, dropIndex: drop, spot: spot)
@@ -2851,13 +3014,21 @@ struct LCAppGridView: View {
         // the reflow delay, and a hover left standing
         // from before a page turn or a fast carry
         // would land the icon a slot from the finger.
+        let judged = judgementLocation(location, draggingID: draggingID)
         let hover = (dockIndex == nil && folderTarget == nil
                      && currentPage < normalPageCount
                      && location.y < dockTop - 10)
-            ? dropIndex(at: location, draggingID: draggingID,
-                        spot: nearestSpot(at: location,
+            ? dropIndex(at: judged, draggingID: draggingID,
+                        spot: nearestSpot(at: judged,
                                           draggingID: draggingID))
             : nil
+        // The empty slot this drop lands in, if the
+        // hover names one (see previewItems): the
+        // commit trades with it or consumes it by
+        // identity, and the neighbours do not move.
+        let emptyTargetID = hover.flatMap {
+            hoverEmptyID(draggingID: draggingID, hover: $0)
+        }
         let onExtraPage = showsExtraPage && currentPage == normalPageCount
         let sourceFolderID = source.folderID
         let draggedAppID = snapshot.itemByID[draggingID]?.appID
@@ -2994,11 +3165,23 @@ struct LCAppGridView: View {
             // is the page showing.
             landingCenter = slotCenter(index: currentPage * perPage,
                                        page: currentPage)
-        } else if location.y < dockTop - 10, hover != nil {
+        } else if location.y < dockTop - 10, let hover {
             // The dragged item's packed place in the
-            // preview order is where it lands (its
-            // block centre for a 2x2).
-            if let anchor = previewAnchorsByID()[draggingID] {
+            // preview order at the recomputed hover
+            // is where it lands (its block centre for
+            // a 2x2) -- the same order the commit
+            // writes, so the ghost arrives where the
+            // real icon stands. Reading the standing
+            // preview's anchor instead flew a quick
+            // drop's ghost to the slot the neighbours
+            // last showed, and the icon popped at the
+            // committed slot when the flight ended.
+            let preview = previewItems(draggingID: draggingID, at: hover)
+            let packed = lcHomePack(items: preview, columns: columns,
+                                    rows: rows)
+            if let place = preview.firstIndex(
+                where: { $0.id == draggingID }) {
+                let anchor = packed.anchors[place]
                 let dragged = snapshot.itemByID[draggingID]
                 landingCenter = blockIconCenter(
                     anchor: anchor, cols: dragged?.spanCols ?? 1,
@@ -3021,12 +3204,27 @@ struct LCAppGridView: View {
             || onExtraPage
             || (location.y < dockTop - 10 && hover != nil)
         withAnimation(LCHomeDesign.reflow) {
+            // The preview the neighbours travel to is
+            // the recomputed hover's, in the same
+            // transaction as the commit that writes
+            // that order: one spring from where they
+            // stand to where they land, no intermediate
+            // layout from the standing hover read
+            // against the committed items.
+            if dockIndex == nil, folderTarget == nil, let hover {
+                hoverIndex = hover
+            }
             // Let out of a folder, the icon first takes
             // its place on the desktop after the folder
             // (dissolving it if it is left with one app),
             // then lands wherever it was dropped, like
-            // any desktop icon.
-            if willLand, let sourceFolderID, let draggedAppID {
+            // any desktop icon. Landing in an empty
+            // slot is the exception: placeFromFolder
+            // consumes the empty and rewrites the
+            // folder in place, so no neighbour shifts.
+            if willLand, let sourceFolderID, let draggedAppID,
+               emptyTargetID == nil || dockIndex != nil
+                || folderTarget != nil || onExtraPage {
                 layoutStore.removeFromFolder(appID: draggedAppID,
                                              folderID: sourceFolderID)
             }
@@ -3046,7 +3244,20 @@ struct LCAppGridView: View {
                 landed = true
             } else if location.y < dockTop - 10, let hover {
                 if source == .dock {
+                    // Fills the empty slot when the
+                    // hover names one, inserts beside
+                    // an icon otherwise -- the preview
+                    // showed the same.
                     layoutStore.moveFromDock(itemID: draggingID, toIndex: hover)
+                    landed = true
+                } else if let emptyTargetID, let sourceFolderID,
+                          folderLetOut, let draggedAppID {
+                    landed = layoutStore.placeFromFolder(
+                        appID: draggedAppID, folderID: sourceFolderID,
+                        ontoEmptyID: emptyTargetID)
+                } else if let emptyTargetID, source == .desktop {
+                    landed = layoutStore.swapWithEmpty(
+                        itemID: draggingID, emptyID: emptyTargetID)
                 } else if let letOutFinalIndex {
                     // Recomputed by target id against
                     // the layout as the let-out
@@ -3063,10 +3274,11 @@ struct LCAppGridView: View {
                         target = targetPlace - (dragPlace < targetPlace ? 1 : 0)
                     }
                     layoutStore.move(itemID: draggingID, toIndex: target)
+                    landed = true
                 } else {
                     layoutStore.move(itemID: draggingID, toIndex: hover)
+                    landed = true
                 }
-                landed = true
             }
             // else: let go over nothing that takes it —
             // the icon simply stands where it was, and

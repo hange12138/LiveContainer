@@ -607,26 +607,44 @@ enum LCHomeMenuDrag {
 /// artwork, following the appearance setting, and no
 /// Apple artwork is carried. Kept in Caches per iOS
 /// version, so later launches show it at once; until
-/// it is ready, or where the Settings app can't be
-/// read, the drawn stand-in below shows. Before iOS
-/// 18 the generator forces the light style, so the
-/// dark version is not taken from it there — the
+/// it is ready, or where no route yields it, the
+/// drawn stand-in below shows. Before iOS 18 the
+/// generator forces the light style, so the dark
+/// version is not taken from it there — the
 /// stand-in's dark drawing is the dark icon instead
 /// of a light icon mislabelled dark.
+///
+/// The bundle is resolved through LaunchServices and
+/// drawn by the daemon (UIImage.systemAppIcon), never
+/// read from here: the first version gated on reading
+/// /Applications/Preferences.app/Info.plist, which the
+/// sandbox refuses, so on device the system icon
+/// never arrived and the stand-in stayed up.
 final class LCHomeSystemSettingsIcon: ObservableObject {
     static let shared = LCHomeSystemSettingsIcon()
 
     @Published private(set) var light: UIImage?
     @Published private(set) var dark: UIImage?
-    private var hasStartedLoading = false
+    /// A load is in flight; a second artwork appearing
+    /// must not start another.
+    private var isLoading = false
+    /// When the last load finished empty-handed, so a
+    /// failure is retried on a later appearance (the
+    /// first attempt can race the daemon at launch)
+    /// without hammering it on every cell that scrolls
+    /// into view.
+    private var lastFailureAt: Date?
 
     func image(isDark: Bool) -> UIImage? {
         isDark ? dark : light
     }
 
     func load() {
-        guard !hasStartedLoading else { return }
-        hasStartedLoading = true
+        guard light == nil, !isLoading else { return }
+        if let lastFailureAt, Date().timeIntervalSince(lastFailureAt) < 15 {
+            return
+        }
+        isLoading = true
         Task.detached(priority: .userInitiated) {
             let light = Self.icon(isDark: false)
             var dark: UIImage?
@@ -635,26 +653,25 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
             }
             let loadedDark = dark
             await MainActor.run {
-                LCHomeSystemSettingsIcon.shared.light = light
-                LCHomeSystemSettingsIcon.shared.dark = loadedDark
+                let shared = LCHomeSystemSettingsIcon.shared
+                shared.light = light
+                shared.dark = loadedDark
+                shared.isLoading = false
+                shared.lastFailureAt = light == nil ? Date() : nil
             }
         }
     }
 
     private static func icon(isDark: Bool) -> UIImage? {
         let saved = cacheURL(isDark: isDark)
-        if let image = UIImage(contentsOfFile: saved.path) {
+        if let image = UIImage(contentsOfFile: saved.path),
+           isUsable(image) {
             return image
         }
-        guard let app = settingsAppURL,
-              FileManager.default.isReadableFile(
-                atPath: app.appendingPathComponent("Info.plist").path) else {
-            return nil
-        }
-        guard let image = UIImage.generateIcon(
-                forBundleURL: app, style: isDark ? .Dark : .Light,
-                hasBorder: false),
-              image.cgImage != nil, let png = image.pngData() else {
+        guard let image = UIImage.systemAppIcon(
+                forBundleIdentifier: "com.apple.Preferences",
+                dark: isDark),
+              isUsable(image), let png = image.pngData() else {
             return nil
         }
         try? FileManager.default.createDirectory(
@@ -662,6 +679,16 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
             withIntermediateDirectories: true)
         try? png.write(to: saved, options: .atomic)
         return image
+    }
+
+    /// Big enough to be the Home Screen icon (60pt at
+    /// the screen's scale) rather than a placeholder
+    /// speck a route handed back; the same bar the
+    /// generator wrapper applies, repeated here so a
+    /// cached speck is regenerated, not served.
+    private static func isUsable(_ image: UIImage) -> Bool {
+        guard let cgImage = image.cgImage else { return false }
+        return cgImage.width >= 40 && cgImage.height >= 40
     }
 
     private static func cacheURL(isDark: Bool) -> URL {
@@ -673,30 +700,27 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
         return caches
             .appendingPathComponent("HomeScreen", isDirectory: true)
             .appendingPathComponent(
-                "SettingsIcon-\(version)-\(isDark ? "dark" : "light").png")
-    }
-
-    private static var settingsAppURL: URL? {
-        #if targetEnvironment(simulator)
-        guard let root = ProcessInfo.processInfo
-            .environment["SIMULATOR_ROOT"] else {
-            return nil
-        }
-        return URL(fileURLWithPath: root)
-            .appendingPathComponent("Applications/Preferences.app",
-                                    isDirectory: true)
-        #else
-        return URL(fileURLWithPath: "/Applications/Preferences.app",
-                   isDirectory: true)
-        #endif
+                // v2: the first version's cache is not
+                // read again — whatever it managed to
+                // save behind its sandbox-refused gate
+                // is not the system icon.
+                "SettingsIcon-v2-\(version)-\(isDark ? "dark" : "light").png")
     }
 }
 
 /// The iOS Settings icon: the system's own where
-/// it can be read (above), drawn as old zc draws it
-/// when it can't read the system one: a silver tile
-/// (near black in dark mode) with a finely toothed
-/// gear, a light ring and a three-spoke wheel.
+/// it can be drawn (above), and a drawn stand-in in
+/// the same style where it can't. On iOS 26 that is
+/// the current system's grey tile with a white
+/// double gear (measured from zc's icon on device:
+/// tile white 0.46, outer gear 0.9, inner gear
+/// 0.65, spokes to the right and the two left
+/// diagonals); before iOS 26, old zc's silver tile
+/// (near black in dark mode) with a dark, finely
+/// toothed gear, a light ring and a three-spoke
+/// wheel. Every entry point — desktop, Dock, drag
+/// ghost and the Settings morph's gear — draws this
+/// one view, so they cannot disagree.
 struct LCHomeSettingsArtwork: View {
     let size: CGFloat
     var isDark = false
@@ -710,7 +734,7 @@ struct LCHomeSettingsArtwork: View {
             if let image = systemIcon.image(isDark: isDark) {
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
+                    .scaledToFill()
             } else {
                 drawnArtwork
             }
@@ -727,12 +751,92 @@ struct LCHomeSettingsArtwork: View {
         .accessibilityHidden(true)
     }
 
+    /// Whether this system wears the iOS 26 icon: a
+    /// grey tile and white gear, in light and dark
+    /// alike (the dark tile only goes darker).
+    private var isCurrentSystemStyle: Bool {
+        if #available(iOS 26.0, *) {
+            return true
+        }
+        return false
+    }
+
     /// The stand-in where the system's icon can't be
-    /// read. Its dark colours are the measured ones:
-    /// tile 0.42, gear 0.84, inner ring 0.55, hub
-    /// 0.43 — the earlier, paler set read washed out
-    /// beside the real dark icons.
+    /// drawn. The iOS 26 drawing follows the measured
+    /// frame: tile 0.50 over 0.42 (dark 0.20 over
+    /// 0.12), outer gear and spokes near white, the
+    /// smaller gear behind them at 0.65, the field
+    /// between the spokes a shade under the tile.
+    /// Before iOS 26 its dark colours are the measured
+    /// ones: tile 0.42, gear 0.84, inner ring 0.55,
+    /// hub 0.43 — the earlier, paler set read washed
+    /// out beside the real dark icons.
+    @ViewBuilder
     private var drawnArtwork: some View {
+        if isCurrentSystemStyle {
+            currentDrawnArtwork
+        } else {
+            legacyDrawnArtwork
+        }
+    }
+
+    private var currentDrawnArtwork: some View {
+        Canvas { context, canvasSize in
+            let side = canvasSize.width
+            let center = CGPoint(x: side / 2, y: side / 2)
+            let gear = isDark
+                ? Gradient(colors: [Color(white: 0.92), Color(white: 0.76)])
+                : Gradient(colors: [Color(white: 0.97), Color(white: 0.85)])
+            let innerGear = isDark
+                ? Gradient(colors: [Color(white: 0.55), Color(white: 0.42)])
+                : Gradient(colors: [Color(white: 0.68), Color(white: 0.55)])
+            let field = isDark
+                ? Gradient(colors: [Color(white: 0.16), Color(white: 0.1)])
+                : Gradient(colors: [Color(white: 0.44), Color(white: 0.37)])
+            let top = CGPoint(x: side / 2, y: side * 0.08)
+            let bottom = CGPoint(x: side / 2, y: side * 0.92)
+
+            // The outer gear, then the field cut back
+            // inside it so only its toothed ring stands.
+            context.fill(
+                Self.gear(center: center, outerRadius: side * 0.445,
+                          innerRadius: side * 0.398, teeth: Self.teeth),
+                with: .linearGradient(gear, startPoint: top, endPoint: bottom)
+            )
+            context.fill(Self.circle(center: center, radius: side * 0.352),
+                         with: .linearGradient(field, startPoint: top, endPoint: bottom))
+            // The smaller gear behind the spokes, its
+            // centre cut back the same way.
+            context.fill(
+                Self.gear(center: center, outerRadius: side * 0.295,
+                          innerRadius: side * 0.262, teeth: 28),
+                with: .linearGradient(innerGear, startPoint: top, endPoint: bottom)
+            )
+            context.fill(Self.circle(center: center, radius: side * 0.235),
+                         with: .linearGradient(field, startPoint: top, endPoint: bottom))
+            // Three spokes, to the right and the two
+            // left diagonals, joining hub to outer ring.
+            for angle in [0.0, 120.0, -120.0] {
+                context.fill(
+                    Self.spoke(center: center, angle: angle, length: side * 0.37, width: side * 0.075),
+                    with: .linearGradient(gear, startPoint: top, endPoint: bottom)
+                )
+            }
+            context.fill(Self.circle(center: center, radius: side * 0.085),
+                         with: .linearGradient(gear, startPoint: top, endPoint: bottom))
+            context.fill(Self.circle(center: center, radius: side * 0.032),
+                         with: .color(Color(white: isDark ? 0.14 : 0.4)))
+        }
+        .background(
+            LinearGradient(
+                colors: isDark ? [Color(white: 0.2), Color(white: 0.12)] : [Color(white: 0.5), Color(white: 0.42)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        )
+    }
+
+    private var legacyDrawnArtwork: some View {
         Canvas { context, canvasSize in
             let side = canvasSize.width
             let center = CGPoint(x: side / 2, y: side / 2)
@@ -774,7 +878,8 @@ struct LCHomeSettingsArtwork: View {
         Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius, width: radius * 2, height: radius * 2))
     }
 
-    private static func gear(center: CGPoint, outerRadius: CGFloat, innerRadius: CGFloat) -> Path {
+    private static func gear(center: CGPoint, outerRadius: CGFloat, innerRadius: CGFloat,
+                             teeth: Int = 36) -> Path {
         let step = 2 * Double.pi / Double(teeth)
         func point(_ angle: Double, _ radius: CGFloat) -> CGPoint {
             CGPoint(x: center.x + cos(angle) * radius, y: center.y + sin(angle) * radius)
