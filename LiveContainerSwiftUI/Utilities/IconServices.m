@@ -9,6 +9,7 @@
 @import ObjectiveC;
 @import UniformTypeIdentifiers;
 #include <dlfcn.h>
+#include <stdlib.h>
 #include <TargetConditionals.h>
 #import "LCUtils.h"
 
@@ -295,17 +296,97 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     return image;
 }
 
-/// Whether an image is big enough to be a Home Screen
-/// icon rather than a placeholder speck: the drawn
-/// icon is 60pt at the screen's scale, so anything
-/// under 40px on a side is not it.
+/// Whether an image can stand as a system app's
+/// Home Screen icon: big enough (the drawn icon is
+/// 60pt at the screen's scale, so anything under
+/// 40px on a side is a placeholder speck) and
+/// actually carrying artwork (lcHasIconContent:).
+/// Size alone let a full-size black tile through —
+/// generation without a border/mask handed one
+/// back and it stood on the desktop as a black
+/// square. Only the systemAppIcon routes below
+/// apply this; guest generateIcon output is never
+/// second-guessed.
 static BOOL LCIsUsableIconImage(UIImage* image) {
     return image != nil && image.CGImage != NULL
         && CGImageGetWidth(image.CGImage) >= 40
-        && CGImageGetHeight(image.CGImage) >= 40;
+        && CGImageGetHeight(image.CGImage) >= 40
+        && [UIImage lcHasIconContent:image];
+}
+
+static int LCCompareLuminance(const void* a, const void* b) {
+    float x = *(const float*)a, y = *(const float*)b;
+    return (x > y) - (x < y);
 }
 
 @implementation UIImage(LiveContainer)
+
++ (BOOL)lcHasIconContent:(UIImage*)image {
+    CGImageRef cgImage = image.CGImage;
+    if(!cgImage) {
+        return NO;
+    }
+    // Sample the whole icon down to 32x32
+    // premultiplied RGBA: a masked icon's clear
+    // corners read as black, as they do on screen
+    // over nothing, and the thresholds below are
+    // set with those corners counted.
+    const size_t side = 32;
+    const size_t count = side * side;
+    uint8_t pixels[32 * 32 * 4] = {0};
+    CGColorSpaceRef colorSpace = CGColorSpaceCreateDeviceRGB();
+    CGContextRef context = CGBitmapContextCreate(
+        pixels, side, side, 8, side * 4, colorSpace,
+        kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(colorSpace);
+    if(!context) {
+        return NO;
+    }
+    CGContextSetInterpolationQuality(context, kCGInterpolationMedium);
+    CGContextDrawImage(context, CGRectMake(0, 0, side, side), cgImage);
+    CGContextRelease(context);
+
+    // The centre must be solid artwork, not a hole
+    // or a transparent speck (central 2x2, so one
+    // interpolated pixel cannot decide it).
+    float centerAlpha = 0;
+    for(size_t y = side / 2 - 1; y <= side / 2; y++) {
+        for(size_t x = side / 2 - 1; x <= side / 2; x++) {
+            centerAlpha += pixels[(y * side + x) * 4 + 3] / 255.0f;
+        }
+    }
+    if(centerAlpha / 4 <= 0.95f) {
+        return NO;
+    }
+
+    float luminance[32 * 32];
+    size_t bright = 0, dark = 0;
+    for(size_t i = 0; i < count; i++) {
+        const uint8_t* pixel = pixels + i * 4;
+        float value = (0.2126f * pixel[0] + 0.7152f * pixel[1]
+                       + 0.0722f * pixel[2]) / 255.0f;
+        luminance[i] = value;
+        if(value > 0.65f) bright++;
+        if(value < 0.45f) dark++;
+    }
+    qsort(luminance, count, sizeof(float), LCCompareLuminance);
+    float p5 = luminance[(size_t)(0.05 * (count - 1))];
+    float p95 = luminance[(size_t)(0.95 * (count - 1))];
+    float brightFraction = (float)bright / count;
+    float darkFraction = (float)dark / count;
+    // A drawn Settings icon, light or dark, has a
+    // wide spread (grey/dark tile against a near-
+    // white gear), a gear's worth of bright pixels
+    // — never none, never the whole tile — and a
+    // real dark ground. A black square fails the
+    // spread and the bright share; a blank white
+    // tile fails the bright ceiling and the dark
+    // share.
+    return p95 - p5 > 0.35f
+        && brightFraction >= 0.02f && brightFraction <= 0.70f
+        && darkFraction > 0.05f;
+}
+
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -396,14 +477,19 @@ static BOOL LCIsUsableIconImage(UIImage* image) {
     }
     GeneratedIconStyle style = dark ? Dark : Light;
 
-    // The daemon-resolved bundle URL first: on current
-    // iOS the system apps live in a cryptex mount, and
-    // the literal /Applications path is not readable
-    // from the sandbox — gating on reading its
-    // Info.plist, as the first version did, refused
-    // every device and left the drawn stand-in up.
-    // IconServices resolves the bundle itself, so no
-    // file is read here either way.
+    // Route order, every image content-checked
+    // (LCIsUsableIconImage) before it may stand:
+    // light asks the daemon's own icon data first
+    // and UIKit's lookup second — both hand back
+    // the finished, masked icon — and only then
+    // generates from the bundle, the route that
+    // produced the black square. Dark has no daemon
+    // or UIKit variant to ask for, so generation is
+    // its only route, with border/mask on. The
+    // literal system path stands last either way.
+    // Nothing usable anywhere returns nil and the
+    // caller's drawn artwork shows.
+    NSURL* bundleURL = nil;
     @try {
         if(!PrivClass(LSApplicationProxy)) {
             dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY|RTLD_GLOBAL);
@@ -411,12 +497,14 @@ static BOOL LCIsUsableIconImage(UIImage* image) {
         Class proxyClass = PrivClass(LSApplicationProxy);
         if([proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
             LSApplicationProxy* proxy = [proxyClass applicationProxyForIdentifier:bundleIdentifier];
-            NSURL* bundleURL = [proxy respondsToSelector:@selector(bundleURL)] ? [proxy bundleURL] : nil;
-            if(bundleURL) {
-                UIImage* image = [UIImage generateIconForBundleURL:bundleURL style:style hasBorder:NO];
-                if(LCIsUsableIconImage(image)) {
-                    return image;
-                }
+            // The daemon-resolved bundle URL, kept for
+            // the generation route below: on current
+            // iOS the system apps live in a cryptex
+            // mount the sandbox cannot read, and
+            // IconServices resolves the bundle itself,
+            // so no file is read here either way.
+            if([proxy respondsToSelector:@selector(bundleURL)]) {
+                bundleURL = [proxy bundleURL];
             }
             // The daemon's own icon data, light only:
             // the variants carry no appearance, so this
@@ -433,28 +521,9 @@ static BOOL LCIsUsableIconImage(UIImage* image) {
     } @catch(NSException* exception) {
     }
 
-    // The literal system path, drawn without reading
-    // it: where LaunchServices would not answer, the
-    // generator may still resolve the bundle. Only
-    // the Settings app's path is known literally, and
-    // on the Simulator that path is the host Mac's,
-    // so neither case is tried there.
-#if !TARGET_OS_SIMULATOR
-    if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
-        @try {
-            NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
-            UIImage* image = [UIImage generateIconForBundleURL:app style:style hasBorder:NO];
-            if(LCIsUsableIconImage(image)) {
-                return image;
-            }
-        } @catch(NSException* exception) {
-        }
-    }
-#endif
-
-    // UIKit's own app-icon lookup, light only for the
-    // same reason as the daemon data above. Format 2
-    // is the 60pt icon.
+    // UIKit's own app-icon lookup, light only for
+    // the same reason as the daemon data above.
+    // Format 2 is the 60pt icon.
     if(!dark) {
         @try {
             if([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
@@ -468,7 +537,42 @@ static BOOL LCIsUsableIconImage(UIImage* image) {
         } @catch(NSException* exception) {
         }
     }
+
+    // Generation from the daemon-resolved bundle.
+    // Dark generates with border/mask: without it
+    // the dark tile came back an unmasked black
+    // square. Light keeps the border off (the
+    // caller's clip shapes it) and lets the content
+    // check refuse a black tile instead.
+    if(bundleURL) {
+        @try {
+            UIImage* image = [UIImage generateIconForBundleURL:bundleURL style:style hasBorder:dark];
+            if(LCIsUsableIconImage(image)) {
+                return image;
+            }
+        } @catch(NSException* exception) {
+        }
+    }
+
+    // The literal system path, drawn without reading
+    // it: where LaunchServices would not answer, the
+    // generator may still resolve the bundle. Only
+    // the Settings app's path is known literally, and
+    // on the Simulator that path is the host Mac's,
+    // so neither case is tried there. Border/mask on
+    // and content-checked, like every route above.
+#if !TARGET_OS_SIMULATOR
+    if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
+        @try {
+            NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
+            UIImage* image = [UIImage generateIconForBundleURL:app style:style hasBorder:YES];
+            if(LCIsUsableIconImage(image)) {
+                return image;
+            }
+        } @catch(NSException* exception) {
+        }
+    }
+#endif
     return nil;
 }
-
 @end

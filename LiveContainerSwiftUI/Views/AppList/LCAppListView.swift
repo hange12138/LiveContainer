@@ -192,7 +192,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var settingsBackdropProgress: Double = 0
     @State private var isFolderOpen = false
     @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
-    @State private var runningAppsTick = 0
+    // Settings' icon hidden, driven by the zoom
+    // presentation itself (its iconHidden binding):
+    // the presentation knows the morph's exact
+    // beats — hidden from the moment the gear
+    // starts travelling, back the moment it lands
+    // — where showSettingsSheet only knew the
+    // panel was asked for. The desktop and Dock
+    // read this, not the sheet flag.
+    @State private var settingsIconHidden = false
 
     // The desktop is always the zContainer-style
     // paging grid now; there is no list layout or
@@ -243,18 +251,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     var filteredApps: [LCAppModel] {
         let apps = sortedApps
         if searchContext.debouncedQuery.isEmpty {
-            return apps
-        } else {
-            return apps.filter { app in
-                app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
-                app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
-            }
-        }
-    }
-    
-    var filteredHiddenApps: [LCAppModel] {
-        let apps = sortedHiddenApps
-        if searchContext.debouncedQuery.isEmpty || !sharedModel.isHiddenAppUnlocked {
             return apps
         } else {
             return apps.filter { app in
@@ -467,9 +463,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             return true
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.MultitaskRunningAppsChanged)) { _ in
-            runningAppsTick += 1
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSNotification.InstallAppNotification)) { obj in
             if let obj2 = obj.object as? [String: Any], let installUrl = obj2["url"] as? URL {
                 let autoReplace = obj2["autoReplace"] as? Bool ?? false
@@ -552,6 +545,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             },
             isDarkIcon: darkModeIcon,
             backdropProgress: $settingsBackdropProgress,
+            iconHidden: $settingsIconHidden,
             onDismiss: {
                 sharedModel.settingsDestination = nil
                 if sharedModel.selectedTab != .apps {
@@ -639,13 +633,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func onOpenWebViewTapped() async {
-        guard let urlToOpen = await webViewUrlInput.open(), urlToOpen != "" else {
-            return
-        }
-        await openWebView(urlString: urlToOpen)
-        
-    }
     func onAppear() {
         for app in sharedModel.apps {
             app.delegate = self
@@ -739,7 +726,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     currentPage: $homePage,
                     isEditMode: isHomeEditMode,
                     pruneLayout: sharedModel.multiLCStatus != 2,
-                    isSettingsIconHidden: sharedModel.showSettingsSheet,
+                    isSettingsIconHidden: settingsIconHidden,
                     onUnlockHidden: { Task { await authenticateUser() } },
                     onEnterEditMode: { enterHomeEditMode() },
                     onEnterEditModeAfterMenu: { enterHomeEditMode(afterMenu: true) },
@@ -1114,15 +1101,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let ghostCols = item?.spanCols ?? 1
         let ghostRows = item?.spanRows ?? 1
         let ghostCellWidth = layout.columnPitch(screenWidth: size.width)
+        // The grid's tileSize, mirrored: an icon tall
+        // plus a cell width per extra row.
         let ghostTile = CGSize(
             width: ghostCols > 1
                 ? CGFloat(ghostCols) * ghostCellWidth
                     - (ghostCellWidth - layout.iconSize)
                 : layout.iconSize,
-            height: ghostRows > 1
-                ? CGFloat(ghostRows - 1) * layout.rowPitch
-                    + layout.iconSize
-                : layout.iconSize)
+            height: layout.iconSize
+                + CGFloat(max(ghostRows - 1, 0)) * ghostCellWidth)
         return LCHomeGhostHost(
             ghost: homeDragCoordinator.ghost,
             iconSize: layout.iconSize,
@@ -1321,10 +1308,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     dockIcon(item, size: layout.iconSize,
                              app: item.appID.flatMap { appByID[$0] })
                         .opacity(homeDragCoordinator.draggingItemID == item.id
-                                 || (item.isSettings && sharedModel.showSettingsSheet)
+                                 || (item.isSettings && settingsIconHidden)
                                  ? 0 : 1)
-                        .animation(nil, value: sharedModel.showSettingsSheet)
-                        .allowsHitTesting(!(item.isSettings && sharedModel.showSettingsSheet))
+                        .animation(nil, value: settingsIconHidden)
+                        .allowsHitTesting(!(item.isSettings && settingsIconHidden))
                 }
             }
         }
@@ -1497,7 +1484,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 content
             }
         }
-        .lcHomeJiggle(isActive: isHomeEditMode && homeDragCoordinator.draggingItemID != item.id,
+        .lcHomeJiggle(isActive: isHomeEditMode && !isFolderOpen
+                          && homeDragCoordinator.draggingItemID != item.id,
                       seed: lcHomeStableSeed(item.id))
     }
 
@@ -1608,21 +1596,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .contentShape(Rectangle())
     }
 
-    func isAppRunning(_ app: LCAppModel) -> Bool {
-        _ = runningAppsTick
-        guard let container = app.uiSelectedContainer?.folderName else {
-            return false
-        }
-        return MultitaskManager.isUsing(container: container)
-    }
-
-    func closeRunningApp(_ app: LCAppModel) {
-        guard let container = app.uiSelectedContainer?.folderName else {
-            return
-        }
-        _ = MultitaskManager.terminateApp(container: container)
-    }
-
     var gridActions: LCAppGridActions {
         LCAppGridActions(
             onLaunch: { app, iconRect in gridLaunchApp(app, from: iconRect) },
@@ -1640,8 +1613,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 errorInfo = message
                 errorShow = true
             },
-            isRunning: { app in isAppRunning(app) },
-            onCloseRunning: { app in closeRunningApp(app) },
             onEnterEditMode: { enterHomeEditMode(afterMenu: true) }
         )
     }
@@ -3026,9 +2997,9 @@ struct LCHomePillHost: View {
 /// growing and shrinking never move it off the
 /// finger or off its landing slot. It mounts as
 /// exactly the icon picked up and rises under lift;
-/// once the coordinator says it is landing, the
-/// drop transaction the grid opened animates the
-/// flight, the shrink back to size (or away into a
+/// once the coordinator says it is landing, its
+/// implicit drop animation on that value flies it
+/// home, shrinking back to size (or away into a
 /// folder), the shadow out and the name back in.
 struct LCHomeDragGhost<Icon: View>: View {
     let iconSize: CGFloat
@@ -3088,6 +3059,13 @@ struct LCHomeDragGhost<Icon: View>: View {
                 y: LCHomeDesign.liftedShadowOffset)
         .position(x: center.x,
                   y: center.y - tileHeight / 2 + cellHeight / 2)
+        // The flight home is this implicit animation:
+        // the drop's one reflow transaction begins
+        // the landing, and the ghost alone rides the
+        // drop curve to its place while the
+        // neighbours reflow. No transaction is opened
+        // for the ghost itself.
+        .animation(LCHomeDesign.drop, value: landing)
         .onAppear {
             withAnimation(LCHomeDesign.lift) {
                 isRaised = true

@@ -470,20 +470,57 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// The Dock slot the drag hovers, worked out by
     /// the grid (it owns the geometry): an insertion
     /// index, or the slot a full Dock would swap with.
-    @Published var dockHoverIndex: Int?
+    /// Behind a same-value guard: assigning the value
+    /// it already holds publishes nothing, so a hover
+    /// judgement that lands where the last one did
+    /// does not re-render the trees observing this.
+    @Published private var dockHoverIndexStorage: Int?
+    var dockHoverIndex: Int? {
+        get { dockHoverIndexStorage }
+        set {
+            if dockHoverIndexStorage != newValue {
+                dockHoverIndexStorage = newValue
+            }
+        }
+    }
     /// The desktop item the drag is held over, in
     /// stages: candidate (finger in its middle),
     /// preview (held there a beat — the folder tile
     /// shows), target (held longer — letting go makes
-    /// or joins the folder).
-    @Published var folderCandidateID: String?
-    @Published var folderPreviewID: String?
-    @Published var folderTargetID: String?
-    /// Bumped when a drag ends, with the finger's last
-    /// place: the grid watches this and resolves the
-    /// drop while the hover state above still stands,
-    /// then clears the drag.
-    @Published private(set) var dropGeneration = 0
+    /// or joins the folder). The candidate itself
+    /// renders nothing — the merge glass waits for
+    /// the armed target — so it is a plain value:
+    /// publishing it re-rendered the whole grid on
+    /// every candidate change for a state no cell
+    /// draws. Preview and target do render, behind
+    /// the same same-value guard as the Dock hover.
+    var folderCandidateID: String?
+    @Published private var folderPreviewIDStorage: String?
+    var folderPreviewID: String? {
+        get { folderPreviewIDStorage }
+        set {
+            if folderPreviewIDStorage != newValue {
+                folderPreviewIDStorage = newValue
+            }
+        }
+    }
+    @Published private var folderTargetIDStorage: String?
+    var folderTargetID: String? {
+        get { folderTargetIDStorage }
+        set {
+            if folderTargetIDStorage != newValue {
+                folderTargetIDStorage = newValue
+            }
+        }
+    }
+    /// The grid's drop resolution, registered with
+    /// the hover judgement: a gesture's onEnded ends
+    /// the drag here and this runs resolveDrop in
+    /// that same call, while the hover state above
+    /// still stands — no published generation and
+    /// onChange relay between the finger lifting and
+    /// the drop resolving a render later.
+    var onDrop: (() -> Void)?
     private(set) var dropLocation: CGPoint = .zero
     /// Where the icon stood when it was picked up, in
     /// screen coordinates: a cancelled drag flies
@@ -531,9 +568,9 @@ final class LCHomeDragCoordinator: ObservableObject {
         // flight where it stands: the landed icon
         // shows at its place and the ghost is the new
         // icon from here.
-        landing = nil
-        draggingItemID = itemID
-        self.source = source
+        if landing != nil { landing = nil }
+        if draggingItemID != itemID { draggingItemID = itemID }
+        if self.source != source { self.source = source }
         originCenter = iconCenter ?? location
         grabOffset = iconCenter.map {
             CGSize(width: $0.x - location.x, height: $0.y - location.y)
@@ -556,7 +593,7 @@ final class LCHomeDragCoordinator: ObservableObject {
         guard draggingItemID != nil, landing == nil else { return }
         dropLocation = CGPoint(x: location.x + grabOffset.width,
                                y: location.y + grabOffset.height)
-        dropGeneration += 1
+        onDrop?()
     }
 
     /// Starts the ghost's flight to its place. The
@@ -590,8 +627,8 @@ final class LCHomeDragCoordinator: ObservableObject {
     }
 
     func clear() {
-        draggingItemID = nil
-        landing = nil
+        if draggingItemID != nil { draggingItemID = nil }
+        if landing != nil { landing = nil }
         grabOffset = .zero
         dockHoverIndex = nil
         folderCandidateID = nil
@@ -629,9 +666,31 @@ final class LCHomeLayoutStore: ObservableObject {
         }
     }
 
+    /// Saving is coalesced off the change itself:
+    /// a drop commits several layout writes in one
+    /// transaction, and encoding + writing defaults
+    /// synchronously inside it taxed the very frame
+    /// the neighbours start moving in. The first
+    /// change schedules one write for the next
+    /// runloop turn; changes before it runs only
+    /// re-dirty the flag, and the write encodes the
+    /// layout as it then stands.
+    private var saveDirty = false
+    private var saveScheduled = false
+
     private func save() {
-        if let data = try? JSONEncoder().encode(LCHomeLayoutData(items: items, dock: dockItems)) {
-            defaults.set(data, forKey: Self.storageKey)
+        saveDirty = true
+        guard !saveScheduled else { return }
+        saveScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.saveScheduled = false
+            guard self.saveDirty else { return }
+            self.saveDirty = false
+            if let data = try? JSONEncoder().encode(
+                LCHomeLayoutData(items: self.items, dock: self.dockItems)) {
+                self.defaults.set(data, forKey: Self.storageKey)
+            }
         }
     }
 
@@ -640,8 +699,12 @@ final class LCHomeLayoutStore: ObservableObject {
         var nextDock = dockItems
         mutate(&nextItems, &nextDock)
         guard nextItems != items || nextDock != dockItems else { return }
-        items = nextItems
-        dockItems = nextDock
+        // Each side publishes only when it actually
+        // changed: a desktop-only write must not
+        // invalidate the Dock's observers, or the
+        // reverse.
+        if nextItems != items { items = nextItems }
+        if nextDock != dockItems { dockItems = nextDock }
         save()
     }
 

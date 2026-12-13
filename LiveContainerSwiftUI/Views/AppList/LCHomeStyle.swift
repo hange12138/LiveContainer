@@ -664,9 +664,16 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
 
     private static func icon(isDark: Bool) -> UIImage? {
         let saved = cacheURL(isDark: isDark)
-        if let image = UIImage(contentsOfFile: saved.path),
-           isUsable(image) {
-            return image
+        if let image = UIImage(contentsOfFile: saved.path) {
+            if isUsable(image) {
+                return image
+            }
+            // A cached tile that fails the content
+            // check (the black square an earlier route
+            // handed back) is deleted, not served and
+            // not left to be re-read every launch:
+            // regeneration below starts clean.
+            try? FileManager.default.removeItem(at: saved)
         }
         guard let image = UIImage.systemAppIcon(
                 forBundleIdentifier: "com.apple.Preferences",
@@ -683,12 +690,16 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
 
     /// Big enough to be the Home Screen icon (60pt at
     /// the screen's scale) rather than a placeholder
-    /// speck a route handed back; the same bar the
-    /// generator wrapper applies, repeated here so a
-    /// cached speck is regenerated, not served.
+    /// speck a route handed back, and actually
+    /// carrying artwork by the one shared content
+    /// check (UIImage.lcHasIconContent) — the same
+    /// bar every systemAppIcon route applies,
+    /// repeated here so a cached black tile is
+    /// regenerated, not served.
     private static func isUsable(_ image: UIImage) -> Bool {
         guard let cgImage = image.cgImage else { return false }
         return cgImage.width >= 40 && cgImage.height >= 40
+            && UIImage.lcHasIconContent(image)
     }
 
     private static func cacheURL(isDark: Bool) -> URL {
@@ -700,11 +711,13 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
         return caches
             .appendingPathComponent("HomeScreen", isDirectory: true)
             .appendingPathComponent(
-                // v2: the first version's cache is not
-                // read again — whatever it managed to
-                // save behind its sandbox-refused gate
-                // is not the system icon.
-                "SettingsIcon-v2-\(version)-\(isDark ? "dark" : "light").png")
+                // v3: earlier caches are not read
+                // again — v1 saved behind its sandbox-
+                // refused gate, and v2 could save the
+                // black tile a borderless generation
+                // handed back, which the content check
+                // now refuses anyway.
+                "SettingsIcon-v3-\(version)-\(isDark ? "dark" : "light").png")
     }
 }
 
@@ -730,13 +743,18 @@ struct LCHomeSettingsArtwork: View {
     private static let teeth = 36
 
     var body: some View {
-        Group {
+        ZStack {
+            // The drawn stand-in always stands under
+            // the system image: if a route ever hands
+            // back a tile with clear or missing parts
+            // that slipped the content check, the
+            // gear shows through instead of wallpaper
+            // or black.
+            drawnArtwork
             if let image = systemIcon.image(isDark: isDark) {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFill()
-            } else {
-                drawnArtwork
             }
         }
         .frame(width: size, height: size)
@@ -915,6 +933,21 @@ struct LCHomeSettingsArtwork: View {
 
 // MARK: - Jiggle (old zc HomeJiggle)
 
+/// The jiggle's tilt and shift as a modifier of
+/// their own, for the pre-iOS 17 scoping above.
+private struct LCHomeJigglePose: ViewModifier {
+    let tilt: Double
+    let x: Double
+    let y: Double
+    let anchor: UnitPoint
+
+    func body(content: Content) -> some View {
+        content
+            .rotationEffect(.radians(tilt), anchor: anchor)
+            .offset(x: x, y: y)
+    }
+}
+
 /// Edit-mode wobble as SpringBoard makes it: a tilt
 /// and two shifts at once, each at its own pace, each
 /// icon starting at its own point in the swing.
@@ -950,15 +983,35 @@ struct LCHomeJiggle: ViewModifier {
         TimelineView(.animation(minimumInterval: nil,
                                 paused: !isActive && settleStart == nil)) { timeline in
             let pose = pose(at: timeline.date)
-            content
-                .rotationEffect(.radians(pose.tilt), anchor: anchor)
-                .offset(x: pose.x, y: pose.y)
-                // The swing is driven by the clock, a
-                // new value every frame; no implicit
-                // animation may chase it, or edit
-                // mode's entry spring turns the first
-                // frames into a large overshoot.
-                .transaction { $0.animation = nil }
+            // The swing is driven by the clock, a new
+            // value every frame; no implicit animation
+            // may chase it, or edit mode's entry spring
+            // turns the first frames into a large
+            // overshoot. Scoped to the tilt/shift alone
+            // (old zc's way): a transaction nil-ing the
+            // animation killed every animation in the
+            // subtree — the make-way neighbours and
+            // the resize arc under this modifier stood
+            // dead while the icon swung. The scoped
+            // animation modifier is iOS 17; before it,
+            // the pose as its own modifier wearing
+            // animation(nil) scopes the same way —
+            // a ViewModifier's animation applies to
+            // its modifications only, not the subtree.
+            Group {
+                if #available(iOS 17.0, *) {
+                    content.animation(nil) { icon in
+                        icon.rotationEffect(.radians(pose.tilt),
+                                            anchor: anchor)
+                            .offset(x: pose.x, y: pose.y)
+                    }
+                } else {
+                    content.modifier(
+                        LCHomeJigglePose(tilt: pose.tilt, x: pose.x,
+                                         y: pose.y, anchor: anchor)
+                            .animation(nil))
+                }
+            }
         }
         .onAppear {
             if isActive, activatedAt == nil {
@@ -1950,6 +2003,14 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
     /// step with the morph and with an edge swipe.
     /// The wallpaper is not driven by it at all.
     @Binding var backdropProgress: Double
+    /// The desktop/Dock Settings icon hidden while
+    /// the morph stands in its place: set when the
+    /// morph takes over (only where it has an icon
+    /// frame to land in), cleared as the shrink
+    /// lands, a beat before the host goes, so the
+    /// gear hands over to the real icon instead of
+    /// doubling it through the whole flight.
+    @Binding var iconHidden: Bool
     let onDismiss: () -> Void
     @ViewBuilder let settingsContent: () -> SettingsContent
 
@@ -1985,6 +2046,9 @@ struct LCSettingsZoomPresentation<SettingsContent: View>: ViewModifier {
                 || progress == 0 || progress == 1 {
                 backdropProgress = progress
             }
+        }
+        model.onIconHiddenChange = { hidden in
+            iconHidden = hidden
         }
         model.onClosed = {
             isPresented = false
@@ -2047,6 +2111,16 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// re-reads this as the shrink runs.
     var isDarkIcon: Bool { LCAppearance.isDarkIcon }
     var onProgress: ((Double) -> Void)?
+    /// Hide/show the desktop Settings icon the morph
+    /// stands in for (the presentation's iconHidden
+    /// binding, handed over as a closure like the
+    /// backdrop's progress).
+    var onIconHiddenChange: ((Bool) -> Void)?
+    /// This opening actually hid the icon, so the
+    /// close knows to bring it back — an opening
+    /// with no icon frame never hid it and must not
+    /// toggle it either.
+    private var didHideIcon = false
     /// The shrink finished: dismiss the host.
     var onFinish: (() -> Void)?
     /// The host is gone: sync the binding back.
@@ -2062,6 +2136,7 @@ private final class LCSettingsZoomModel: ObservableObject {
     /// gesture only arms once Settings is at rest.
     private var isSettledOpen = false
     private var finishWorkItem: DispatchWorkItem?
+    private var iconUnhideWorkItem: DispatchWorkItem?
     private var settleWorkItem: DispatchWorkItem?
 
     /// Whether a left-edge swipe may start now:
@@ -2092,7 +2167,22 @@ private final class LCSettingsZoomModel: ObservableObject {
         isSettledOpen = false
         finishWorkItem?.cancel()
         finishWorkItem = nil
+        // Reopened mid-shrink: the close's unhide must
+        // not land under the new flight.
+        iconUnhideWorkItem?.cancel()
+        iconUnhideWorkItem = nil
         settleWorkItem?.cancel()
+        // The morph stands where the icon stands, so
+        // the icon itself goes — from this same turn,
+        // on both ways in (a fresh present and a
+        // shrink turned around, which both land
+        // here). No icon frame, no hiding: the morph
+        // grows from its stand-in spot and the real
+        // icon is not under it.
+        if iconFrame != nil {
+            didHideIcon = true
+            onIconHiddenChange?(true)
+        }
         withAnimation(.spring(response: 0.38, dampingFraction: 0.84)) {
             progress = 1
             dragOffset = 0
@@ -2139,6 +2229,22 @@ private final class LCSettingsZoomModel: ObservableObject {
             dragOffset = 0
             dragOffsetY = 0
             onProgress?(0)
+        }
+        if didHideIcon {
+            // The real icon returns at 0.60s, as the
+            // gear lands on its frame, and the host
+            // goes at 0.68s: the last beat of the
+            // overshoot plays over the icon itself,
+            // handing over instead of vanishing to
+            // reveal it.
+            let unhide = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.didHideIcon = false
+                self.onIconHiddenChange?(false)
+            }
+            iconUnhideWorkItem = unhide
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.60,
+                                          execute: unhide)
         }
         let work = DispatchWorkItem { [weak self] in
             self?.onFinish?()
@@ -2587,8 +2693,18 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         let shrink = downDragShrinkState(travel)
         let progress = CGFloat(shrink.progress)
         let beta = min(max(1 - (icon.midY - 32) * 0.55 / height, 0.35), 1)
-        let shiftX = (icon.midX - width / 2) * (1 - progress)
-        let shiftY = (icon.midY - height / 2) * (1 - progress)
+        // The shrink aims at the sunk icon, as the
+        // morph's own rect does: the desktop layer
+        // is scaled by the same sink at this
+        // progress, so the target centre is carried
+        // toward the screen centre by it — else the
+        // handover at release would jump sideways
+        // onto the morph's sunk centre.
+        let sink = 1 - 0.10 * min(max(progress, 0), 1)
+        let targetX = width / 2 + (icon.midX - width / 2) * sink
+        let targetY = height / 2 + (icon.midY - height / 2) * sink
+        let shiftX = (targetX - width / 2) * (1 - progress)
+        let shiftY = (targetY - height / 2) * (1 - progress)
             + travel * progress * beta
         view.transform = CGAffineTransform(a: shrink.scale, b: 0, c: 0,
                                            d: shrink.scale,
@@ -2698,9 +2814,14 @@ private final class LCSettingsZoomHostController: UIHostingController<AnyView>,
         let shrink = edgeDragShrinkState(travel)
         let progress = CGFloat(shrink.progress)
         let beta = min(max(1 - (icon.midX - 32) * 0.55 / width, 0.35), 1)
-        let shiftX = (icon.midX - width / 2) * (1 - progress)
+        // Aim at the sunk icon, as in the swipe
+        // down above and the morph itself.
+        let sink = 1 - 0.10 * min(max(progress, 0), 1)
+        let targetX = width / 2 + (icon.midX - width / 2) * sink
+        let targetY = height / 2 + (icon.midY - height / 2) * sink
+        let shiftX = (targetX - width / 2) * (1 - progress)
             + travel * progress * beta
-        let shiftY = (icon.midY - height / 2) * (1 - progress)
+        let shiftY = (targetY - height / 2) * (1 - progress)
         view.transform = CGAffineTransform(a: shrink.scale, b: 0, c: 0,
                                            d: shrink.scale,
                                            tx: shiftX, ty: shiftY)
@@ -2893,7 +3014,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             let size = geo.size
             let safe = geo.safeAreaInsets
             let origin = geo.frame(in: .global).origin
-            let icon = model.iconFrame.map {
+            let rawIcon = model.iconFrame.map {
                 CGRect(x: $0.minX - origin.x, y: $0.minY - origin.y,
                        width: $0.width, height: $0.height)
             } ?? CGRect(x: size.width / 2 - 32, y: size.height - 140, width: 64, height: 64)
@@ -2904,6 +3025,25 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // opacities (and the caller's backdrop)
             // clamp, below.
             let p: Double = model.progress
+            // The desktop icon layer sinks toward the
+            // screen centre as Settings opens (the
+            // caller scales it by backdropProgress):
+            // the icon the morph grows from and lands
+            // back in is that sunk icon, not the one
+            // at rest, so its rect is carried through
+            // the same sink — centre and size alike —
+            // and everything below (panel, gear,
+            // scale) reads the transformed rect. At
+            // rest (p <= 0, overshoot included) the
+            // sink is 1 and the rect is the icon's own.
+            let sink: CGFloat = 1 - 0.10 * min(max(p, 0), 1)
+            let icon = CGRect(
+                x: size.width / 2 + (rawIcon.midX - size.width / 2) * sink
+                    - rawIcon.width * sink / 2,
+                y: size.height / 2 + (rawIcon.midY - size.height / 2) * sink
+                    - rawIcon.height * sink / 2,
+                width: rawIcon.width * sink,
+                height: rawIcon.height * sink)
             let width: CGFloat = icon.width + (size.width - icon.width) * p
             let height: CGFloat = icon.height + (size.height - icon.height) * p
             // A left-edge swipe pulls the open panel
@@ -2947,7 +3087,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
             // content (the double image on device).
             let gearSize: CGFloat = p < 0
                 ? icon.width * (1 + min(abs(p) * 5.5, 0.12))
-                : min(width, icon.width * 2.4)
+                : min(width, icon.width * 1.5)
 
             ZStack {
                 // The panel's shadow, on a plate the
@@ -2977,9 +3117,12 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                     settingsContent()
                         .padding(.top, safe.top)
                         .padding(.bottom, safe.bottom)
-                        // Zero at p <= 0.02 with the
-                        // panel: only the gear shows.
-                        .opacity(min(max((p - 0.16) / 0.34, 0), 1))
+                        // Zero while the gear still
+                        // stands (p <= 0.18): the content
+                        // fades in only as the gear
+                        // finishes fading out, so the two
+                        // never double-image.
+                        .opacity(min(max((p - 0.18) / 0.30, 0), 1))
                         .allowsHitTesting(p > 0.9)
 
                 }
@@ -3005,7 +3148,7 @@ private struct LCSettingsZoomContent<SettingsContent: View>: View {
                 LCHomeSettingsArtwork(size: gearSize,
                                       isDark: model.isDarkIcon)
                     .position(center)
-                    .opacity(min(max(1 - p / 0.24, 0), 1))
+                    .opacity(min(max(1 - p / 0.18, 0), 1))
                     .allowsHitTesting(false)
             }
             .frame(width: size.width, height: size.height)
@@ -3434,60 +3577,188 @@ struct LCHomeResizeArcShape: Shape {
     }
 }
 
+/// The arc's non-glass face, where Liquid Glass
+/// does not stand (before iOS 26, or switched
+/// off): the silver gradient the handle wore
+/// before, highlighted by brightness.
 private struct LCHomeResizeArcGlass: View {
     let isHighlighted: Bool
     let isDark: Bool
 
     var body: some View {
-        Group {
-            if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-                Color.clear
-                    .glassEffect(.clear, in: LCHomeResizeArcShape())
-            } else {
+        LCHomeResizeArcShape()
+            .fill(LinearGradient(
+                colors: [Color(white: 0.84), Color(white: 0.5)],
+                startPoint: .top, endPoint: .bottom))
+            .overlay {
                 LCHomeResizeArcShape()
-                    .fill(LinearGradient(
-                        colors: [Color(white: 0.84), Color(white: 0.5)],
-                        startPoint: .top, endPoint: .bottom))
-                    .overlay {
-                        LCHomeResizeArcShape()
-                            .stroke(.white.opacity(0.8), lineWidth: 1)
-                    }
-                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    .stroke(.white.opacity(0.8), lineWidth: 1)
             }
-        }
-        .brightness(isHighlighted ? 0.1 : 0)
-        .saturation(isHighlighted && isDark ? 1.6 : 1)
-        .environment(\.colorScheme, isDark ? .dark : .light)
+            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+            .brightness(isHighlighted ? 0.1 : 0)
+            .saturation(isHighlighted && isDark ? 1.6 : 1)
+            .environment(\.colorScheme, isDark ? .dark : .light)
     }
 }
 
-/// The arc's glass in its own hosting controller,
-/// so the jiggle tilts it as one piece.
+/// The arc in clear Liquid Glass, drawn in UIKit:
+/// a UIVisualEffectView wearing UIGlassEffect
+/// (.clear), masked by a CAShapeLayer cut to the
+/// arc's own stroked path (LCHomeResizeArcShape's
+/// geometry — radius 18, line 13, round ends).
+/// SwiftUI's glassEffect in that shape re-rendered
+/// and re-cut the glass on every jiggle frame; the
+/// UIKit view is cut once per bounds and only its
+/// tint answers a touch. Highlight is the effect's
+/// tintColor (a white wash, stronger in the dark
+/// where the clear glass reads thinner), and the
+/// interface style follows the desktop's, as the
+/// SwiftUI face's colorScheme did.
+private final class LCHomeResizeArcGlassEffectView: UIView {
+    private let effectView = UIVisualEffectView(effect: nil)
+    private let maskLayer = CAShapeLayer()
+    private var lastBounds = CGRect.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isUserInteractionEnabled = false
+        effectView.isUserInteractionEnabled = false
+        addSubview(effectView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func apply(isHighlighted: Bool, isDark: Bool) {
+        overrideUserInterfaceStyle = isDark ? .dark : .light
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .clear)
+            glass.tintColor = isHighlighted
+                ? UIColor.white.withAlphaComponent(isDark ? 0.35 : 0.25)
+                : nil
+            effectView.effect = glass
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        // The mask is cut once per bounds: layout
+        // runs on every jiggle frame, and re-cutting
+        // the same path there is the cost this view
+        // exists to avoid.
+        guard bounds != lastBounds else { return }
+        lastBounds = bounds
+        effectView.frame = bounds
+        maskLayer.frame = bounds
+        maskLayer.path = LCHomeResizeArcShape().path(in: bounds).cgPath
+        // On this view's layer, not the effect
+        // view's: the whole rendered glass, backdrop
+        // included, is cut to the arc.
+        layer.mask = maskLayer
+    }
+}
+
+/// The arc's face in its own hosting controller,
+/// so the jiggle tilts it as one piece. On iOS 26
+/// with Liquid Glass the controller carries the
+/// UIKit glass view above; before that, the
+/// SwiftUI gradient face. The touch layer and
+/// positioning live in LCHomeResizeArc and are
+/// untouched by which face stands here. The
+/// coordinator remembers what it last applied —
+/// highlight, darkness, bounds — and an update
+/// that changes none of them does nothing, so the
+/// jiggle's per-frame SwiftUI updates never reach
+/// the glass.
 private struct LCHomeResizeArcHost: UIViewControllerRepresentable {
     let isHighlighted: Bool
     let isDark: Bool
 
-    func makeUIViewController(context: Context)
-        -> UIHostingController<LCHomeResizeArcGlass> {
-        let controller = UIHostingController(
-            rootView: LCHomeResizeArcGlass(
-                isHighlighted: isHighlighted, isDark: isDark))
+    final class Coordinator {
+        weak var glassView: LCHomeResizeArcGlassEffectView?
+        weak var gradientHost: UIHostingController<LCHomeResizeArcGlass>?
+        private var applied: (isHighlighted: Bool, isDark: Bool,
+                              bounds: CGRect)?
+
+        func apply(isHighlighted: Bool, isDark: Bool, bounds: CGRect) {
+            if let applied,
+               applied.isHighlighted == isHighlighted,
+               applied.isDark == isDark,
+               applied.bounds == bounds {
+                return
+            }
+            applied = (isHighlighted, isDark, bounds)
+            glassView?.apply(isHighlighted: isHighlighted, isDark: isDark)
+            gradientHost?.rootView = LCHomeResizeArcGlass(
+                isHighlighted: isHighlighted, isDark: isDark)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        let controller = UIViewController()
         controller.view.backgroundColor = .clear
         controller.view.isUserInteractionEnabled = false
-        if #available(iOS 16.0, *) {
-            controller.sizingOptions = []
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+            let glassView = LCHomeResizeArcGlassEffectView()
+            glassView.translatesAutoresizingMaskIntoConstraints = false
+            controller.view.addSubview(glassView)
+            NSLayoutConstraint.activate([
+                glassView.leadingAnchor.constraint(
+                    equalTo: controller.view.leadingAnchor),
+                glassView.trailingAnchor.constraint(
+                    equalTo: controller.view.trailingAnchor),
+                glassView.topAnchor.constraint(
+                    equalTo: controller.view.topAnchor),
+                glassView.bottomAnchor.constraint(
+                    equalTo: controller.view.bottomAnchor),
+            ])
+            context.coordinator.glassView = glassView
+        } else {
+            let host = UIHostingController(
+                rootView: LCHomeResizeArcGlass(
+                    isHighlighted: isHighlighted, isDark: isDark))
+            host.view.backgroundColor = .clear
+            host.view.isUserInteractionEnabled = false
+            if #available(iOS 16.0, *) {
+                host.sizingOptions = []
+            }
+            if #available(iOS 16.4, *) {
+                host.safeAreaRegions = []
+            }
+            controller.addChild(host)
+            host.view.translatesAutoresizingMaskIntoConstraints = false
+            controller.view.addSubview(host.view)
+            NSLayoutConstraint.activate([
+                host.view.leadingAnchor.constraint(
+                    equalTo: controller.view.leadingAnchor),
+                host.view.trailingAnchor.constraint(
+                    equalTo: controller.view.trailingAnchor),
+                host.view.topAnchor.constraint(
+                    equalTo: controller.view.topAnchor),
+                host.view.bottomAnchor.constraint(
+                    equalTo: controller.view.bottomAnchor),
+            ])
+            host.didMove(toParent: controller)
+            context.coordinator.gradientHost = host
         }
-        if #available(iOS 16.4, *) {
-            controller.safeAreaRegions = []
-        }
+        context.coordinator.apply(isHighlighted: isHighlighted,
+                                  isDark: isDark,
+                                  bounds: controller.view.bounds)
         return controller
     }
 
     func updateUIViewController(
-        _ controller: UIHostingController<LCHomeResizeArcGlass>,
+        _ controller: UIViewController,
         context: Context) {
-        controller.rootView = LCHomeResizeArcGlass(
-            isHighlighted: isHighlighted, isDark: isDark)
+        context.coordinator.apply(isHighlighted: isHighlighted,
+                                  isDark: isDark,
+                                  bounds: controller.view.bounds)
     }
 }
 
@@ -3521,14 +3792,10 @@ struct LCHomeClockFace: View {
                     .frame(maxWidth: .infinity)
             }
         } else if size.height > 260 {
-            // Large: dial above, digital below.
-            VStack(spacing: 0) {
-                dial(date: date)
-                    .frame(width: size.width,
-                           height: size.height * 0.78)
-                digital(date: date)
-                    .frame(maxHeight: .infinity)
-            }
+            // Large: the dial alone, filling the
+            // tile — no digital time or date under
+            // it, as the large clock stands.
+            dial(date: date)
         } else {
             dial(date: date)
         }
@@ -3677,16 +3944,26 @@ struct LCHomeCalendarFace: View {
         let day = calendar.component(.day, from: date)
         let names = ["星期日", "星期一", "星期二", "星期三",
                      "星期四", "星期五", "星期六"]
+        // The small tile alone carries the year and
+        // month between weekday and day number; the
+        // wider faces show the month over their grid.
+        let isSmall = size.width <= size.height * 1.4
+            && size.height <= 260
         return VStack(alignment: .leading, spacing: 2) {
             Text(names[max(min(weekday - 1, 6), 0)])
                 .font(.system(size: side * 0.09, weight: .semibold))
                 .foregroundStyle(Color(red: 0.9, green: 0.2, blue: 0.2))
+            if isSmall {
+                Text("\(calendar.component(.year, from: date))年\(calendar.component(.month, from: date))月")
+                    .font(.system(size: side * 0.085, weight: .semibold))
+                    .foregroundStyle(Color(white: 0.55))
+            }
             Text("\(day)")
                 .font(.system(size: side * 0.34, weight: .light))
                 .foregroundStyle(primary)
                 .lineLimit(1)
             Spacer(minLength: 0)
-            if size.width <= size.height * 1.4, size.height <= 260 {
+            if isSmall {
                 Text("今天没有活动")
                     .font(.system(size: 14))
                     .foregroundStyle(Color(white: 0.55))

@@ -60,15 +60,30 @@ typedef NS_ENUM(NSInteger, GeneratedIconStyle){
 
 @interface UIImage(LiveContainer)
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder;
+/// Whether an image actually carries icon artwork
+/// rather than a blank or black tile: sampled at
+/// 32x32, the centre must be opaque and the
+/// luminance spread must look like a drawn icon
+/// (a real light/dark spread, some bright gear,
+/// some dark ground). The one content check every
+/// system-icon route and the Swift cache share, so
+/// a black square one route hands back is refused
+/// everywhere alike. Guest icons are not checked:
+/// whatever a guest app ships is its icon.
++ (BOOL)lcHasIconContent:(UIImage*)image NS_SWIFT_NAME(lcHasIconContent(_:));
 /// A system app's own Home Screen icon by bundle
 /// identifier (the Settings icon, com.apple.Preferences),
-/// light or dark. The app's bundle lives outside this
-/// app's sandbox, so the bundle URL is resolved through
-/// LaunchServices and drawn by IconServices; the file
-/// itself is never read here. Nil where no route yields
-/// an icon — for dark before iOS 18 always nil, as the
-/// generator forces the light style there and a light
-/// icon must not be mislabelled dark.
+/// light or dark. Light asks the daemon's own icon
+/// data first, then UIKit's lookup, then IconServices
+/// generation from the daemon-resolved bundle URL;
+/// dark can only be generated. The literal system
+/// path is the last resort either way, and every
+/// route's image must pass lcHasIconContent: — a
+/// route that hands back a black tile is passed
+/// over, not shown. Nil where no route yields a
+/// usable icon — for dark before iOS 18 always nil,
+/// as the generator forces the light style there
+/// and a light icon must not be mislabelled dark.
 + (instancetype)systemAppIconForBundleIdentifier:(NSString*)bundleIdentifier dark:(BOOL)dark;
 @end
 BOOL saveCGImage(CGImageRef image, NSURL *url);
