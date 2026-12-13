@@ -388,6 +388,15 @@ static int LCCompareLuminance(const void* a, const void* b) {
 }
 
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
+    return [UIImage generateIconForBundleURL:url style:style
+                                   hasBorder:hasBorder
+                          specialIconOptions:2];
+}
+
++ (instancetype)generateIconForBundleURL:(NSURL*)url
+                                   style:(GeneratedIconStyle)style
+                               hasBorder:(BOOL)hasBorder
+                      specialIconOptions:(NSUInteger)specialIconOptions {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
         iconsNeedToGenerateOriginalIcon = [NSMutableSet new];
@@ -437,7 +446,7 @@ static int LCCompareLuminance(const void* a, const void* b) {
             // 0 = normal, 2 = tinted mode, 3 = liquid glass (gray scale)
             descriptor.appearanceVariant = 0;
         }
-        descriptor.specialIconOptions = 2;
+        descriptor.specialIconOptions = specialIconOptions;
     }
     
     descriptor.drawBorder = hasBorder;
@@ -478,41 +487,61 @@ static int LCCompareLuminance(const void* a, const void* b) {
     GeneratedIconStyle style = dark ? Dark : Light;
 
     // Route order, every image content-checked
-    // (LCIsUsableIconImage) before it may stand:
-    // light asks the daemon's own icon data first
-    // and UIKit's lookup second — both hand back
-    // the finished, masked icon — and only then
-    // generates from the bundle, the route that
-    // produced the black square. Dark has no daemon
-    // or UIKit variant to ask for, so generation is
-    // its only route, with border/mask on. The
-    // literal system path stands last either way.
+    // (LCIsUsableIconImage) before it may stand.
+    // Generation from the literal system path comes
+    // first, border/mask on and no special icon
+    // options: that is how the reference draws the
+    // device's own Settings icon at runtime, and it
+    // is the only route that reliably hands back
+    // the current system's artwork. The daemon's
+    // icon data and UIKit's lookup used to stand
+    // first for light, and both could return an
+    // older, black-bordered or monochrome variant
+    // that passed the content check, so generation
+    // never got its turn and the desktop wore the
+    // wrong tile. They stand last now, as fallbacks
+    // for where generation yields nothing usable.
     // Nothing usable anywhere returns nil and the
     // caller's drawn artwork shows.
-    NSURL* bundleURL = nil;
+#if !TARGET_OS_SIMULATOR
+    if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
+        @try {
+            NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
+            UIImage* image = [UIImage generateIconForBundleURL:app
+                                                         style:style
+                                                     hasBorder:YES
+                                            specialIconOptions:0];
+            if(LCIsUsableIconImage(image)) {
+                return image;
+            }
+        } @catch(NSException* exception) {
+        }
+    }
+#endif
+
+    // The daemon-resolved bundle, generated the same
+    // way (border/mask on in both appearances, no
+    // special options). On current iOS the system
+    // apps live in a cryptex mount the sandbox
+    // cannot read; IconServices resolves the bundle
+    // itself, so no file is read here either way.
+    // The proxy is kept for the daemon-data fallback
+    // below.
+    LSApplicationProxy* proxy = nil;
     @try {
         if(!PrivClass(LSApplicationProxy)) {
             dlopen("/System/Library/PrivateFrameworks/MobileCoreServices.framework/MobileCoreServices", RTLD_LAZY|RTLD_GLOBAL);
         }
         Class proxyClass = PrivClass(LSApplicationProxy);
         if([proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
-            LSApplicationProxy* proxy = [proxyClass applicationProxyForIdentifier:bundleIdentifier];
-            // The daemon-resolved bundle URL, kept for
-            // the generation route below: on current
-            // iOS the system apps live in a cryptex
-            // mount the sandbox cannot read, and
-            // IconServices resolves the bundle itself,
-            // so no file is read here either way.
-            if([proxy respondsToSelector:@selector(bundleURL)]) {
-                bundleURL = [proxy bundleURL];
-            }
-            // The daemon's own icon data, light only:
-            // the variants carry no appearance, so this
-            // route must not answer a dark request.
-            // Variant 2 is the 60pt Home Screen size.
-            if(!dark && [proxy respondsToSelector:@selector(iconDataForVariant:)]) {
-                NSData* data = [proxy iconDataForVariant:2];
-                UIImage* image = data ? [UIImage imageWithData:data] : nil;
+            proxy = [proxyClass applicationProxyForIdentifier:bundleIdentifier];
+            NSURL* bundleURL = [proxy respondsToSelector:@selector(bundleURL)]
+                ? [proxy bundleURL] : nil;
+            if(bundleURL) {
+                UIImage* image = [UIImage generateIconForBundleURL:bundleURL
+                                                             style:style
+                                                         hasBorder:YES
+                                                specialIconOptions:0];
                 if(LCIsUsableIconImage(image)) {
                     return image;
                 }
@@ -521,10 +550,21 @@ static int LCCompareLuminance(const void* a, const void* b) {
     } @catch(NSException* exception) {
     }
 
-    // UIKit's own app-icon lookup, light only for
-    // the same reason as the daemon data above.
-    // Format 2 is the 60pt icon.
+    // Fallbacks, light only: the daemon's icon data
+    // and UIKit's lookup carry no appearance, so
+    // neither may answer a dark request. Variant /
+    // format 2 is the 60pt Home Screen size.
     if(!dark) {
+        @try {
+            if([proxy respondsToSelector:@selector(iconDataForVariant:)]) {
+                NSData* data = [proxy iconDataForVariant:2];
+                UIImage* image = data ? [UIImage imageWithData:data] : nil;
+                if(LCIsUsableIconImage(image)) {
+                    return image;
+                }
+            }
+        } @catch(NSException* exception) {
+        }
         @try {
             if([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
                 UIImage* image = [UIImage _applicationIconImageForBundleIdentifier:bundleIdentifier
@@ -537,42 +577,6 @@ static int LCCompareLuminance(const void* a, const void* b) {
         } @catch(NSException* exception) {
         }
     }
-
-    // Generation from the daemon-resolved bundle.
-    // Dark generates with border/mask: without it
-    // the dark tile came back an unmasked black
-    // square. Light keeps the border off (the
-    // caller's clip shapes it) and lets the content
-    // check refuse a black tile instead.
-    if(bundleURL) {
-        @try {
-            UIImage* image = [UIImage generateIconForBundleURL:bundleURL style:style hasBorder:dark];
-            if(LCIsUsableIconImage(image)) {
-                return image;
-            }
-        } @catch(NSException* exception) {
-        }
-    }
-
-    // The literal system path, drawn without reading
-    // it: where LaunchServices would not answer, the
-    // generator may still resolve the bundle. Only
-    // the Settings app's path is known literally, and
-    // on the Simulator that path is the host Mac's,
-    // so neither case is tried there. Border/mask on
-    // and content-checked, like every route above.
-#if !TARGET_OS_SIMULATOR
-    if([bundleIdentifier isEqualToString:@"com.apple.Preferences"]) {
-        @try {
-            NSURL* app = [NSURL fileURLWithPath:@"/Applications/Preferences.app" isDirectory:YES];
-            UIImage* image = [UIImage generateIconForBundleURL:app style:style hasBorder:YES];
-            if(LCIsUsableIconImage(image)) {
-                return image;
-            }
-        } @catch(NSException* exception) {
-        }
-    }
-#endif
     return nil;
 }
 @end

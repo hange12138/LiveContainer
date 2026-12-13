@@ -26,12 +26,38 @@ import Combine
 import CoreGraphics
 import Foundation
 
-/// One folder on the home screen: its name and the apps
-/// in it, in the order they show inside the folder.
+/// One folder on the home screen: its name and the
+/// members in it, in the order they show inside the
+/// folder. A member is an app (named by its
+/// relativeBundlePath) or Settings, which stands in
+/// the list under a sentinel no bundle path can take
+/// (paths carry no colon): Settings folds into a
+/// folder like any app, and the one list keeps its
+/// place among the apps. Layouts saved before
+/// Settings could join a folder decode unchanged —
+/// they simply hold no sentinel.
 struct LCHomeFolder: Codable, Equatable, Identifiable {
+    /// Settings' member id inside a folder.
+    static let settingsMemberID = "lc-home:settings"
+
     var id: String
     var name: String
     var appIDs: [String]
+
+    var hasSettings: Bool {
+        appIDs.contains(Self.settingsMemberID)
+    }
+
+    /// The real apps among the members.
+    var realAppIDs: [String] {
+        appIDs.filter { $0 != Self.settingsMemberID }
+    }
+
+    /// The desktop item one member stands as when it
+    /// leaves the folder.
+    static func memberItem(_ memberID: String) -> LCHomeLayoutItem {
+        memberID == settingsMemberID ? .settings : .app(memberID)
+    }
     /// 1 for a plain icon-sized tile, 2 for the
     /// 2x2 large folder (edit mode's corner drag,
     /// as zc's widget resize). Layouts saved before
@@ -195,7 +221,7 @@ enum LCHomeLayoutItem: Equatable, Identifiable {
         case .app(let appID):
             return [appID]
         case .folder(let folder):
-            return folder.appIDs
+            return folder.realAppIDs
         case .widget, .settings, .empty:
             return []
         }
@@ -549,21 +575,52 @@ final class LCHomeDragCoordinator: ObservableObject {
     /// that menu starts as a folder drag and the folder
     /// can let it out as it crosses the panel's edge.
     private(set) var menuDragFolderID: String?
+    /// Where the offered icon stands, so the drag
+    /// that comes out of its menu picks it up by its
+    /// own centre (grab offset and the fly-back
+    /// origin), like every other pickup — without
+    /// it the ghost jumped to the finger and a
+    /// cancelled menu drag flew to wherever the
+    /// finger had first moved.
+    private(set) var menuDragIconCenter: CGPoint?
+    /// The item whose ghost has already risen under
+    /// the finger. The ghost's own @State reset
+    /// whenever its view was rebuilt mid-drag (a
+    /// folder letting out, the Dock stepping aside),
+    /// and the icon visibly shrank and rose again in
+    /// two stages; held here, a rebuilt ghost for
+    /// the same drag starts risen.
+    var ghostRaisedItemID: String?
 
     var isDragging: Bool { draggingItemID != nil }
 
-    func offerMenuDrag(itemID: String, folderID: String? = nil) {
+    func offerMenuDrag(itemID: String, folderID: String? = nil,
+                       iconCenter: CGPoint? = nil) {
         menuDragItemID = itemID
         menuDragFolderID = folderID
+        menuDragIconCenter = iconCenter
     }
 
     func clearMenuDrag() {
         menuDragItemID = nil
         menuDragFolderID = nil
+        menuDragIconCenter = nil
     }
 
     func begin(itemID: String, source: LCHomeDragSource, location: CGPoint,
                iconCenter: CGPoint? = nil) {
+        // One drag at a time: a second touch picking
+        // another icon up while one is in hand must
+        // not steal the drag (the first finger's
+        // gesture then fed a drag it did not own, and
+        // its lift dropped the wrong icon). Picking
+        // up mid-flight is the one supersede allowed,
+        // below.
+        guard draggingItemID == nil || landing != nil
+                || draggingItemID == itemID else { return }
+        if draggingItemID != itemID {
+            ghostRaisedItemID = nil
+        }
         // Picking another icon up mid-flight ends the
         // flight where it stands: the landed icon
         // shows at its place and the ghost is the new
@@ -627,6 +684,7 @@ final class LCHomeDragCoordinator: ObservableObject {
     }
 
     func clear() {
+        ghostRaisedItemID = nil
         if draggingItemID != nil { draggingItemID = nil }
         if landing != nil { landing = nil }
         grabOffset = .zero
@@ -773,16 +831,30 @@ final class LCHomeLayoutStore: ObservableObject {
                         next.append(item)
                     }
                 case .folder(var folder):
-                    folder.appIDs = folder.appIDs.filter {
-                        visible.contains($0) && !placed.contains($0)
+                    // Settings keeps its place among
+                    // the apps unless it already stands
+                    // in the Dock (the Dock wins any
+                    // duplicate, as above); a second
+                    // sentinel in the same folder goes.
+                    var keptSettings = false
+                    folder.appIDs = folder.appIDs.filter { memberID in
+                        if memberID == LCHomeFolder.settingsMemberID {
+                            guard !settingsPlaced, !keptSettings
+                            else { return false }
+                            keptSettings = true
+                            return true
+                        }
+                        return visible.contains(memberID)
+                            && !placed.contains(memberID)
                     }
-                    for appID in folder.appIDs { placed.insert(appID) }
+                    for appID in folder.realAppIDs { placed.insert(appID) }
+                    if keptSettings { settingsPlaced = true }
                     if folder.appIDs.count >= 2 {
                         next.append(.folder(folder))
                     } else if let only = folder.appIDs.first {
-                        // One app left: the folder is gone
-                        // and the app stands in its place.
-                        next.append(.app(only))
+                        // One member left: the folder is
+                        // gone and it stands in its place.
+                        next.append(LCHomeFolder.memberItem(only))
                     }
                 case .widget:
                     next.append(item)
@@ -886,41 +958,134 @@ final class LCHomeLayoutStore: ObservableObject {
             if folder.appIDs.count >= 2 {
                 items[place] = .folder(folder)
             } else if let only = folder.appIDs.first {
-                items[place] = .app(only)
+                items[place] = LCHomeFolder.memberItem(only)
             } else {
                 items[place] = .empty(UUID().uuidString)
             }
-            items[emptyPlace] = .app(appID)
+            items[emptyPlace] = LCHomeFolder.memberItem(appID)
             placed = true
         }
         return placed
     }
 
-    /// Drops one app onto another desktop item: onto
-    /// an app it makes a new folder in that app's
-    /// place (the target first, as on iOS), onto a
-    /// folder it joins the end of that folder. Returns
-    /// the folder's id when a folder was made or
-    /// joined, else nil.
+    /// Lands a desktop item in a free slot past the
+    /// layout's end — the sparse tail of the last
+    /// page, where no empty items stand yet: empty
+    /// slots pad the order out to the slot the
+    /// finger chose, and the item stands there, so
+    /// every page's every row takes a free placement
+    /// and the neighbours keep their slots. The pad
+    /// count is the judgement's (dropIndex), worked
+    /// out against the packing so the item's anchor
+    /// is exactly the chosen slot.
     @discardableResult
-    func dropApp(_ appID: String, ontoItemID targetID: String) -> String? {
+    func moveToFreeSlot(itemID: String, padCount: Int) -> Bool {
+        var moved = false
+        update { items, _ in
+            guard let from = items.firstIndex(where: { $0.id == itemID }),
+                  !items[from].isEmpty else { return }
+            let item = items[from]
+            // An empty stands where it was picked up,
+            // as in a swap with an empty: the free
+            // placement it leaves behind is preserved
+            // and no neighbour shifts.
+            items[from] = .empty(UUID().uuidString)
+            for _ in 0..<max(padCount, 0) {
+                items.append(.empty(UUID().uuidString))
+            }
+            items.append(item)
+            moved = true
+        }
+        return moved
+    }
+
+    /// The same free-slot landing from the Dock.
+    @discardableResult
+    func moveFromDockToFreeSlot(itemID: String, padCount: Int) -> Bool {
+        var moved = false
+        update { items, dock in
+            guard let from = dock.firstIndex(where: { $0.id == itemID })
+            else { return }
+            let item = dock.remove(at: from)
+            for _ in 0..<max(padCount, 0) {
+                items.append(.empty(UUID().uuidString))
+            }
+            items.append(item)
+            moved = true
+        }
+        return moved
+    }
+
+    /// The same free-slot landing for an app let
+    /// out of its folder: the folder is rewritten
+    /// where it stands (as placeFromFolder does),
+    /// then empties pad to the chosen slot.
+    @discardableResult
+    func placeFromFolderToFreeSlot(appID: String, folderID: String,
+                                   padCount: Int) -> Bool {
+        var placed = false
+        update { items, _ in
+            guard let place = items.firstIndex(
+                    where: { $0.folder?.id == folderID }),
+                  var folder = items[place].folder,
+                  folder.appIDs.contains(appID) else { return }
+            folder.appIDs.removeAll { $0 == appID }
+            if folder.appIDs.count >= 2 {
+                items[place] = .folder(folder)
+            } else if let only = folder.appIDs.first {
+                items[place] = LCHomeFolder.memberItem(only)
+            } else {
+                items[place] = .empty(UUID().uuidString)
+            }
+            for _ in 0..<max(padCount, 0) {
+                items.append(.empty(UUID().uuidString))
+            }
+            items.append(LCHomeFolder.memberItem(appID))
+            placed = true
+        }
+        return placed
+    }
+
+    /// Drops one member (an app, or Settings) onto
+    /// another desktop item: onto an app or Settings
+    /// it makes a new folder in that item's place
+    /// (the target first, as on iOS), onto a folder
+    /// it joins the end of that folder. Returns the
+    /// folder's id when a folder was made or joined,
+    /// else nil.
+    @discardableResult
+    func dropMember(_ memberID: String, ontoItemID targetID: String) -> String? {
         var result: String?
         update { items, dock in
-            // The dragged app may come from the Dock:
-            // it leaves there and folds into the
-            // desktop target like any desktop icon.
-            let fromDesktop = items.firstIndex(where: { $0.appID == appID })
-            let fromDock = dock.firstIndex(where: { $0.appID == appID })
+            let itemID = LCHomeFolder.memberItem(memberID).id
+            // The dragged member may come from the
+            // Dock: it leaves there and folds into
+            // the desktop target like any desktop
+            // icon.
+            let fromDesktop = items.firstIndex(where: { $0.id == itemID })
+            let fromDock = dock.firstIndex(where: { $0.id == itemID })
             guard fromDesktop != nil || fromDock != nil,
                   let target = items.firstIndex(where: { $0.id == targetID }),
                   fromDesktop != target else { return }
             let targetItem = items[target]
-            // Settings and empty slots hold no folder
-            // (this layout's folders hold apps only, so
-            // Settings cannot join one as in old zc):
+            // Widgets and empty slots hold no folder:
             // refuse before removing anything, or the
-            // dragged app would simply vanish.
-            guard targetItem.appID != nil || targetItem.folder != nil else { return }
+            // dragged member would simply vanish. A
+            // folder already holding the member (only
+            // Settings could be named twice) refuses
+            // too, so it is never duplicated.
+            let targetMemberID: String?
+            switch targetItem {
+            case .app(let targetAppID):
+                targetMemberID = targetAppID
+            case .settings:
+                targetMemberID = LCHomeFolder.settingsMemberID
+            case .folder(let folder):
+                guard !folder.appIDs.contains(memberID) else { return }
+                targetMemberID = nil
+            case .widget, .empty:
+                return
+            }
             if let fromDesktop {
                 items.remove(at: fromDesktop)
             } else if let fromDock {
@@ -929,10 +1094,11 @@ final class LCHomeLayoutStore: ObservableObject {
             // The target's place after the removal.
             let targetPlace = items.firstIndex(where: { $0.id == targetID }) ?? items.count
             switch targetItem {
-            case .app(let targetAppID):
+            case .app, .settings:
+                guard let targetMemberID else { return }
                 let folder = LCHomeFolder(id: UUID().uuidString,
                                           name: "文件夹",
-                                          appIDs: [targetAppID, appID])
+                                          appIDs: [targetMemberID, memberID])
                 if targetPlace < items.count {
                     items[targetPlace] = .folder(folder)
                 } else {
@@ -940,14 +1106,14 @@ final class LCHomeLayoutStore: ObservableObject {
                 }
                 result = folder.id
             case .folder(var folder):
-                folder.appIDs.append(appID)
+                folder.appIDs.append(memberID)
                 if targetPlace < items.count {
                     items[targetPlace] = .folder(folder)
                 } else {
                     items.append(.folder(folder))
                 }
                 result = folder.id
-            case .widget, .settings, .empty:
+            case .widget, .empty:
                 break
             }
         }
@@ -966,7 +1132,7 @@ final class LCHomeLayoutStore: ObservableObject {
     /// removed before that is known, so the app
     /// cannot vanish on a refused drop.
     @discardableResult
-    func insertApp(_ appID: String, intoFolder folderID: String,
+    func insertMember(_ appID: String, intoFolder folderID: String,
                    at index: Int) -> Bool {
         var inserted = false
         update { items, dock in
@@ -980,8 +1146,9 @@ final class LCHomeLayoutStore: ObservableObject {
                 inserted = true
                 return
             }
-            let fromDesktop = items.firstIndex(where: { $0.appID == appID })
-            let fromDock = dock.firstIndex(where: { $0.appID == appID })
+            let itemID = LCHomeFolder.memberItem(appID).id
+            let fromDesktop = items.firstIndex(where: { $0.id == itemID })
+            let fromDock = dock.firstIndex(where: { $0.id == itemID })
             guard fromDesktop != nil || fromDock != nil else { return }
             if let fromDesktop {
                 items.remove(at: fromDesktop)
@@ -1015,13 +1182,13 @@ final class LCHomeLayoutStore: ObservableObject {
             folder.appIDs.removeAll { $0 == appID }
             if folder.appIDs.count >= 2 {
                 items[place] = .folder(folder)
-                items.insert(.app(appID), at: place + 1)
+                items.insert(LCHomeFolder.memberItem(appID), at: place + 1)
                 folderSurvives = true
             } else if let only = folder.appIDs.first {
-                items[place] = .app(only)
-                items.insert(.app(appID), at: place + 1)
+                items[place] = LCHomeFolder.memberItem(only)
+                items.insert(LCHomeFolder.memberItem(appID), at: place + 1)
             } else {
-                items[place] = .app(appID)
+                items[place] = LCHomeFolder.memberItem(appID)
             }
         }
         return folderSurvives
@@ -1058,7 +1225,8 @@ final class LCHomeLayoutStore: ObservableObject {
         update { items, _ in
             guard let place = items.firstIndex(where: { $0.folder?.id == folderID }),
                   let folder = items[place].folder else { return }
-            items.replaceSubrange(place...place, with: folder.appIDs.map { .app($0) })
+            items.replaceSubrange(place...place,
+                                  with: folder.appIDs.map { LCHomeFolder.memberItem($0) })
         }
     }
 
@@ -1070,13 +1238,22 @@ final class LCHomeLayoutStore: ObservableObject {
     /// Adds a small widget at the front of the page
     /// showing, as old zc's gallery does; the rest
     /// reflows around it and overflow spills on.
-    func addWidget(kind: String, page: Int = 0) {
+    func addWidget(kind: String, page: Int = 0, rows: Int = 6) {
+        // The screen's real row count, not a hardcoded
+        // six: on a shorter screen the packing (and
+        // so the page the widget landed on) was worked
+        // out against pages that do not exist. The
+        // caller also clamps `page` to the desktop's
+        // own pages, so a widget added while a hidden
+        // page shows still lands on the desktop.
+        let rows = max(rows, 1)
+        let perPage = 4 * rows
         update { items, _ in
             let widget = LCHomeLayoutItem.widget(LCHomeWidget(
                 id: UUID().uuidString, kind: kind, size: 2))
-            let packed = lcHomePack(items: items, columns: 4, rows: 6)
+            let packed = lcHomePack(items: items, columns: 4, rows: rows)
             if let place = packed.anchors.firstIndex(
-                where: { $0 / 24 >= page }) {
+                where: { $0 / perPage >= page }) {
                 items.insert(widget, at: place)
             } else {
                 items.append(widget)

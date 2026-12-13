@@ -106,13 +106,16 @@ enum LCHomeDesign {
     static let mergeIconScale = 0.82
     static let mergeFolderScale = 1.12
     static let reflowDelay = 0.11
-    /// Dragging out of an open folder (HomeDesign
-    /// folderDragMargin / folderLeaveDelay): the icon
-    /// may stray 24pt past the panel and still be over
-    /// the folder; held further out 500ms, the folder
-    /// shrinks back into its tile and lets it out.
-    static let folderDragMargin = 24.0
-    static let folderLeaveDelay = 0.5
+    /// Dragging out of an open folder: the icon's
+    /// centre may stray 18pt past the folder's
+    /// actual content (title to grid bottom, not the
+    /// whole screen) and still be over it; held
+    /// further out 130ms it lets out — crossing the
+    /// middle of the content's edge is enough, no
+    /// long hold at the screen's edge. Moving back
+    /// inside cancels the beat.
+    static let folderDragMargin = 18.0
+    static let folderLeaveDelay = 0.13
     /// Held over an existing folder past its merge
     /// target (mergeDelay) this long again, the
     /// folder opens under the drag so the icon can
@@ -192,11 +195,11 @@ enum LCHomeDesign {
     /// tracking follows the finger, reflow is the
     /// neighbours making room (duration 0.67 bounce
     /// 0.15, converted), settle lands the tile.
-    static let resizeHandleLineWidth = 13.0
+    static let resizeHandleLineWidth = 11.0
     static let resizeHandleArcRadius = 18.0
     static let resizeHandleInset = 1.0
     static let resizeHandleHitOutset = 18.0
-    static let resizeHandlePressedScale = 1.2
+    static let resizeHandlePressedScale = 1.1
     static let resizeStretchDistance = 20.0
     static let resizeOvershootLimit = 20.0
     static let resizeBandHalfWidth = 10.0
@@ -598,6 +601,18 @@ enum LCHomeMenuDrag {
     }
 }
 
+/// Window frames reported by layout, held where
+/// writing them publishes nothing: the desktop and
+/// search report icon frames on every layout pass,
+/// and @State storage re-rendered the whole tree
+/// for each sub-point move while jiggling or
+/// dragging. The frames are read at tap/drag time,
+/// never rendered from, so a plain box is enough.
+final class LCHomeFrameBox: ObservableObject {
+    var frames: [String: CGRect] = [:]
+    var settingsFrame: CGRect?
+}
+
 // MARK: - Settings icon (old zc HomeSettingsArtwork)
 
 /// The iOS Settings app's own icon, light and dark,
@@ -628,38 +643,54 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
     /// A load is in flight; a second artwork appearing
     /// must not start another.
     private var isLoading = false
-    /// When the last load finished empty-handed, so a
-    /// failure is retried on a later appearance (the
-    /// first attempt can race the daemon at launch)
-    /// without hammering it on every cell that scrolls
-    /// into view.
-    private var lastFailureAt: Date?
+    /// When each appearance's last load finished
+    /// empty-handed, so a failure is retried on a
+    /// later appearance (the first attempt can race
+    /// the daemon at launch) without hammering it on
+    /// every cell that scrolls into view. Per
+    /// appearance: the guard used to read only the
+    /// light icon, so once light landed a missing
+    /// dark icon was never retried and the drawn
+    /// stand-in stayed up in dark mode for good.
+    private var lastLightFailureAt: Date?
+    private var lastDarkFailureAt: Date?
 
     func image(isDark: Bool) -> UIImage? {
         isDark ? dark : light
     }
 
     func load() {
-        guard light == nil, !isLoading else { return }
-        if let lastFailureAt, Date().timeIntervalSince(lastFailureAt) < 15 {
-            return
+        guard !isLoading else { return }
+        let wantsLight = light == nil
+            && !Self.recentlyFailed(lastLightFailureAt)
+        var wantsDark = false
+        if #available(iOS 18.0, *) {
+            wantsDark = dark == nil
+                && !Self.recentlyFailed(lastDarkFailureAt)
         }
+        guard wantsLight || wantsDark else { return }
         isLoading = true
         Task.detached(priority: .userInitiated) {
-            let light = Self.icon(isDark: false)
-            var dark: UIImage?
-            if #available(iOS 18.0, *) {
-                dark = Self.icon(isDark: true)
-            }
-            let loadedDark = dark
+            let light = wantsLight ? Self.icon(isDark: false) : nil
+            let dark = wantsDark ? Self.icon(isDark: true) : nil
             await MainActor.run {
                 let shared = LCHomeSystemSettingsIcon.shared
-                shared.light = light
-                shared.dark = loadedDark
+                if wantsLight {
+                    shared.light = light
+                    shared.lastLightFailureAt = light == nil ? Date() : nil
+                }
+                if wantsDark {
+                    shared.dark = dark
+                    shared.lastDarkFailureAt = dark == nil ? Date() : nil
+                }
                 shared.isLoading = false
-                shared.lastFailureAt = light == nil ? Date() : nil
             }
         }
+    }
+
+    private static func recentlyFailed(_ date: Date?) -> Bool {
+        guard let date else { return false }
+        return Date().timeIntervalSince(date) < 15
     }
 
     private static func icon(isDark: Bool) -> UIImage? {
@@ -711,13 +742,17 @@ final class LCHomeSystemSettingsIcon: ObservableObject {
         return caches
             .appendingPathComponent("HomeScreen", isDirectory: true)
             .appendingPathComponent(
-                // v3: earlier caches are not read
+                // v4: earlier caches are not read
                 // again — v1 saved behind its sandbox-
-                // refused gate, and v2 could save the
-                // black tile a borderless generation
-                // handed back, which the content check
-                // now refuses anyway.
-                "SettingsIcon-v3-\(version)-\(isDark ? "dark" : "light").png")
+                // refused gate, v2 could save the black
+                // tile a borderless generation handed
+                // back, and v3 could save the older /
+                // monochrome variant the daemon and
+                // UIKit routes returned ahead of
+                // generation. Generation from the
+                // literal system path stands first now;
+                // the cache starts clean behind it.
+                "SettingsIcon-v4-\(version)-\(isDark ? "dark" : "light").png")
     }
 }
 
@@ -741,6 +776,69 @@ struct LCHomeSettingsArtwork: View {
     @ObservedObject private var systemIcon = LCHomeSystemSettingsIcon.shared
 
     private static let teeth = 36
+
+    /// The artwork as one image, for the UIKit icon
+    /// host Settings now shares with the apps (the
+    /// same long-press menu glass and lift): the
+    /// system's icon where it has arrived, else the
+    /// drawn stand-in rendered once. Cached by size
+    /// and appearance; the system image's arrival
+    /// changes the key, so the stand-in never sticks
+    /// past it.
+    @MainActor
+    static func uiImage(size: CGFloat, isDark: Bool) -> UIImage {
+        let system = LCHomeSystemSettingsIcon.shared.image(isDark: isDark)
+        let key = "\(size)-\(isDark)-\(system.map { ObjectIdentifier($0).hashValue } ?? 0)"
+        if let cached = imageCache[key] {
+            return cached
+        }
+        let image: UIImage
+        if let system {
+            image = system
+        } else if #available(iOS 16.0, *) {
+            let renderer = ImageRenderer(
+                content: LCHomeSettingsArtwork(size: size, isDark: isDark))
+            renderer.scale = UIScreen.main.scale
+            image = renderer.uiImage ?? drawnFallback(size: size,
+                                                      isDark: isDark)
+        } else {
+            image = drawnFallback(size: size, isDark: isDark)
+        }
+        imageCache[key] = image
+        return image
+    }
+
+    private static var imageCache: [String: UIImage] = [:]
+
+    /// Before iOS 16's ImageRenderer: the grey tile
+    /// and a white gear glyph, close enough for the
+    /// beat until the system's icon arrives.
+    private static func drawnFallback(size: CGFloat,
+                                      isDark: Bool) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = UIScreen.main.scale
+        format.opaque = false
+        return UIGraphicsImageRenderer(
+            size: CGSize(width: size, height: size),
+            format: format).image { context in
+            let rect = CGRect(x: 0, y: 0, width: size, height: size)
+            let radius = size * LCHomeDesign.iconCornerFraction
+            UIBezierPath(roundedRect: rect, cornerRadius: radius).addClip()
+            UIColor(white: isDark ? 0.16 : 0.46, alpha: 1).setFill()
+            context.fill(rect)
+            let config = UIImage.SymbolConfiguration(
+                pointSize: size * 0.62, weight: .regular)
+            if let gear = UIImage(systemName: "gearshape.fill",
+                                  withConfiguration: config)?
+                .withTintColor(.white, renderingMode: .alwaysOriginal) {
+                let gearSize = gear.size
+                gear.draw(in: CGRect(
+                    x: (size - gearSize.width) / 2,
+                    y: (size - gearSize.height) / 2,
+                    width: gearSize.width, height: gearSize.height))
+            }
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -1735,7 +1833,18 @@ struct LCHomeSearchView: View {
     let onLaunch: (LCAppModel, CGRect?) -> Void
     let onClose: () -> Void
     @FocusState private var fieldFocused: Bool
-    @State private var searchIconFrames: [String: CGRect] = [:]
+    /// Icon frames by bundle path, in a box nothing
+    /// observes: layout reports them every pass, and
+    /// storing each report in @State re-rendered the
+    /// search grid for sub-point moves. Read only
+    /// when an icon is tapped.
+    @StateObject private var iconFrames = LCHomeFrameBox()
+    /// The keyboard's overlap, tracked here because
+    /// the desktop no longer lets the keyboard shrink
+    /// it (a folder rename used to scale the whole
+    /// desktop up): the field rides above the
+    /// keyboard by this much instead.
+    @State private var keyboardHeight: CGFloat = 0
 
     var body: some View {
         ZStack {
@@ -1770,7 +1879,23 @@ struct LCHomeSearchView: View {
 
                 fieldBar
                     .padding(.horizontal, 8)
-                    .padding(.bottom, 3)
+                    .padding(.bottom, 3 + keyboardHeight)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[
+                UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+            else { return }
+            let overlap = max(UIScreen.main.bounds.height - frame.minY, 0)
+            withAnimation(.easeOut(duration: 0.25)) {
+                keyboardHeight = overlap
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.25)) {
+                keyboardHeight = 0
             }
         }
         .transition(.opacity)
@@ -1792,12 +1917,20 @@ struct LCHomeSearchView: View {
     /// desktop: layout reports every pass, and
     /// storing each report re-rendered the search
     /// grid for sub-point moves.
-    private func storeSearchIconFrame(_ frame: CGRect, for name: String) {
-        if let existing = searchIconFrames[name],
+    private func storeSearchIconFrame(_ frame: CGRect, for key: String) {
+        if let existing = iconFrames.frames[key],
            existing.lcIsApproximatelyEqual(to: frame) {
             return
         }
-        searchIconFrames[name] = frame
+        iconFrames.frames[key] = frame
+    }
+
+    /// An app's frame key: its bundle path, not its
+    /// display name — two apps can share a name, and
+    /// the second one's frame overwrote the first's,
+    /// so a launch flew from the wrong icon.
+    private func frameKey(_ app: LCAppModel) -> String {
+        app.appInfo.relativeBundlePath ?? app.displayName
     }
 
     private func searchHeader(_ title: String) -> some View {
@@ -1812,7 +1945,7 @@ struct LCHomeSearchView: View {
         return LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 4), spacing: 16) {
             ForEach(apps, id: \.self) { app in
                 Button {
-                    let frame = searchIconFrames[app.displayName]
+                    let frame = iconFrames.frames[frameKey(app)]
                     close()
                     onLaunch(app, frame)
                 } label: {
@@ -1836,11 +1969,11 @@ struct LCHomeSearchView: View {
                                     .onAppear {
                                         storeSearchIconFrame(
                                             geo.frame(in: .global),
-                                            for: app.displayName)
+                                            for: frameKey(app))
                                     }
                                     .onChange(of: geo.frame(in: .global)) { frame in
                                         storeSearchIconFrame(frame,
-                                                             for: app.displayName)
+                                                             for: frameKey(app))
                                     }
                             }
                         }
@@ -1877,9 +2010,27 @@ struct LCHomeSearchView: View {
                 .focused($fieldFocused)
                 .submitLabel(.search)
                 .onSubmit {
-                    if let first = results.first {
+                    // Filtered on the spot, not from
+                    // `results`: those ride the query's
+                    // 200ms debounce, so a fast Return
+                    // launched the previous query's
+                    // first app. The suggestions carry
+                    // every app (Dock first, then the
+                    // rest), so the instant filter over
+                    // them is the same set, current.
+                    let typed = query.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                    let first = typed.isEmpty ? results.first
+                        : suggestions.first { app in
+                            app.appInfo.displayName()
+                                .localizedCaseInsensitiveContains(typed)
+                                || (app.appInfo.bundleIdentifier() ?? "")
+                                .localizedCaseInsensitiveContains(typed)
+                        }
+                    if let first {
+                        let frame = iconFrames.frames[frameKey(first)]
                         close()
-                        onLaunch(first, nil)
+                        onLaunch(first, frame)
                     }
                 }
                 .textInputAutocapitalization(.never)
@@ -3454,7 +3605,7 @@ struct LCHomeTileResize: Equatable {
 /// a hosting view of its own so it tilts as one
 /// with the tile as it jiggles, instead of SwiftUI
 /// drawing the upright box around a tilted shape.
-/// A finger on it swells it to 1.2; dragging pulls
+/// A finger on it swells it to 1.1; dragging pulls
 /// the corner; a plain tap does nothing.
 struct LCHomeResizeArc: View {
     /// The tile's shown size and corner radius: the
@@ -3555,7 +3706,9 @@ struct LCHomeResizeArc: View {
 }
 
 /// The arc's outline: a quarter circle of radius
-/// 18 around the tile's corner, stroked 13 thick
+/// 18 around the tile's corner, stroked 11 thick
+/// (the hit square is unchanged: it is the corner
+/// radius plus the outset, either way)
 /// with round ends, its ends 1pt inside the tile's
 /// edges. The rect is the handle's view, reaching
 /// half the line width past the corner's square.
@@ -3592,9 +3745,9 @@ private struct LCHomeResizeArcGlass: View {
                 startPoint: .top, endPoint: .bottom))
             .overlay {
                 LCHomeResizeArcShape()
-                    .stroke(.white.opacity(0.8), lineWidth: 1)
+                    .stroke(.white.opacity(0.35), lineWidth: 1)
             }
-            .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
             .brightness(isHighlighted ? 0.1 : 0)
             .saturation(isHighlighted && isDark ? 1.6 : 1)
             .environment(\.colorScheme, isDark ? .dark : .light)
@@ -3605,7 +3758,7 @@ private struct LCHomeResizeArcGlass: View {
 /// a UIVisualEffectView wearing UIGlassEffect
 /// (.clear), masked by a CAShapeLayer cut to the
 /// arc's own stroked path (LCHomeResizeArcShape's
-/// geometry — radius 18, line 13, round ends).
+/// geometry — radius 18, line 11, round ends).
 /// SwiftUI's glassEffect in that shape re-rendered
 /// and re-cut the glass on every jiggle frame; the
 /// UIKit view is cut once per bounds and only its
@@ -3633,10 +3786,16 @@ private final class LCHomeResizeArcGlassEffectView: UIView {
 
     func apply(isHighlighted: Bool, isDark: Bool) {
         overrideUserInterfaceStyle = isDark ? .dark : .light
+        // The clear glass at full strength read as a
+        // solid white band over the tile's corner;
+        // held at 0.65 it stays a glass arc, rising
+        // to 0.85 under the finger with a lighter
+        // tint than it first wore.
+        effectView.alpha = isHighlighted ? 0.85 : 0.65
         if #available(iOS 26.0, *) {
             let glass = UIGlassEffect(style: .clear)
             glass.tintColor = isHighlighted
-                ? UIColor.white.withAlphaComponent(isDark ? 0.35 : 0.25)
+                ? UIColor.white.withAlphaComponent(isDark ? 0.18 : 0.12)
                 : nil
             effectView.effect = glass
         }
@@ -3945,26 +4104,23 @@ struct LCHomeCalendarFace: View {
         let names = ["星期日", "星期一", "星期二", "星期三",
                      "星期四", "星期五", "星期六"]
         // The small tile alone carries the year and
-        // month between weekday and day number; the
-        // wider faces show the month over their grid.
+        // month, at its foot where the events line
+        // stood; the wider faces show the month over
+        // their grid. Nothing stands between the
+        // weekday and the day number.
         let isSmall = size.width <= size.height * 1.4
             && size.height <= 260
         return VStack(alignment: .leading, spacing: 2) {
             Text(names[max(min(weekday - 1, 6), 0)])
                 .font(.system(size: side * 0.09, weight: .semibold))
                 .foregroundStyle(Color(red: 0.9, green: 0.2, blue: 0.2))
-            if isSmall {
-                Text("\(calendar.component(.year, from: date))年\(calendar.component(.month, from: date))月")
-                    .font(.system(size: side * 0.085, weight: .semibold))
-                    .foregroundStyle(Color(white: 0.55))
-            }
             Text("\(day)")
                 .font(.system(size: side * 0.34, weight: .light))
                 .foregroundStyle(primary)
                 .lineLimit(1)
             Spacer(minLength: 0)
             if isSmall {
-                Text("今天没有活动")
+                Text("\(calendar.component(.year, from: date))年\(calendar.component(.month, from: date))月")
                     .font(.system(size: 14))
                     .foregroundStyle(Color(white: 0.55))
             }

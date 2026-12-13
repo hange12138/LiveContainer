@@ -187,8 +187,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // stuttered on device); only the icons scale.
     @State private var wallpaperPickerPresent = false
     @State private var isSearching = false
-    @State private var dockIconFrames: [String: CGRect] = [:]
-    @State private var settingsIconFrame: CGRect? = nil
+    /// Icon frames reported by layout, in a box
+    /// nothing observes (LCHomeFrameBox): they are
+    /// read at tap/drag time, and @State storage
+    /// re-rendered the whole list on every reported
+    /// move while jiggling or dragging.
+    @StateObject private var iconFrames = LCHomeFrameBox()
     @State private var settingsBackdropProgress: Double = 0
     @State private var isFolderOpen = false
     @EnvironmentObject private var sourcesViewModel: AltStoreSourcesViewModel
@@ -271,15 +275,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // geometry reader (which ignores the
                 // container safe area so the desktop runs
                 // edge to edge) reports none. The keyboard
-                // region is not ignored, so search's field
-                // still rides above the keyboard.
+                // region is ignored too: the desktop's
+                // size must not shrink for a keyboard —
+                // renaming a folder scaled the whole
+                // desktop up as the geometry reader
+                // contracted. Search's field rides above
+                // the keyboard by its own tracked height
+                // (LCHomeSearchView), and the folder
+                // block stays centred where it was.
                 let windowTop: CGFloat = UIApplication.shared.connectedScenes
                     .compactMap { $0 as? UIWindowScene }
                     .flatMap { $0.windows }
                     .first { $0.isKeyWindow }?.safeAreaInsets.top ?? 0
                 homeScreen(size: geo.size, safeTop: max(geo.safeAreaInsets.top, windowTop))
             }
-            .ignoresSafeArea(.container)
+            .ignoresSafeArea([.container, .keyboard])
             .onAppear {
                 if !didAppear {
                     onAppear()
@@ -539,9 +549,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // Wherever Settings stands: its Dock
                 // slot, or its place on the desktop.
                 if homeLayoutStore.settingsInDock {
-                    return dockIconFrames["settings"]
+                    return iconFrames.frames["settings"]
                 }
-                return settingsIconFrame
+                return iconFrames.settingsFrame
             },
             isDarkIcon: darkModeIcon,
             backdropProgress: $settingsBackdropProgress,
@@ -685,11 +695,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // progress overshoots past both ends.
         let settingsSink = min(max(settingsBackdropProgress, 0), 1)
         let pageCount: Int = LCAppGridView.pageCount(
-            items: resolvableItems
-                + (isInstalling ? [.empty("installing")] : []),
+            items: resolvableItems,
             hiddenCount: sharedModel.hiddenApps.count,
             hiddenVisible: hiddenVisible,
-            screenSize: size
+            screenSize: size,
+            installing: isInstalling
         )
         return ZStack {
             // The wallpaper is completely still while
@@ -749,19 +759,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }
                     },
                     onFolderOpenChanged: { open in
-                        isFolderOpen = open
+                        // Away with the folder zoom on
+                        // open; back in a short fade once
+                        // the shrink has landed (the grid
+                        // calls this at those moments).
+                        withAnimation(open
+                                      ? LCHomeDesign.folderZoom
+                                      : .easeOut(duration: 0.13)) {
+                            isFolderOpen = open
+                        }
                     },
                     onSettingsIconFrame: { frame in
-                        // Epsilon-guarded: the frame is
+                        // Into the non-publishing box:
                         // reported on every layout pass,
-                        // and writing @State for a
-                        // sub-point move re-rendered the
-                        // whole list for nothing.
-                        if let settingsIconFrame,
-                           settingsIconFrame.lcIsApproximatelyEqual(to: frame) {
+                        // read only when Settings opens.
+                        if let existing = iconFrames.settingsFrame,
+                           existing.lcIsApproximatelyEqual(to: frame) {
                             return
                         }
-                        settingsIconFrame = frame
+                        iconFrames.settingsFrame = frame
                     }
                 )
 
@@ -819,11 +835,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // its rest size on the close overshoot.
             .scaleEffect(min(1 - settingsSink * 0.10, 1))
             .opacity(1 - settingsSink * 0.12)
-            // The Dock and pill stepping aside for an
-            // open folder or search, and coming back,
-            // fade under modeChange (their transitions
-            // are opacity; this is the transaction).
-            .animation(LCHomeDesign.modeChange, value: isFolderOpen)
+            // Search stepping aside fades under
+            // modeChange; the folder's Dock fade is
+            // animated at its call site above, by
+            // direction (zoom out, short fade back).
             .animation(LCHomeDesign.modeChange, value: isSearching)
 
             if isSearching {
@@ -910,7 +925,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             String(format: "%.1f", Double(value))
         }
         let frame = homeLayoutStore.settingsInDock
-            ? dockIconFrames["settings"] : settingsIconFrame
+            ? iconFrames.frames["settings"] : iconFrames.settingsFrame
         let frameText = frame.map {
             "\(num($0.minX)),\(num($0.minY)) \(num($0.width))x\(num($0.height))"
         } ?? "-"
@@ -1076,6 +1091,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             uniquingKeysWith: { first, _ in first })
         let item = itemID.flatMap { itemByID[$0] }
             ?? itemID.flatMap { id -> LCHomeLayoutItem? in
+                // Picked up inside a folder: an app, or
+                // Settings standing among the apps.
+                if id == "settings" { return .settings }
                 guard id.hasPrefix("app:") else { return nil }
                 return .app(String(id.dropFirst("app:".count)))
             }
@@ -1116,7 +1134,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             tileSize: ghostTile,
             cellWidth: max(ghostCellWidth, ghostTile.width),
             title: title,
-            landing: homeDragCoordinator.landing
+            landing: homeDragCoordinator.landing,
+            raisedItemID: itemID,
+            coordinator: homeDragCoordinator
         ) {
             Group {
                 switch item {
@@ -1132,7 +1152,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 case .folder(let folder):
                     LCHomeFolderTile(
-                        apps: folder.appIDs.compactMap { appByID[$0] },
+                        members: folder.appIDs.compactMap { memberID in
+                            memberID == LCHomeFolder.settingsMemberID
+                                ? .settings
+                                : appByID[memberID].map { .app($0) }
+                        },
                         iconSize: ghostTile.width,
                         tileHeight: ghostTile.height,
                         darkModeIcon: darkModeIcon,
@@ -1189,14 +1213,43 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// started edit mode cannot tap it straight back
     /// off; Done and a Dock icon tap end it at once.
     func exitHomeEditMode(fromBlankTap: Bool = false) {
+        // A menu entry still waiting out the menu's
+        // close is cancelled first, edit mode or not:
+        // the guard below used to return before the
+        // cancel when edit mode had not started yet,
+        // so the pending entry fired anyway and the
+        // desktop entered edit mode after the user
+        // had already said done.
+        enterEditWorkItem?.cancel()
+        enterEditWorkItem = nil
         guard isHomeEditMode else { return }
         if fromBlankTap, let homeEditEnteredAt,
            Date().timeIntervalSince(homeEditEnteredAt) < 0.7 {
             return
         }
-        enterEditWorkItem?.cancel()
-        enterEditWorkItem = nil
         withAnimation(LCHomeDesign.modeChange) { isHomeEditMode = false }
+    }
+
+    /// A widget from edit mode's plus menu, at the
+    /// front of the desktop page showing: the real
+    /// row count for this screen, and the page
+    /// clamped to the desktop's own pages — added
+    /// while a hidden-apps page shows, it used to
+    /// land past the desktop's end by that page's
+    /// number.
+    func addWidgetFromMenu(kind: String) {
+        let size = UIScreen.main.bounds.size
+        let rows = LCHomeDesign.rows(screenSize: size)
+        let perPage = 4 * rows
+        let slots = lcHomePack(items: homeLayoutStore.items,
+                               columns: 4, rows: rows).slotCount
+        let normalPages = max(1, (slots + perPage - 1) / perPage)
+        withAnimation(LCHomeDesign.reflow) {
+            homeLayoutStore.addWidget(
+                kind: kind,
+                page: min(max(homePage, 0), normalPages - 1),
+                rows: rows)
+        }
     }
 
     func openSettingsFromHomeIcon() {
@@ -1326,18 +1379,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                    value: slots.map { $0.id })
     }
 
-    /// Remembers a Dock icon's window frame,
-    /// epsilon-guarded: layout reports it on every
-    /// pass, and writing @State for a sub-point move
-    /// re-rendered the whole list for nothing. Half
-    /// a point of staleness is invisible to the
-    /// Settings zoom and the drag pickup that read it.
+    /// Remembers a Dock icon's window frame in the
+    /// non-publishing box, epsilon-guarded: layout
+    /// reports it on every pass, and half a point of
+    /// staleness is invisible to the Settings zoom
+    /// and the drag pickup that read it.
     func storeDockIconFrame(_ frame: CGRect, for itemID: String) {
-        if let existing = dockIconFrames[itemID],
+        if let existing = iconFrames.frames[itemID],
            existing.lcIsApproximatelyEqual(to: frame) {
             return
         }
-        dockIconFrames[itemID] = frame
+        iconFrames.frames[itemID] = frame
     }
 
     /// One Dock icon: an app or Settings. An app
@@ -1364,7 +1416,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // nothing either. The swap model is unchanged.
         let content = Group {
             if item.isSettings {
-                LCHomeSettingsArtwork(size: size, isDark: darkModeIcon)
+                // The apps' own icon host, as on the
+                // desktop: the same long-press glass
+                // and lift, the same one-item menu.
+                LCGridSettingsIconHost(
+                    iconSize: size,
+                    darkModeIcon: darkModeIcon,
+                    isEditMode: isHomeEditMode,
+                    menuDragItemID: item.id,
+                    onMenuDragOffer: { itemID in
+                        homeDragCoordinator.offerMenuDrag(
+                            itemID: itemID,
+                            iconCenter: iconFrames.frames[item.id].map {
+                                CGPoint(x: $0.midX, y: $0.midY)
+                            })
+                    },
+                    onEditModeTap: { exitHomeEditMode() },
+                    onOpen: { openSettingsFromHomeIcon() },
+                    onEnterEditMode: {
+                        enterHomeEditMode(afterMenu: true)
+                    })
             } else if let app {
                 LCGridIconHost(
                     app: app,
@@ -1373,7 +1444,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     actions: gridActions,
                     isEditMode: isHomeEditMode,
                     onMenuDragOffer: { itemID in
-                        homeDragCoordinator.offerMenuDrag(itemID: itemID)
+                        homeDragCoordinator.offerMenuDrag(
+                            itemID: itemID,
+                            iconCenter: iconFrames.frames[item.id].map {
+                                CGPoint(x: $0.midX, y: $0.midY)
+                            })
                     },
                     onEditModeTap: { exitHomeEditMode() },
                     onUninstall: {
@@ -1420,7 +1495,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     if homeDragCoordinator.draggingItemID != item.id {
                         homeDragCoordinator.begin(
                             itemID: item.id, source: .dock, location: value.location,
-                            iconCenter: dockIconFrames[item.id].map {
+                            iconCenter: iconFrames.frames[item.id].map {
                                 CGPoint(x: $0.midX, y: $0.midY)
                             })
                     } else {
@@ -1449,41 +1524,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         // settling — the one Dock icon that visibly
         // jumped, where app icons (which never branch)
         // settled. Outside, it survives the switch.
-        return Group {
-            if item.isSettings {
-                // Settings has no icon host: its tap and
-                // its menu are its own, as on the desktop.
-                let settingsContent = content
-                    .contentShape(RoundedRectangle(cornerRadius: size * LCHomeDesign.iconCornerFraction))
-                    .onTapGesture {
-                        if isHomeEditMode {
-                            exitHomeEditMode()
-                        } else {
-                            openSettingsFromHomeIcon()
-                        }
-                    }
-                if isHomeEditMode {
-                    settingsContent
-                } else {
-                    settingsContent
-                        .contextMenu {
-                            Button {
-                                enterHomeEditMode(afterMenu: true)
-                            } label: {
-                                Label("编辑主屏幕", systemImage: "pencil")
-                            }
-                        }
-                        .onDrag {
-                            homeDragCoordinator.offerMenuDrag(itemID: item.id)
-                            return LCHomeMenuDrag.provider()
-                        } preview: {
-                            Color.clear.frame(width: 1, height: 1)
-                        }
-                }
-            } else {
-                content
-            }
-        }
+        return content
         .lcHomeJiggle(isActive: isHomeEditMode && !isFolderOpen
                           && homeDragCoordinator.draggingItemID != item.id,
                       seed: lcHomeStableSeed(item.id))
@@ -1522,16 +1563,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         Menu("添加小组件",
                              systemImage: "square.grid.2x2") {
                             Button("时钟", systemImage: "clock", action: {
-                                withAnimation(LCHomeDesign.reflow) {
-                                    homeLayoutStore.addWidget(
-                                        kind: LCHomeWidget.clock, page: homePage)
-                                }
+                                addWidgetFromMenu(kind: LCHomeWidget.clock)
                             })
                             Button("日历", systemImage: "calendar", action: {
-                                withAnimation(LCHomeDesign.reflow) {
-                                    homeLayoutStore.addWidget(
-                                        kind: LCHomeWidget.calendar, page: homePage)
-                                }
+                                addWidgetFromMenu(kind: LCHomeWidget.calendar)
                             })
                         }
                     }
@@ -2942,6 +2977,12 @@ struct LCHomeGhostHost<Icon: View>: View {
     let cellWidth: CGFloat
     let title: String
     let landing: LCHomeLanding?
+    /// The dragged item and the coordinator holding
+    /// whether its ghost already rose: a ghost view
+    /// rebuilt mid-drag starts risen instead of
+    /// shrinking and rising a second time.
+    var raisedItemID: String? = nil
+    var coordinator: LCHomeDragCoordinator? = nil
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
@@ -2951,7 +2992,10 @@ struct LCHomeGhostHost<Icon: View>: View {
             cellWidth: cellWidth,
             title: title,
             center: landing?.center ?? ghost.location,
-            landing: landing
+            landing: landing,
+            startsRaised: raisedItemID != nil
+                && coordinator?.ghostRaisedItemID == raisedItemID,
+            onRaised: { coordinator?.ghostRaisedItemID = raisedItemID }
         ) {
             icon()
         }
@@ -3010,6 +3054,11 @@ struct LCHomeDragGhost<Icon: View>: View {
     /// dragging, the landing slot once dropped.
     let center: CGPoint
     let landing: LCHomeLanding?
+    /// This drag's ghost already rose once (held by
+    /// the coordinator): start risen, no second
+    /// shrink-and-rise if the view was rebuilt.
+    var startsRaised = false
+    var onRaised: () -> Void = {}
     @ViewBuilder let icon: () -> Icon
 
     /// Whether the icon has risen under the finger
@@ -3067,8 +3116,13 @@ struct LCHomeDragGhost<Icon: View>: View {
         // for the ghost itself.
         .animation(LCHomeDesign.drop, value: landing)
         .onAppear {
-            withAnimation(LCHomeDesign.lift) {
+            if startsRaised {
                 isRaised = true
+            } else {
+                withAnimation(LCHomeDesign.lift) {
+                    isRaised = true
+                }
+                onRaised()
             }
         }
     }
@@ -3140,7 +3194,8 @@ struct LCHomeMenuDropDelegate: DropDelegate {
                 source = isInDock(itemID) ? .dock : .desktop
             }
             coordinator.begin(itemID: itemID, source: source,
-                              location: location)
+                              location: location,
+                              iconCenter: coordinator.menuDragIconCenter)
         } else {
             coordinator.update(location: location)
         }
