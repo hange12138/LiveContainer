@@ -25,6 +25,10 @@ enum HomeItem: Hashable, Identifiable, Sendable {
     /// `widgets`. It goes on the pages only, never in the dock or a folder.
     case widget(String)
 
+    /// An empty place on a page, which holds the icons around it where they
+    /// were put: a page keeps its gaps, as iOS's does.
+    case blank(String)
+
     /// The text the layout is saved as: `settings`, or `app:` and the app's key.
     var id: String {
         switch self {
