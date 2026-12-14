@@ -94,7 +94,9 @@ extension HomeScreenModel {
         Task { @MainActor in
             // As long as the spring takes to come to rest.
             try? await Task.sleep(for: .seconds(0.45))
-            guard folderResize?.item == item, folderResize?.isSettling == true else {
+            // A folder never stays between its two sizes: once the spring has
+            // come to rest its handle is let go of, whatever else went on.
+            guard folderResize?.isSettling == true else {
                 return
             }
             folderResize = nil

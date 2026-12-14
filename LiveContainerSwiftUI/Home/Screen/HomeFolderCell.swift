@@ -277,7 +277,7 @@ struct HomeFolderCell: View {
         }
         let geometry = HomeFolderTileGeometry(size: tileSize)
         let progress = largeProgress
-        let style = folder?.layoutStyle ?? .cluster
+        let style = folder?.layoutStyle ?? .four
         let side = min(tileSize.width, tileSize.height)
         let small = smallRects(in: side)
         var drawn: [DrawnIcon] = []
@@ -291,12 +291,13 @@ struct HomeFolderCell: View {
                 width: from.width + (to.width - from.width) * progress,
                 height: from.height + (to.height - from.height) * progress
             )
-            // A large folder has fewer places than a small one: the icons
-            // past them fade away as it grows, and back as it shrinks.
-            let places = style == .grid ? 9 : (style == .quadrants ? 4 : 7)
+            // A large folder shows seven icons in four quadrants, or nine in
+            // the nine: the ones past that fade away as it grows, and back as
+            // it shrinks.
+            let places = style == .nine ? 9 : 7
             let fades = index >= places && progress > 0
             drawn.append(DrawnIcon(item: item, rect: rect,
-                                   opensFolder: style == .cluster && items.count > 4 && index >= 3,
+                                   opensFolder: opensFolder(style: style, index: index, count: items.count),
                                    opacity: fades ? 1 - progress : 1))
         }
         return drawn
@@ -325,22 +326,54 @@ struct HomeFolderCell: View {
         return rects
     }
 
-    /// The place icon `index` takes on a large tile, in its style: a
-    /// quadrant of four, three and the cluster, or the nine of a three by
-    /// three.
+    /// The place icon `index` takes on a large tile, in its style: the four
+    /// quadrants the fourth of which holds a cluster of the icons past the
+    /// first three, or the nine of a three by three, the ninth of which holds
+    /// a cluster of the ones past the first eight.
     private func largeRect(_ index: Int, count: Int, geometry: HomeFolderTileGeometry,
                            style: HomeFolderStyle, side: Double) -> CGRect {
         switch style {
-        case .grid:
+        case .nine:
             let rects = gridRects(in: side)
-            return rects.indices.contains(index) ? rects[index] : (rects.last ?? .zero)
-        case .quadrants:
-            return geometry.quadrant(min(index, 3))
-        case .cluster:
+            let slot = min(index, 8)
+            let cell = rects.indices.contains(slot) ? rects[slot] : (rects.last ?? .zero)
+            guard slot == 8, count > 9 else {
+                return cell
+            }
+            return clusterRect(in: cell, index: index - 8)
+        case .four:
             if count <= 4 {
                 return geometry.quadrant(min(index, 3))
             }
-            return index < 3 ? geometry.quadrant(index) : geometry.cluster((index - 3) % 4)
+            if index < 3 {
+                return geometry.quadrant(index)
+            }
+            return clusterRect(in: geometry.quadrant(3), index: index - 3)
+        }
+    }
+
+    /// Where the icon `index` of a cluster goes inside `cell`: two by two from
+    /// its top left, as the old app's clusters do.
+    private func clusterRect(in cell: CGRect, index: Int) -> CGRect {
+        let spacing = cell.width * 0.08
+        let mini = (cell.width - spacing) / 2
+        let slot = index % 4
+        return CGRect(
+            x: cell.minX + Double(slot % 2) * (mini + spacing),
+            y: cell.minY + Double(slot / 2) * (mini + spacing),
+            width: mini,
+            height: mini
+        )
+    }
+
+    /// Whether tapping icon `index` opens the folder rather than its app: the
+    /// ones in a cluster do, as they show what a large tile has no room for.
+    private func opensFolder(style: HomeFolderStyle, index: Int, count: Int) -> Bool {
+        switch style {
+        case .four:
+            count > 4 && index >= 3
+        case .nine:
+            count > 9 && index >= 8
         }
     }
 

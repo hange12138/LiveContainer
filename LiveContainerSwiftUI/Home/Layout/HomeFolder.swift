@@ -11,22 +11,38 @@ import Foundation
 /// How a large folder lays its icons out on its tile, as the reference
 /// video's folders switch between: four large icons, three large and a
 /// cluster of small ones, or nine in three rows of three on a taller tile.
-enum HomeFolderStyle: String, Codable, CaseIterable, Identifiable, Sendable {
-    /// Four icons, one to a quadrant.
-    case quadrants
-    /// Three large icons and a 2x2 cluster of small ones, as zc 2.0 draws.
-    case cluster
-    /// Nine icons, three by three, on a tile of three places by three.
-    case grid
+enum HomeFolderStyle: String, CaseIterable, Identifiable, Sendable {
+    /// Four icons, one to a quadrant, the fourth taking the ones past the
+    /// first three as a 2x2 cluster, as the old app draws them.
+    case four
+    /// Nine icons, three by three, inside the same four places.
+    case nine
 
     var id: String {
         rawValue
     }
 
-    /// The places the tile takes: four for the first two styles, nine for the
-    /// grid.
+    /// A large folder takes four places, whichever of the two it lays out.
     var span: (columns: Int, rows: Int) {
-        self == .grid ? (columns: 3, rows: 3) : (columns: 2, rows: 2)
+        (columns: 2, rows: 2)
+    }
+}
+
+extension HomeFolderStyle: Codable {
+    /// Reads a style, with the names earlier builds saved it under.
+    init(from decoder: any Decoder) throws {
+        let raw = try decoder.singleValueContainer().decode(String.self)
+        switch raw {
+        case "nine", "grid":
+            self = .nine
+        default:
+            self = .four
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
     }
 }
 
@@ -58,7 +74,7 @@ struct HomeFolder: Codable, Equatable, Sendable {
 
     /// The style a large folder draws in, the cluster unless it was set.
     var layoutStyle: HomeFolderStyle {
-        style ?? .cluster
+        style ?? .four
     }
 
     /// The places the folder's tile takes: one as an icon, and its style's

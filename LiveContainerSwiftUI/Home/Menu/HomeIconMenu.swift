@@ -31,16 +31,12 @@ struct HomeIconMenu: View {
                 }
             case .folder(let id):
                 if model.isLargeFolder(item) {
-                    // A large folder's three layouts, as the reference video's
-                    // menu offers them above the rest.
-                    Button("zc.home.styleQuadrants".loc, systemImage: "square.grid.2x2") {
-                        model.setFolderStyle(.quadrants, for: item)
+                    // A large folder's two layouts, offered above the rest.
+                    Button("zc.home.styleFour".loc, systemImage: "square.grid.2x2") {
+                        model.setFolderStyle(.four, for: item)
                     }
-                    Button("zc.home.styleCluster".loc, systemImage: "rectangle.grid.2x2") {
-                        model.setFolderStyle(.cluster, for: item)
-                    }
-                    Button("zc.home.styleGrid".loc, systemImage: "square.grid.3x3") {
-                        model.setFolderStyle(.grid, for: item)
+                    Button("zc.home.styleNine".loc, systemImage: "square.grid.3x3") {
+                        model.setFolderStyle(.nine, for: item)
                     }
                 }
                 Button("zc.home.renameFolder".loc, systemImage: "pencil") {

@@ -33557,41 +33557,7 @@
         }
       }
     },
-    "zc.home.styleCluster": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Three and a Cluster"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "三个大图标加小簇"
-          }
-        }
-      }
-    },
-    "zc.home.styleGrid": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Nine Icons"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "九个图标"
-          }
-        }
-      }
-    },
-    "zc.home.styleQuadrants": {
+    "zc.home.styleFour": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -33603,7 +33569,24 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "四个大图标"
+            "value": "四宫格"
+          }
+        }
+      }
+    },
+    "zc.home.styleNine": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nine Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "九宫格"
           }
         }
       }
