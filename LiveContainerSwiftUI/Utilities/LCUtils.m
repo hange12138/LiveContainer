@@ -8,7 +8,6 @@
 #import "../../LiveContainer/LCSharedUtils.h"
 #import "LCAppInfo.h"
 #import "../../MultitaskSupport/DecoratedAppSceneViewController.h"
-#import "../../MultitaskSupport/LCWindowSnapManager.h"
 #import "../../ZSign/zsigner.h"
 #import "LiveContainerSwiftUI-Swift.h"
 
@@ -88,8 +87,9 @@
         launcherView.pidAvailableHandler = completionHandler;
         launcherView.view.autoresizingMask = UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin | UIViewAutoresizingFlexibleBottomMargin;
         launcherView.view.center = rootVC.view.center;
-        // On iPhone it may be opening into a half of the split screen.
-        [LCWindowSnapManager.shared claimPhoneSplitRequestForWindow:launcherView];
+        // On iPhone a pending split-screen request is claimed by the window
+        // itself: DecoratedAppSceneViewController consumes it from
+        // MultitaskManager as it sets up, so nothing to do here.
     });
 }
 
