@@ -5,17 +5,69 @@
 
 import SwiftUI
 
-/// A folder on a page, at the size it takes: icon-sized with its first nine
-/// icons small in a 3x3 grid, or drawn large over four icons' places as the
-/// old app draws one — the first three icons large in their quadrants and the
-/// rest small in a 2x2 cluster in the bottom right. A tap opens the folder; a
-/// long press lifts it with its menu, and in edit mode it jiggles, shows its
-/// minus badge, can be dragged to a new place, and can be resized by the
-/// handle on its corner, its content blurred while the corner follows the
-/// finger.
+/// Where a large folder's icons sit on its 2x2 tile, as the old app and zc 2.0
+/// lay one out: the first three icons large in the top left, top right and
+/// bottom left quadrants, and the rest small in a 2x2 cluster in the bottom
+/// right. A folder of four icons or fewer fills all four quadrants instead,
+/// its fourth icon where the cluster would be.
+struct HomeFolderTileGeometry {
+    let width: Double
+    let height: Double
+    /// How far in from the edges the quadrants start.
+    let insetX: Double
+    let insetY: Double
+    /// How far apart the quadrants are.
+    let spacing: Double
+    /// One quadrant's side.
+    let quadrant: Double
+    /// The small icons of the cluster, and how far apart they are.
+    let clusterMini: Double
+    let clusterSpacing: Double
+
+    init(size: CGSize) {
+        width = size.width
+        height = size.height
+        insetX = size.width * 0.115
+        insetY = size.height * 0.115
+        spacing = size.width * 0.1
+        quadrant = (size.width - insetX * 2 - spacing) / 2
+        clusterSpacing = quadrant * 0.08
+        clusterMini = (quadrant - clusterSpacing) / 2
+    }
+
+    /// The rect of the quadrant at `index`, in the tile's coordinates.
+    func quadrant(_ index: Int) -> CGRect {
+        CGRect(
+            x: insetX + Double(index % 2) * (quadrant + spacing),
+            y: insetY + Double(index / 2) * (quadrant + spacing),
+            width: quadrant,
+            height: quadrant
+        )
+    }
+
+    /// The rect of the cluster's small icon at `index`, in the tile's
+    /// coordinates.
+    func cluster(_ index: Int) -> CGRect {
+        CGRect(
+            x: insetX + quadrant + spacing + Double(index % 2) * (clusterMini + clusterSpacing),
+            y: insetY + quadrant + spacing + Double(index / 2) * (clusterMini + clusterSpacing),
+            width: clusterMini,
+            height: clusterMini
+        )
+    }
+}
+
+/// A folder drawn large, over four icons' places, as the old app draws its 2x2
+/// folder: glass with its first three icons large in their quadrants and the
+/// rest small in a 2x2 cluster in the bottom right, or all four quadrants
+/// filled when it holds four icons or fewer. Tapping an icon in a quadrant
+/// opens that app, as the App Library does; tapping the cluster, the glass or
+/// the name opens the folder. In edit mode it jiggles, shows its minus badge
+/// and can be dragged to a new place, or resized back to an icon by the handle
+/// on its corner, the whole tile blurred while the corner follows the finger.
 ///
 /// One view draws both sizes, so a folder's handle keeps its finger while the
-/// folder grows past halfway into its large tile.
+/// folder shrinks back into its icon.
 struct HomeFolderCell: View {
     /// The folder's item on the page.
     let item: HomeItem
@@ -43,63 +95,70 @@ struct HomeFolderCell: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var isHeld = false
 
+    /// An icon the tile draws: the item, where it sits on the tile, and
+    /// whether touching it opens the folder rather than the app.
+    private struct DrawnIcon: Identifiable {
+        let item: HomeItem
+        let rect: CGRect
+        let opensFolder: Bool
+        var id: String {
+            item.id
+        }
+    }
+
     var body: some View {
         let shown = tileSize
         let radius = cornerRadius(of: shown)
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
-        Button(action: open) {
-            content(shown: shown, radius: radius)
-                .contentShape(.rect)
-        }
-        .buttonStyle(HomeIconButtonStyle())
-        .accessibilityLabel(model.title(of: item))
-        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .contextMenu {
-            HomeIconMenu(item: item, app: nil)
-        }
-        .highPriorityGesture(editDrag, including: model.isEditing ? .all : .subviews)
-        .onChange(of: isHeld) { wasHeld, isHeld in
-            if wasHeld && !isHeld {
-                model.iconReleased(item)
+        content(shown: shown, radius: radius)
+            .contentShape(shape)
+            .contentShape(.contextMenuPreview, shape)
+            .contextMenu {
+                HomeIconMenu(item: item, app: nil)
             }
-        }
-        // The badge and the resize handle sit over the folder, outside the
-        // drag gesture, so touching them isn't taken for the start of a drag.
-        .overlay(alignment: .topLeading) {
-            if model.isEditing && !isLifted {
-                HomeWidgetResizeHandle(size: shown, cornerRadius: radius) { finger, start in
-                    model.folderResizeChanged(item, finger: finger, start: start)
-                } onEnd: {
-                    model.folderResizeEnded(item)
+            .highPriorityGesture(editDrag, including: model.isEditing ? .all : .subviews)
+            .onChange(of: isHeld) { wasHeld, isHeld in
+                if wasHeld && !isHeld {
+                    model.iconReleased(item)
                 }
-                .transition(HomeWidgetResizeHandle.transition(size: shown, cornerRadius: radius))
-                HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
-                    .position(x: HomeWidgetDesign.minusBadgeInset, y: HomeWidgetDesign.minusBadgeInset)
             }
-        }
-        .homeJiggle(
-            isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
-            seed: jiggleSeed
-        )
-        .opacity(isLifted || isOpenFolder ? 0 : 1)
-        .animation(nil, value: isLifted)
-        // A folder being opened zooms out of its tile and back into it, so the
-        // tile hides and comes back at once, with no fade.
-        .animation(nil, value: isOpenFolder)
-        .accessibilityElement(children: .combine)
-        .accessibilityHidden(isLifted)
+            // The badge and the resize handle sit over the folder, outside the
+            // drag gesture, so touching them isn't taken for a drag.
+            .overlay(alignment: .topLeading) {
+                if model.isEditing && !isLifted {
+                    HomeWidgetResizeHandle(size: shown, cornerRadius: radius) { finger, start in
+                        model.folderResizeChanged(item, finger: finger, start: start)
+                    } onEnd: {
+                        model.folderResizeEnded(item)
+                    }
+                    .transition(HomeWidgetResizeHandle.transition(size: shown, cornerRadius: radius))
+                    HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
+                        .position(x: HomeWidgetDesign.minusBadgeInset, y: HomeWidgetDesign.minusBadgeInset)
+                }
+            }
+            .homeJiggle(
+                isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
+                seed: jiggleSeed
+            )
+            .opacity(isLifted || isOpenFolder ? 0 : 1)
+            .animation(nil, value: isLifted)
+            // A folder being opened zooms out of its tile and back into it, so
+            // the tile hides and comes back at once, with no fade.
+            .animation(nil, value: isOpenFolder)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(model.title(of: item))
+            .accessibilityHidden(isLifted)
     }
 
     /// The size the tile shows at: the frame following its handle while it's
     /// resized, or its size on the page.
     private var tileSize: CGSize {
         if let liveFrame {
-            return CGSize(width: max(liveFrame.width, metrics.iconSize), height: max(liveFrame.width, metrics.iconSize))
+            let side = max(liveFrame.width, metrics.iconSize)
+            return CGSize(width: side, height: side)
         }
-        if isLarge {
-            return size
-        }
-        return CGSize(width: metrics.iconSize, height: metrics.iconSize)
+        return size
     }
 
     /// Whether this folder's handle is being dragged.
@@ -116,8 +175,8 @@ struct HomeFolderCell: View {
         return model.isFolderShown || model.drag == nil
     }
 
-    /// The corner radius of a tile `size`: an icon's for an icon-sized one,
-    /// and the old app's 0.17 of the side once it's large.
+    /// The corner radius of a tile `size`: an icon's for an icon-sized one, and
+    /// the old app's 0.17 of the side once it's large.
     private func cornerRadius(of size: CGSize) -> Double {
         let side = min(size.width, size.height)
         if side > metrics.iconSize + 1 {
@@ -126,99 +185,76 @@ struct HomeFolderCell: View {
         return metrics.iconCornerRadius
     }
 
-    /// The tile at `shown`, its icons blurred while its corner is dragged,
-    /// with its name under it as iOS labels a folder.
+    /// The tile at `shown` with its name under it, the whole of it blurred
+    /// while its corner is dragged, as the old app blurs a folder.
     private func content(shown: CGSize, radius: Double) -> some View {
-        let items = folder?.items ?? []
-        return ZStack(alignment: .topLeading) {
-            Group {
-                if isLarge || shown.width > metrics.iconSize + 1 {
-                    largeTile(items: items, size: shown)
-                } else {
-                    smallTile(items: items, size: shown)
-                }
-            }
-            .frame(width: shown.width, height: shown.height)
-            .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur : 0)
-            .homeFolderGlass(cornerRadius: radius)
-            .clipShape(.rect(cornerRadius: radius, style: .continuous))
-        }
-        .frame(width: shown.width, height: shown.height, alignment: .topLeading)
-        .overlay(alignment: .top) {
+        VStack(spacing: HomeDesign.labelSpacing) {
+            tile(shown: shown, radius: radius)
             HomeIconLabel(title: folder?.name ?? "")
                 .frame(width: shown.width, height: HomeDesign.labelLineHeight)
-                .offset(y: shown.height + HomeDesign.labelSpacing)
                 .accessibilityHidden(true)
         }
+        .frame(width: shown.width, alignment: .center)
+        .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur : 0)
     }
 
-    /// An icon-sized tile: its first nine icons small in a 3x3 grid from the
-    /// top left, as iOS draws a folder's icon.
-    private func smallTile(items: [HomeItem], size: CGSize) -> some View {
-        let (mini, gap) = HomeDesign.folderMini(iconSize: size.width)
-        let columns = HomeFolderMetrics.columns
-        let shown = Array(items.prefix(HomeFolder.iconsPerPage))
+    /// The glass with its icons on it. Each icon opens its own app; the glass
+    /// behind them, and the cluster, open the folder.
+    private func tile(shown: CGSize, radius: Double) -> some View {
+        let drawn = drawnItems
 
-        return VStack(spacing: gap) {
-            ForEach(0..<columns, id: \.self) { row in
-                HStack(spacing: gap) {
-                    ForEach(0..<columns, id: \.self) { column in
-                        let index = row * columns + column
-                        HomeFolderMiniIcon(item: index < shown.count ? shown[index] : nil,
-                                           size: mini,
-                                           darkModeIcon: darkModeIcon)
+        return ZStack(alignment: .topLeading) {
+            // The glass itself takes the taps no icon covers, and opens the
+            // folder.
+            Color.clear
+                .contentShape(.rect)
+                .onTapGesture(perform: openFolder)
+                .frame(width: shown.width, height: shown.height)
+
+            ForEach(drawn) { icon in
+                artwork(icon.item, size: icon.rect.width)
+                    .frame(width: icon.rect.width, height: icon.rect.height)
+                    .contentShape(.rect)
+                    .onTapGesture {
+                        if icon.opensFolder {
+                            openFolder()
+                        } else {
+                            openApp(icon.item)
+                        }
                     }
-                }
+                    .offset(x: icon.rect.minX, y: icon.rect.minY)
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: shown.width, height: shown.height, alignment: .topLeading)
+        .homeFolderGlass(cornerRadius: radius)
+        .clipShape(.rect(cornerRadius: radius, style: .continuous))
+        .accessibilityHidden(true)
     }
 
-    /// The large tile as the App Library draws a category: its first three
-    /// icons large in their quadrants, the rest small in a 2x2 cluster in the
-    /// bottom right, as the old app lays a 2x2 folder out.
-    private func largeTile(items: [HomeItem], size: CGSize) -> some View {
-        let insetX = size.width * 0.115
-        let insetY = size.height * 0.115
-        let spacing = size.width * 0.1
-        let quadrant = (size.width - insetX * 2 - spacing) / 2
-        let clusterSpacing = quadrant * 0.08
-        let clusterMini = (quadrant - clusterSpacing) / 2
-        let shown = Array(items.prefix(7))
+    /// The icons the tile draws, with their places: the quadrants of a folder
+    /// of four icons or fewer, each opening its app, or three large ones and
+    /// the cluster of up to four small ones that opens the folder.
+    private var drawnItems: [DrawnIcon] {
+        let items = folder?.items ?? []
+        let geometry = HomeFolderTileGeometry(size: tileSize)
 
-        return VStack(spacing: spacing) {
-            HStack(spacing: spacing) {
-                artwork(shown, at: 0, size: quadrant)
-                artwork(shown, at: 1, size: quadrant)
-            }
-            HStack(spacing: spacing) {
-                artwork(shown, at: 2, size: quadrant)
-                VStack(spacing: clusterSpacing) {
-                    HStack(spacing: clusterSpacing) {
-                        artwork(shown, at: 3, size: clusterMini)
-                        artwork(shown, at: 4, size: clusterMini)
-                    }
-                    HStack(spacing: clusterSpacing) {
-                        artwork(shown, at: 5, size: clusterMini)
-                        artwork(shown, at: 6, size: clusterMini)
-                    }
-                }
-                .frame(width: quadrant, height: quadrant)
+        if items.count <= 4 {
+            return items.enumerated().map { index, item in
+                DrawnIcon(item: item, rect: geometry.quadrant(index), opensFolder: false)
             }
         }
-        .padding(.horizontal, insetX)
-        .padding(.vertical, insetY)
-        .frame(width: size.width, height: size.height)
+        var drawn = items.prefix(3).enumerated().map { index, item in
+            DrawnIcon(item: item, rect: geometry.quadrant(index), opensFolder: false)
+        }
+        for (index, item) in items.dropFirst(3).prefix(4).enumerated() {
+            drawn.append(DrawnIcon(item: item, rect: geometry.cluster(index), opensFolder: true))
+        }
+        return drawn
     }
 
     @ViewBuilder
-    private func artwork(_ items: [HomeItem], at index: Int, size: Double) -> some View {
-        if index < items.count {
-            HomeFolderMiniIcon(item: items[index], size: size, darkModeIcon: darkModeIcon)
-        } else {
-            Color.clear
-                .frame(width: size, height: size)
-        }
+    private func artwork(_ item: HomeItem, size: Double) -> some View {
+        HomeFolderMiniIcon(item: item, size: size, darkModeIcon: darkModeIcon)
     }
 
     /// A number that stays the same for this folder, so it always jiggles its
@@ -245,7 +281,16 @@ struct HomeFolderCell: View {
             }
     }
 
-    private func open() {
+    /// Opens the app behind one of the folder's icons, as the App Library opens
+    /// one from a category.
+    private func openApp(_ item: HomeItem) {
+        guard model.drag == nil, !isResizing else {
+            return
+        }
+        model.open(item)
+    }
+
+    private func openFolder() {
         guard model.drag == nil, !isResizing else {
             return
         }

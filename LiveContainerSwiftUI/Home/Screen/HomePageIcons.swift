@@ -74,6 +74,12 @@ struct HomePageIcons: View {
                         y: showing?.midY ?? tileCenter(of: placement.slot, in: shown).y
                     )
                     .zIndex(live == nil ? 0 : 1)
+                    // Growing out of an icon or back into one: the tile comes
+                    // and goes from the size of the icon it was.
+                    .transition(
+                        .scale(scale: metrics.iconSize / max(tile.width, 1), anchor: .topLeading)
+                            .combined(with: .opacity)
+                    )
                 } else {
                     HomeIconCell(
                         item: placement.item,

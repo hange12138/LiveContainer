@@ -57,53 +57,27 @@ extension HomeScreenModel {
         }
     }
 
-    /// Lets go of a folder's handle: it settles at the size the icons made
-    /// room for, in its place there, and once it has, the layout is saved if
-    /// its size changed.
+    /// Lets go of a folder's handle: it takes the size the icons made room
+    /// for, growing into its large tile or shrinking back into its icon, and
+    /// the layout is saved if the size changed.
     func folderResizeEnded(_ item: HomeItem) {
-        guard var resize = folderResize, resize.item == item, !resize.isSettling, let metrics else {
+        guard let resize = folderResize, resize.item == item, !resize.isSettling,
+              case .folder(let id) = item else {
             return
         }
         let preview = folderResizePreview ?? layout
-        var place = resize.frame
-        if case .page(let page, let index)? = preview.slot(of: item),
-           let frame = preview.itemFrame(ofPage: page, index: index, on: metrics) {
-            place = frame
-        } else if case .page(let page, let index)? = preview.slot(of: item) {
-            let pageMetrics = preview.metrics(forPage: page, on: metrics)
-            let grid = preview.grid(forPage: page, on: metrics)
-            if index < grid.origins.count, let origin = grid.origins[index] {
-                let center = pageMetrics.cellCenter(at: origin)
-                let side = pageMetrics.iconSize
-                place = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
-            }
-        }
-        resize.settle(into: place)
+        var settled = preview
+        settled.folders[id]?.isLarge = resize.isLarge
+        settled.respill(keeping: item)
+        let changed = resize.isLarge != resize.originalIsLarge
         withAnimation(HomeWidgetDesign.resizeSettle) {
-            folderResize = resize
-        } completion: { [weak self] in
-            guard let self, folderResize?.item == item, folderResize?.isSettling == true else {
-                return
-            }
-            layout = preview
+            layout = settled
             folderResize = nil
             folderResizePreview = nil
-            if resize.isLarge != resize.originalIsLarge {
-                HomeLayoutStorage.save(layout)
-            }
         }
-    }
-
-    /// Whether the folder `item` is drawn large at the moment, while it's
-    /// resized or once it's been, or as the layout has it.
-    func isLargeFolder(_ item: HomeItem) -> Bool {
-        if let resize = folderResize, resize.item == item {
-            return resize.isLarge
+        if changed {
+            HomeLayoutStorage.save(layout)
         }
-        if case .folder(let id) = item {
-            return layout.folders[id]?.takesLargeTile ?? false
-        }
-        return false
     }
 
     /// Whether the folder `item` is drawn large at this moment: it's large,

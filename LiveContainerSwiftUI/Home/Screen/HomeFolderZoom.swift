@@ -22,17 +22,19 @@ struct HomeFolderZoom: View {
     let metrics: HomeMetrics
     /// Where things go in the open folder.
     let folderMetrics: HomeFolderMetrics
+    /// Whether the folder's tile is the large one, whose icons start from the
+    /// quadrants and the cluster rather than a 3x3 grid.
+    var isLargeFolder = false
 
     @Environment(HomeScreenModel.self) private var model
     @Environment(\.prefersDarkAppIcons) private var darkModeIcon
 
     var body: some View {
-        let mini = HomeDesign.folderMini(iconSize: iconFrame.width).size
-        let miniScale = mini / metrics.iconSize
+        let miniScale = startScale
 
         ZStack(alignment: .topLeading) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                let center = isOut ? folderMetrics.iconCenter(at: index) : miniCenter(at: index, mini: mini)
+                let center = isOut ? folderMetrics.iconCenter(at: index) : startCenter(at: index)
                 VStack(spacing: HomeDesign.labelSpacing) {
                     HomeIconContent(item: item, app: app(for: item), metrics: metrics, showsLabel: false, darkModeIcon: darkModeIcon)
                     HomeIconLabel(title: model.title(of: item))
@@ -58,19 +60,40 @@ struct HomeFolderZoom: View {
         UnitPoint(x: 0.5, y: metrics.iconSize / 2 / metrics.cellHeight)
     }
 
-    /// The center of a small icon on the folder's icon, on screen: three by
-    /// three, centered on the icon, as HomeFolderIcon draws them.
-    private func miniCenter(at index: Int, mini: Double) -> CGPoint {
-        let gap = HomeDesign.folderMini(iconSize: iconFrame.width).gap
+    /// How small an icon starts on the tile it comes from.
+    private var startScale: Double {
+        startRect(at: 0).width / metrics.iconSize
+    }
+
+    /// Where an icon starts on the folder's tile, in its own coordinates: a
+    /// small icon's place in the 3x3 grid of an icon-sized folder, or the
+    /// quadrant or cluster place of a large one, as the old app starts them.
+    private func startRect(at index: Int) -> CGRect {
+        if isLargeFolder {
+            let geometry = HomeFolderTileGeometry(size: iconFrame.size)
+            if items.count <= 4 {
+                return geometry.quadrant(index)
+            }
+            return index < 3 ? geometry.quadrant(index) : geometry.cluster(index - 3)
+        }
+        let (mini, gap) = HomeDesign.folderMini(iconSize: iconFrame.width)
         let columns = HomeFolderMetrics.columns
         let grid = Double(columns) * mini + Double(columns - 1) * gap
         let inset = (iconFrame.width - grid) / 2
         let column = Double(index % columns)
         let row = Double(index / columns)
-        return CGPoint(
-            x: iconFrame.minX + inset + mini / 2 + column * (mini + gap),
-            y: iconFrame.minY + inset + mini / 2 + row * (mini + gap)
+        return CGRect(
+            x: inset + column * (mini + gap),
+            y: inset + row * (mini + gap),
+            width: mini,
+            height: mini
         )
+    }
+
+    /// The center of an icon's starting place on the folder's tile, on screen.
+    private func startCenter(at index: Int) -> CGPoint {
+        let rect = startRect(at: index)
+        return CGPoint(x: iconFrame.minX + rect.midX, y: iconFrame.minY + rect.midY)
     }
 
     private func app(for item: HomeItem) -> LCAppModel? {

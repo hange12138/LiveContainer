@@ -74,7 +74,16 @@ struct HomeFolderContent: View {
                 // Not while it zooms, but always while an icon from it is dragged.
                 .allowsHitTesting(showsPanel || model.drag != nil)
 
-            HomeFolderZoom(items: pageItems, iconFrame: icon, isOut: isShown, metrics: metrics, folderMetrics: folderMetrics)
+            HomeFolderZoom(
+                items: pageItems,
+                iconFrame: icon,
+                isOut: isShown,
+                metrics: metrics,
+                folderMetrics: folderMetrics,
+                // A folder drawn large starts its icons from its quadrants and
+                // cluster, so they go back where they came from.
+                isLargeFolder: model.layout.folders[id]?.takesLargeTile ?? false
+            )
                 .opacity(showsPanel || isLetOut ? 0 : 1)
                 .animation(nil, value: showsPanel)
         }
