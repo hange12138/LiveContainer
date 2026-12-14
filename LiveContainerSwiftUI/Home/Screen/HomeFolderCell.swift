@@ -153,7 +153,6 @@ struct HomeFolderCell: View {
                 seed: jiggleSeed
             )
             .scaleEffect(1 + model.folderStretch(item), anchor: .topLeading)
-            .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur * 0.4 : 0)
             .opacity(isLifted || isOpenFolder ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so
@@ -207,21 +206,11 @@ struct HomeFolderCell: View {
     /// dragged the morph of the two sizes, as the old app draws it.
     @ViewBuilder
     private func content(shown: CGSize, radius: Double) -> some View {
-        if let morph = model.folderMorph(item) {
-            HomeFolderMorph(
-                folder: folder,
-                darkModeIcon: darkModeIcon,
-                from: morph.from,
-                to: morph.to,
-                fromIsLarge: morph.fromIsLarge,
-                progress: morph.progress,
-                shown: morph.shown
-            )
-            .frame(width: shown.width, height: shown.height, alignment: .topLeading)
-        } else {
-            tile(shown: shown, radius: radius)
-                .frame(width: shown.width, height: shown.height)
-        }
+        // One tile drawn at the size the corner has it, so its icons and its
+        // glass grow and shrink with it as the finger drags, as the folder in
+        // the reference video does, rather than trading two fixed faces.
+        tile(shown: shown, radius: radius)
+            .frame(width: shown.width, height: shown.height)
     }
 
     /// The glass with its icons on it. Each icon opens its own app; the glass

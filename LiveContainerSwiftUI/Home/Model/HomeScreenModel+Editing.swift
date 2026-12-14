@@ -98,16 +98,7 @@ extension HomeScreenModel {
         }
         let center = CGPoint(x: finger.x + drag.grabOffset.width, y: finger.y + drag.grabOffset.height)
         liftedIconCenter = center
-        // The place the finger is over, which the icon goes down in: over the
-        // dock there's none, and over a page it's the place nearest the finger.
-        if metrics.dockContains(center, dockContents(of: drag.preview)), !drag.item.isWidget {
-            self.drag?.place = nil
-        } else {
-            let pageMetrics = layout.metrics(forPage: page ?? 0, on: metrics)
-            self.drag?.place = pageMetrics.gridIndex(nearest: gridPoint(for: center, metrics: pageMetrics))
-        }
         if let openFolderID, isFolderShown {
-            self.drag?.place = nil
             followInFolder(openFolderID, center: center, metrics: metrics)
         } else {
             followOnHomeScreen(center: center, finger: finger, metrics: metrics)
@@ -345,7 +336,7 @@ extension HomeScreenModel {
         guard let drag else {
             return
         }
-        finishDrop(with: landedLayout())
+        finishDrop(with: drag.preview)
     }
 
     /// Puts the dropped icon into the icon it was let go over: at the end of
@@ -386,7 +377,6 @@ extension HomeScreenModel {
     private func finishDrop(with dropped: HomeLayout) {
         var final = dropped
         final.removeEmptyFolders()
-        final.trimBlanks()
         let currentPage = page ?? 0
         let emptyPagesBefore = final.pages.prefix(currentPage).count(where: \.isEmpty)
         final.removeEmptyPages()
@@ -604,26 +594,6 @@ extension HomeScreenModel {
             }
             self?.move(to: target)
         }
-    }
-
-    /// The layout the dragged icons go down in, worked out once when the
-    /// finger lets go: in the place the finger was over, whenever it was over
-    /// a page, so the page keeps its gaps, or else in the slot the icons
-    /// around it made room for. The previews while the icon is held stay
-    /// packed, so the place it heads for never chases its own preview.
-    private func landedLayout() -> HomeLayout {
-        guard let drag else {
-            return layout
-        }
-        if case .page(let page, _) = drag.target, drag.mergeTarget == nil, let place = drag.place, let metrics {
-            let placed = layout.placing(drag.item, with: drag.extras, at: place, on: page, on: metrics)
-            // A place that couldn't be worked out leaves the icon in the slot
-            // the icons around it made room for, rather than nowhere.
-            if placed.slot(of: drag.item) != nil {
-                return placed
-            }
-        }
-        return drag.preview
     }
 
     private func move(to target: HomeSlot) {
