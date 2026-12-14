@@ -86,6 +86,22 @@ struct HomeIconCell: View {
         }
         // The badge sits over the icon, outside the drag gesture, so a tap on
         // it isn't taken for the start of a drag.
+        // A folder's corner resizes it into its large tile and back, as a
+        // widget's does, so it carries the same handle in edit mode.
+        .overlay(alignment: .topLeading) {
+            if model.isEditing && item.isFolder && !isLifted {
+                let side = metrics.iconSize
+                HomeWidgetResizeHandle(size: CGSize(width: side, height: side),
+                                       cornerRadius: metrics.iconCornerRadius) { finger, start in
+                    model.folderResizeChanged(item, finger: finger, start: start)
+                } onEnd: {
+                    model.folderResizeEnded(item)
+                }
+                .offset(x: iconLeft)
+                .transition(HomeWidgetResizeHandle.transition(size: CGSize(width: side, height: side),
+                                                              cornerRadius: metrics.iconCornerRadius))
+            }
+        }
         .overlay(alignment: .topLeading) {
             if model.isEditing && model.isRemovable(item) && !isLifted {
                 HomeMinusBadge(title: title, action: requestRemoval)

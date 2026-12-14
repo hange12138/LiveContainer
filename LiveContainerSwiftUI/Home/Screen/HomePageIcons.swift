@@ -46,7 +46,8 @@ struct HomePageIcons: View {
                     .position(x: Double(placement.slot.page ?? 0) * metrics.size.width + showing.midX, y: showing.midY)
                     .zIndex(live == nil ? 0 : 1)
                 } else if case .folder(let folderID) = placement.item,
-                          let folder = shown.folders[folderID] {
+                          let folder = shown.folders[folderID],
+                          model.folderDrawsLarge(placement.item) {
                     // A folder drawn large takes four icons' places, and its
                     // corner follows the finger while it's resized.
                     let live = model.folderLiveFrame(placement.item)

@@ -207,7 +207,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
         case .folder?, nil:
             return nil
         }
-        updated.folders[id] = HomeFolder(name: name, items: [target, item])
+        updated.folders[id] = HomeFolder(name: name, items: [target, item], isLarge: false)
         self = updated
         return folder
     }

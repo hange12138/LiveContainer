@@ -14,12 +14,12 @@ struct HomeFolder: Codable, Equatable, Sendable {
 
     /// The name under the folder's icon and above it when it opens.
     var name: String
+    /// The icons in the folder.
+    var items: [HomeItem]
     /// Whether it's drawn large, taking four icons' places, as the old app's
     /// 2x2 folders do. Nil in layouts saved before large folders, which are
     /// icon-sized.
     var isLarge: Bool? = nil
-    /// The icons in the folder.
-    var items: [HomeItem]
 
     /// The name a new folder gets, and one whose name was cleared.
     static var defaultName: String {

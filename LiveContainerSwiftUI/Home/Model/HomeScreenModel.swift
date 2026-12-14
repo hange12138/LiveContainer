@@ -207,7 +207,7 @@ final class HomeScreenModel {
     /// The layout on screen: the saved one, or while an icon is dragged, the
     /// one with the icon where it would drop.
     var displayedLayout: HomeLayout {
-        widgetResizePreview ?? drag?.preview ?? layout
+        widgetResizePreview ?? folderResizePreview ?? drag?.preview ?? layout
     }
 
     /// Whether an icon joined the one being dragged. Its place where the

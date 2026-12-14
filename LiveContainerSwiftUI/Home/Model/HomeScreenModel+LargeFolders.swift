@@ -106,6 +106,21 @@ extension HomeScreenModel {
         return false
     }
 
+    /// Whether the folder `item` is drawn large at this moment: it's large,
+    /// or it was picked up large and is being dragged smaller, which follows
+    /// the finger. A folder picked up small stays an icon while its corner is
+    /// dragged, so its handle keeps its finger, and takes its large tile when
+    /// it's let go.
+    func folderDrawsLarge(_ item: HomeItem) -> Bool {
+        if let resize = folderResize, resize.item == item {
+            return resize.originalIsLarge || resize.isLarge
+        }
+        if case .folder(let id) = item {
+            return layout.folders[id]?.takesLargeTile ?? false
+        }
+        return false
+    }
+
     /// The folder `item` as it shows now, when it's drawn large, or nil for
     /// anything else.
     func largeFolder(_ item: HomeItem) -> HomeFolder? {
