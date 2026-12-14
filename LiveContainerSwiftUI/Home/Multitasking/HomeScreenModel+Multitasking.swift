@@ -52,6 +52,23 @@ extension HomeScreenModel {
         }
     }
 
+    /// Opens an app with multitasking as a small window, whatever the global
+    /// "launch maximized" default says. The window's controller consumes the
+    /// one-shot override as it creates the window, and ignores one that has
+    /// gone stale, so a cancelled Face ID leaves nothing behind.
+    func openAsSmallWindow(_ app: LCAppModel) {
+        let defaults = UserDefaults.standard
+        defaults.set(false, forKey: "LCNextLaunchMaximizedOverride")
+        defaults.set(Date().timeIntervalSinceReferenceDate, forKey: "LCNextLaunchMaximizedOverrideStamp")
+        Task {
+            let didOpen = await coordinator.open(app, multitask: true)
+            if !didOpen {
+                defaults.removeObject(forKey: "LCNextLaunchMaximizedOverride")
+                defaults.removeObject(forKey: "LCNextLaunchMaximizedOverrideStamp")
+            }
+        }
+    }
+
     /// Opens an app picked from the dock's plus with multitasking, whatever
     /// its setting, and it joins the dock. On iPhone it goes beside the app
     /// that shows, in the split screen: an app filling the screen moves up to

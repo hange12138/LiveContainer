@@ -49,6 +49,8 @@ struct HomeAppMenu: View {
             } else {
                 Toggle("zc.home.openInWindow".loc, systemImage: "macwindow", isOn: $app.opensInWindow)
             }
+            Button("lc.appBanner.runSmallWindow".loc, systemImage: "macwindow", action: openAsSmallWindow)
+                .disabled(!model.canRunWithMultitasking(app))
             Button("zc.home.openInNewContainer".loc, systemImage: "plus.square.on.square", action: openInNewContainer)
             Button("zc.home.appSettings".loc, systemImage: "gearshape", action: showSettings)
         }
@@ -78,6 +80,10 @@ struct HomeAppMenu: View {
 
     private func openInSplitScreen() {
         model.openInSplitScreen(app)
+    }
+
+    private func openAsSmallWindow() {
+        model.openAsSmallWindow(app)
     }
 
     private func openInNewContainer() {

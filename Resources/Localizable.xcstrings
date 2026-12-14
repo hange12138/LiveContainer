@@ -1603,6 +1603,24 @@
         }
       }
     },
+    "lc.appBanner.runSmallWindow": {
+      "comment": "Home Screen app menu: opens the app with multitasking as a small window, whatever the global \"launch maximized\" default says.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Open as Small Window"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "以小窗打开"
+          }
+        }
+      }
+    },
     "lc.appBanner.saveAppIcon": {
       "extractionState": "manual",
       "localizations": {
