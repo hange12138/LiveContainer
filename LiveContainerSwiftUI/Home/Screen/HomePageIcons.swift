@@ -75,8 +75,9 @@ struct HomePageIcons: View {
                     )
                     .zIndex(live == nil ? 0 : 1)
                     // Let go, a folder trades its icon for this tile in the
-                    // same place: they cross-fade there.
-                    .transition(.opacity)
+                    // same place, with no fade between them, which would show
+                    // the wallpaper through for a frame.
+                    .transition(.identity)
                 } else {
                     HomeIconCell(
                         item: placement.item,
@@ -96,7 +97,13 @@ struct HomePageIcons: View {
                         anchor: .topLeading
                     )
                     .blur(radius: model.isResizingFolder(placement.item) ? HomeWidgetDesign.resizeBlur : 0)
-                    .position(position(of: placement.slot, in: shown))
+                    // The icons around it move out of its way as it grows, so
+                    // it stays at the place it was picked up at.
+                    .position(
+                        model.folderResizeAnchor(placement.item).map { frame in
+                            pagePosition(of: frame, at: placement.slot)
+                        } ?? position(of: placement.slot, in: shown)
+                    )
                     .zIndex(model.isResizingFolder(placement.item) ? 1 : 0)
                 }
             }
@@ -118,6 +125,18 @@ struct HomePageIcons: View {
             return nil
         }
         return model.apps[key]
+    }
+
+    /// The center of a frame on the page the slot is on, in this layer's
+    /// coordinates.
+    private func pagePosition(of frame: CGRect, at slot: HomeSlot) -> CGPoint {
+        let page = slot.page ?? 0
+        // An icon sits at the top of its cell, its name under it, so the cell
+        // is centred below the icon's centre.
+        return CGPoint(
+            x: Double(page) * metrics.size.width + frame.midX,
+            y: frame.midY + (metrics.cellHeight - metrics.iconSize) / 2
+        )
     }
 
     /// The center of an icon with its name, at a slot on a page, in this

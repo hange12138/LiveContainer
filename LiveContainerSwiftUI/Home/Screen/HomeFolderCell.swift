@@ -139,6 +139,15 @@ struct HomeFolderCell: View {
                         .position(x: HomeWidgetDesign.minusBadgeInset, y: HomeWidgetDesign.minusBadgeInset)
                 }
             }
+            // Under the tile, as far below it as an icon's name is, without
+            // making the tile taller than its frame: the page centres a large
+            // folder on the four places it takes.
+            .overlay(alignment: .top) {
+                HomeIconLabel(title: folder?.name ?? "")
+                    .frame(width: shown.width, height: HomeDesign.labelLineHeight)
+                    .offset(y: shown.height + HomeDesign.labelSpacing)
+                    .accessibilityHidden(true)
+            }
             .homeJiggle(
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
@@ -163,9 +172,13 @@ struct HomeFolderCell: View {
         return size
     }
 
-    /// Whether this folder's handle is being dragged.
+    /// Whether this folder's handle is being dragged, rather than the tile
+    /// settling into the size it was let go at.
     private var isResizing: Bool {
-        model.folderResize?.item == item
+        guard let resize = model.folderResize, resize.item == item else {
+            return false
+        }
+        return !resize.isSettling
     }
 
     /// Whether the folder is open over the Home Screen, or zooming back into
@@ -187,17 +200,12 @@ struct HomeFolderCell: View {
         return metrics.iconCornerRadius
     }
 
-    /// The tile at `shown` with its name under it, the whole of it blurred
-    /// while its corner is dragged, as the old app blurs a folder.
+    /// The tile at `shown`, the whole of it blurred while its corner is
+    /// dragged, as the old app blurs a folder.
     private func content(shown: CGSize, radius: Double) -> some View {
-        VStack(spacing: HomeDesign.labelSpacing) {
-            tile(shown: shown, radius: radius)
-            HomeIconLabel(title: folder?.name ?? "")
-                .frame(width: shown.width, height: HomeDesign.labelLineHeight)
-                .accessibilityHidden(true)
-        }
-        .frame(width: shown.width, alignment: .center)
-        .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur : 0)
+        tile(shown: shown, radius: radius)
+            .frame(width: shown.width, height: shown.height)
+            .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur : 0)
     }
 
     /// The glass with its icons on it. Each icon opens its own app; the glass

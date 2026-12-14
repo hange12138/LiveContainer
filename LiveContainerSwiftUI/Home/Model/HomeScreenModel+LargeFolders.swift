@@ -69,14 +69,26 @@ extension HomeScreenModel {
         var settled = preview
         settled.folders[id]?.isLarge = resize.isLarge
         settled.respill(keeping: item)
-        let changed = resize.isLarge != resize.originalIsLarge
+        // The tile finishes the move it was making, in the same breath the
+        // icons take its new place, and only then is the resize let go of, so
+        // nothing jumps back to an old size on the way.
+        var settling = resize
+        settling.isSettling = true
+        settling.frame = resize.isLarge ? resize.large : resize.small
         withAnimation(HomeWidgetDesign.resizeSettle) {
+            folderResize = settling
             layout = settled
+        }
+        if resize.isLarge != resize.originalIsLarge {
+            HomeLayoutStorage.save(settled)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(0.36))
+            guard folderResize?.item == item, folderResize?.isSettling == true else {
+                return
+            }
             folderResize = nil
             folderResizePreview = nil
-        }
-        if changed {
-            HomeLayoutStorage.save(layout)
         }
     }
 
@@ -87,6 +99,16 @@ extension HomeScreenModel {
             return false
         }
         return layout.folders[id]?.takesLargeTile ?? false
+    }
+
+    /// Where a folder being resized stays put on its page: the frame it was
+    /// picked up at, so the icons reflowing around it don't move it under the
+    /// finger.
+    func folderResizeAnchor(_ item: HomeItem) -> CGRect? {
+        guard let resize = folderResize, resize.item == item else {
+            return nil
+        }
+        return resize.originalIsLarge ? resize.large : resize.small
     }
 
     /// Whether the folder `item`'s corner handle is being dragged.
@@ -117,7 +139,7 @@ extension HomeScreenModel {
             // once it's let go it shows at the size it's settling into.
             // Picked up small it stays an icon while its corner is dragged,
             // growing with it, and turns into its large tile once it's let go.
-            return resize.originalIsLarge
+            return resize.originalIsLarge || resize.isSettling
         }
         if case .folder(let id) = item {
             return layout.folders[id]?.takesLargeTile ?? false

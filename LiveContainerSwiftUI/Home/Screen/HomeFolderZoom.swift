@@ -30,11 +30,17 @@ struct HomeFolderZoom: View {
     @Environment(\.prefersDarkAppIcons) private var darkModeIcon
 
     var body: some View {
-        let miniScale = startScale
-
         ZStack(alignment: .topLeading) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
-                let center = isOut ? folderMetrics.iconCenter(at: index) : startCenter(at: index)
+                // Each icon comes from its own place on the tile: a quadrant's
+                // large icon, or one of the cluster's small ones, which start
+                // smaller still.
+                let start = startRect(at: index)
+                let miniScale = start.width / metrics.iconSize
+                let center = isOut ? folderMetrics.iconCenter(at: index) : CGPoint(
+                    x: iconFrame.minX + start.midX,
+                    y: iconFrame.minY + start.midY
+                )
                 VStack(spacing: HomeDesign.labelSpacing) {
                     HomeIconContent(item: item, app: app(for: item), metrics: metrics, showsLabel: false, darkModeIcon: darkModeIcon)
                     HomeIconLabel(title: model.title(of: item))
@@ -58,11 +64,6 @@ struct HomeFolderZoom: View {
     /// The icon's center in its view, which it grows and shrinks around.
     private var iconAnchor: UnitPoint {
         UnitPoint(x: 0.5, y: metrics.iconSize / 2 / metrics.cellHeight)
-    }
-
-    /// How small an icon starts on the tile it comes from.
-    private var startScale: Double {
-        startRect(at: 0).width / metrics.iconSize
     }
 
     /// Where an icon starts on the folder's tile, in its own coordinates: a
@@ -90,11 +91,6 @@ struct HomeFolderZoom: View {
         )
     }
 
-    /// The center of an icon's starting place on the folder's tile, on screen.
-    private func startCenter(at index: Int) -> CGPoint {
-        let rect = startRect(at: index)
-        return CGPoint(x: iconFrame.minX + rect.midX, y: iconFrame.minY + rect.midY)
-    }
 
     private func app(for item: HomeItem) -> LCAppModel? {
         guard case .app(let key) = item else {

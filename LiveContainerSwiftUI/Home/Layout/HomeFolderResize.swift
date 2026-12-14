@@ -51,7 +51,10 @@ struct HomeFolderResize: Equatable {
     /// sizes' corners, and the tile turns large past halfway.
     mutating func follow(_ finger: CGPoint) {
         let half = (small.width + large.width) / 2
-        let width = min(max(finger.x - origin.x, small.width), large.width)
+        // The corner goes with the finger either way it moves, so a folder
+        // dragged downwards grows as one dragged sideways does.
+        let reach = max(finger.x - origin.x, finger.y - origin.y)
+        let width = min(max(reach, small.width), large.width)
         isLarge = width > half
         frame = CGRect(x: origin.x, y: origin.y,
                        width: max(width, small.width),
