@@ -44,7 +44,7 @@ extension HomeScreenModel {
         }
         let wasLarge = resize.isLarge
         resize.follow(finger)
-        withAnimation(HomeWidgetDesign.resizeTracking) {
+        withAnimation(HomeWidgetDesign.folderResizeTracking) {
             folderResize = resize
         }
         if resize.isLarge != wasLarge {
@@ -75,7 +75,7 @@ extension HomeScreenModel {
         var settling = resize
         settling.isSettling = true
         settling.frame = resize.isLarge ? resize.large : resize.small
-        withAnimation(HomeWidgetDesign.resizeSettle) {
+        withAnimation(HomeWidgetDesign.folderResizeSettle) {
             folderResize = settling
             layout = settled
         }
@@ -83,7 +83,8 @@ extension HomeScreenModel {
             HomeLayoutStorage.save(settled)
         }
         Task { @MainActor in
-            try? await Task.sleep(for: .seconds(0.36))
+            // As long as the spring takes to come to rest.
+            try? await Task.sleep(for: .seconds(0.6))
             guard folderResize?.item == item, folderResize?.isSettling == true else {
                 return
             }
