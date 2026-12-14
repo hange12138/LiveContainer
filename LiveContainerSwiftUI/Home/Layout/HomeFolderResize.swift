@@ -30,6 +30,11 @@ struct HomeFolderResize: Equatable {
     var frame: CGRect
     /// Whether it's been let go and is settling into its place.
     var isSettling = false
+    /// How far the tile gives past its largest size, across and down, as a
+    /// share of itself: pulled on further, it stretches that way under the
+    /// finger, as a widget's does, rather than moving.
+    var stretchX: Double = 0
+    var stretchY: Double = 0
 
     init?(item: HomeItem, id: String, folder: HomeFolder, small: CGRect, large: CGRect, start: CGPoint) {
         guard small.width > 0, large.width > 0 else {
@@ -53,6 +58,10 @@ struct HomeFolderResize: Equatable {
         let half = (small.width + large.width) / 2
         // The corner goes with the finger either way it moves, so a folder
         // dragged downwards grows as one dragged sideways does.
+        let overX = max(finger.x - origin.x - large.width, 0) / max(large.width, 1)
+        let overY = max(finger.y - origin.y - large.height, 0) / max(large.height, 1)
+        stretchX = min(overX, 0.35) * 0.5
+        stretchY = min(overY, 0.35) * 0.5
         let reach = max(finger.x - origin.x, finger.y - origin.y)
         let width = min(max(reach, small.width), large.width)
         isLarge = width > half
@@ -63,6 +72,8 @@ struct HomeFolderResize: Equatable {
 
     /// Settles into the frame the folder takes at the size it went to.
     mutating func settle(into place: CGRect) {
+        stretchX = 0
+        stretchY = 0
         frame = place
         isLarge = place.width > small.width + 1
         isSettling = true

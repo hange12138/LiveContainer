@@ -175,6 +175,15 @@ extension HomeScreenModel {
         HomeLayoutStorage.save(updated)
     }
 
+    /// How far the folder gives past its largest size while its handle is
+    /// pulled further, across and down, as a share of itself.
+    func folderStretch(_ item: HomeItem) -> CGSize {
+        guard let resize = folderResize, resize.item == item else {
+            return CGSize(width: 0, height: 0)
+        }
+        return CGSize(width: resize.stretchX, height: resize.stretchY)
+    }
+
     /// The side the large tile of `item` takes while its corner is dragged, or
     /// nil when it isn't being resized.
     func folderLargeSide(_ item: HomeItem) -> Double? {

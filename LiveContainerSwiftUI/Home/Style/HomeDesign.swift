@@ -144,6 +144,9 @@ enum HomeDesign {
 
     /// How much black goes over a photo wallpaper when it's dimmed, about
     /// what iOS's dark mode dims wallpapers by.
+    /// How much of the search's blur an open folder leaves behind it: iOS
+    /// softens the Home Screen less for a folder than it does for search.
+    static let folderBackdropBlur = 0.55
     static let wallpaperDimming = 0.22
 
     // MARK: Search pill and page dots

@@ -34,7 +34,10 @@ struct HomeSpringboard: View {
                 // them as they are.
                 HomePagesView(metrics: metrics, zoomNamespace: zoomNamespace)
                     .scaleEffect(1 - (1 - HomeDesign.searchScale) * model.searchBackdropPresence)
-                    .blur(radius: HomeDesign.searchBlur * model.searchBackdropPresence)
+                    // An open folder blurs the Home Screen more lightly than
+                    // search does, so what's behind it still reads.
+                    .blur(radius: HomeDesign.searchBlur * model.searchBackdropPresence
+                          * (model.isFolderShown ? HomeDesign.folderBackdropBlur : 1))
 
                 // The dock only fades away as search comes in on iPhone, as on
                 // iOS. Blurring or shrinking glass makes it redraw unevenly

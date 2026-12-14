@@ -158,6 +158,9 @@ struct HomeFolderCell: View {
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
             )
+            // Pulled past its largest size the tile stretches the way the
+            // finger goes, as a widget's does, instead of moving.
+            .scaleEffect(x: 1 + stretch.width, y: 1 + stretch.height, anchor: .topLeading)
             .opacity(isLifted ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so
@@ -170,6 +173,12 @@ struct HomeFolderCell: View {
 
     /// The size the tile shows at: the frame following its handle while it's
     /// resized, or its size on the page.
+    /// How far the tile is stretched past its size while the corner is
+    /// pulled further.
+    private var stretch: CGSize {
+        model.folderStretch(item)
+    }
+
     private var tileSize: CGSize {
         if let liveFrame {
             let side = max(liveFrame.width, metrics.iconSize)
