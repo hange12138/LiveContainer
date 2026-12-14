@@ -253,6 +253,10 @@ struct HomeFolderCell: View {
                     }
                     .opacity(icon.opacity)
                     .offset(x: icon.rect.minX, y: icon.rect.minY)
+                    // Each icon springs to the place it takes at the size the
+                    // tile has, as a folder's icons do when it opens or
+                    // closes, rather than being dragged along by the finger.
+                    .animation(HomeWidgetDesign.folderResizeTracking, value: icon.rect)
             }
         }
         .frame(width: shown.width, height: shown.height, alignment: .topLeading)
