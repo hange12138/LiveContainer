@@ -25,6 +25,9 @@ struct HomeFolderZoom: View {
     /// Whether the folder's tile is the large one, whose icons start from the
     /// quadrants and the cluster rather than a 3x3 grid.
     var isLargeFolder = false
+    /// Which layout the large tile shows, so its icons start from the places
+    /// they leave: a four's quadrants and cluster, or a nine's grid.
+    var style: HomeFolderStyle = .four
 
     @Environment(HomeScreenModel.self) private var model
     @Environment(\.prefersDarkAppIcons) private var darkModeIcon
@@ -70,6 +73,26 @@ struct HomeFolderZoom: View {
     /// small icon's place in the 3x3 grid of an icon-sized folder, or the
     /// quadrant or cluster place of a large one, as the old app starts them.
     private func startRect(at index: Int) -> CGRect {
+        if isLargeFolder, style == .nine {
+            // A nine's icons leave the three by three grid it shows, its
+            // ninth place handing the rest on to a cluster of their own.
+            let side = iconFrame.width
+            let inset = side * 0.115
+            let gap = side * 0.1
+            let cell = (side - inset * 2 - gap * 2) / 3
+            if index < 9 {
+                let column = Double(index % 3)
+                let row = Double(index / 3)
+                return CGRect(x: inset + column * (cell + gap),
+                              y: inset + row * (cell + gap),
+                              width: cell, height: cell)
+            }
+            let place = index - 9
+            let half = (cell - cell * 0.08) / 2
+            let x = inset + 2 * (cell + gap) + Double(place % 2) * (half + cell * 0.08)
+            let y = inset + 2 * (cell + gap) + Double(place / 2) * (half + cell * 0.08)
+            return CGRect(x: x, y: y, width: half, height: half)
+        }
         if isLargeFolder {
             let geometry = HomeFolderTileGeometry(size: iconFrame.size)
             if items.count <= 4 {
