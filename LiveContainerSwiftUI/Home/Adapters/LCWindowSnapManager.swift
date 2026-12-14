@@ -24,9 +24,16 @@ extension Notification.Name {
     /// dock has no plus yet, so nothing posts it; the sheet it opens
     /// (HomeAddAppSheet) is retained for when it does.
     static let multitaskDockAddApp = Notification.Name("LCMultitaskDockAddApp")
+}
 
-    static let MultitaskRunningAppsChanged = Notification.Name("lc.MultitaskRunningAppsChanged")
-    static let MultitaskCloseWindowRequested = Notification.Name("lc.MultitaskCloseWindowRequested")
+/// The multitask dock's own notifications, as the ported MultitaskSupport
+/// code asks for them: it spells them `NSNotification.<name>`, the way the
+/// old app defined them.
+extension NSNotification {
+    /// Posted whenever the dock's set of running apps changes.
+    static let MultitaskRunningAppsChanged = Notification.Name("MultitaskRunningAppsChanged")
+    /// Posted to ask a window to close itself, for the dock's close button.
+    static let MultitaskCloseWindowRequested = Notification.Name("MultitaskCloseWindowRequested")
 }
 
 /// Which half of the split screen a window goes into.
