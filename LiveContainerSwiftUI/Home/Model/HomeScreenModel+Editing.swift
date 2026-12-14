@@ -47,6 +47,15 @@ extension HomeScreenModel {
         if let resize = widgetResize {
             widgetResizeEnded(resize.item)
         }
+        // A folder still springing into place is done with, so its handle is
+        // never left holding a finished drag.
+        if let resize = folderResize {
+            if !resize.isSettling {
+                folderResizeEnded(resize.item)
+            }
+            folderResize = nil
+            folderResizePreview = nil
+        }
         if let openFolderID {
             finishRenaming(openFolderID)
         }

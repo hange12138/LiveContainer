@@ -20,8 +20,15 @@ extension HomeScreenModel {
               let folder = layout.folders[id], case .page(let page, let index)? = layout.slot(of: item) else {
             return
         }
-        if let resize = folderResize, resize.item != item || resize.isSettling {
-            return
+        if let resize = folderResize {
+            if resize.isSettling {
+                // The last one is still springing into place: the finger on a
+                // handle now takes over, so the corner is never left dead.
+                folderResize = nil
+                folderResizePreview = nil
+            } else if resize.item != item {
+                return
+            }
         }
         if folderResize == nil {
             let pageMetrics = layout.metrics(forPage: page, on: metrics)
@@ -65,8 +72,10 @@ extension HomeScreenModel {
               case .folder(let id) = item else {
             return
         }
-        let preview = folderResizePreview ?? layout
-        var settled = preview
+        // The layout it's saved into is the one that stood before the drag, so
+        // the folder keeps the place it was picked up at rather than wherever
+        // the preview had pushed it.
+        var settled = layout
         settled.folders[id]?.isLarge = resize.isLarge
         settled.respill(keeping: item)
         // The tile finishes the move it was making, in the same breath the
@@ -84,7 +93,7 @@ extension HomeScreenModel {
         }
         Task { @MainActor in
             // As long as the spring takes to come to rest.
-            try? await Task.sleep(for: .seconds(0.6))
+            try? await Task.sleep(for: .seconds(0.45))
             guard folderResize?.item == item, folderResize?.isSettling == true else {
                 return
             }
