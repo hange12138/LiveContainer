@@ -16,11 +16,14 @@ jobs:
     runs-on: macos-latest
     env:
       scheme: LiveContainer
+      # The IPA the build hands out, which the artifact is named: zcontainer,
+      # so the build's package reads as zContainer's, as it is built to be.
+      ipa: zcontainer.ipa
       archive_path: archive
     outputs:
       scheme: ${{ steps.scheme.outputs.scheme }}
       archive_path: ${{ env.archive_path }}
-      artifact: ${{ env.scheme }}.ipa
+      artifact: ${{ env.ipa }}
     steps:
       - uses: maxim-lobanov/setup-xcode@v1
         with:
@@ -77,8 +80,8 @@ jobs:
       - name: Upload a Build Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ env.scheme }}.ipa
-          path: ${{ env.scheme }}.ipa
+          name: ${{ env.ipa }}
+          path: ${{ env.ipa }}
 
   release__nightly:
     name: Nightly Release

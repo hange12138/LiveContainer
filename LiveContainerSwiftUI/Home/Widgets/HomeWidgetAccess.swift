@@ -44,6 +44,9 @@ final class HomeWidgetAccess {
             HomeMapLocation.shared.canAsk
         case .news:
             false
+        case .clock:
+            // A clock reads the time it is, and asks for nothing.
+            false
         }
     }
 
@@ -63,6 +66,8 @@ final class HomeWidgetAccess {
                 try? await Task.sleep(for: .milliseconds(300))
             }
         case .news:
+            break
+        case .clock:
             break
         }
     }

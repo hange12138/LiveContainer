@@ -58,6 +58,8 @@ enum HomeWidgetSize: String, Codable, CaseIterable, Sendable {
 enum HomeWidgetKind: String, Codable, CaseIterable, Identifiable, Sendable {
     /// Calendar's Up Next: the day, the date and what's on.
     case calendar
+    /// Clock's face: the dial, ticking a second at a time.
+    case clock
     /// Maps' map of where you are.
     case maps
     /// News' Today: the top stories.
@@ -77,6 +79,8 @@ enum HomeWidgetKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .calendar:
             "zc.widget.calendar".loc
+        case .clock:
+            "zc.widget.clock".loc
         case .maps:
             "zc.widget.maps".loc
         case .news:
@@ -93,6 +97,8 @@ enum HomeWidgetKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .calendar:
             "zc.widget.calendar.upNext".loc
+        case .clock:
+            "zc.widget.clock.face".loc
         case .maps:
             "zc.widget.maps.map".loc
         case .news:
@@ -109,6 +115,8 @@ enum HomeWidgetKind: String, Codable, CaseIterable, Identifiable, Sendable {
         switch self {
         case .calendar:
             "zc.widget.calendar.detail".loc
+        case .clock:
+            "zc.widget.clock.detail".loc
         case .maps:
             "zc.widget.maps.detail".loc
         case .news:

@@ -17,6 +17,11 @@ struct HomeSettingsIcon: View {
     var body: some View {
         VStack(spacing: HomeDesign.labelSpacing) {
             HomeSettingsArtwork(size: metrics.iconSize, cornerRadius: metrics.iconCornerRadius)
+                // Clipped here as well as inside the artwork: the zoom's
+                // snapshot takes the modifier's own shape, and without this
+                // the icon came back as a square while the screen collapsed
+                // into it.
+                .clipShape(.rect(cornerRadius: metrics.iconCornerRadius))
                 .modifier(HomeIconPointerLift(cornerRadius: metrics.iconCornerRadius))
                 .modifier(zoomSource)
             if showsLabel {

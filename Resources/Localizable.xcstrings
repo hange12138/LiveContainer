@@ -37053,6 +37053,60 @@
         }
       }
     },
+    "zc.widget.clock": {
+      "comment": "The Clock app, which the clock widget sits under.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Clock"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "时钟"
+          }
+        }
+      }
+    },
+    "zc.widget.clock.detail": {
+      "comment": "What the clock widget shows: the time on a dial, with the digital time beside it at the medium size.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "The time on a dial, with the digital time beside it at the medium size."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表盘走时的时钟，中号尺寸左侧表盘、右侧数字时间"
+          }
+        }
+      }
+    },
+    "zc.widget.clock.face": {
+      "comment": "The clock widget's name: the face with its hands.",
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dial"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表盘"
+          }
+        }
+      }
+    },
     "zc.widget.gallery.add": {
       "comment": "Widget gallery: the button that adds the widget shown, at the size picked.",
       "extractionState": "manual",

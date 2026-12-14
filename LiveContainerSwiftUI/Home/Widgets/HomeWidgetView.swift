@@ -100,6 +100,8 @@ struct HomeWidgetContent: View {
         switch kind {
         case .calendar:
             HomeCalendarWidget(size: size, frameSize: frameSize)
+        case .clock:
+            HomeClockWidget(size: size, frameSize: frameSize)
         case .maps:
             HomeMapsWidget(frameSize: frameSize)
         case .news:

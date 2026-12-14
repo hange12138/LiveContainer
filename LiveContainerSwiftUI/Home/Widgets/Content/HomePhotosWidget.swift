@@ -85,6 +85,7 @@ final class HomeWidgetAppIcons {
 
     enum App: String, Sendable {
         case calendar = "Calendar"
+        case clock = "Clock"
         case maps = "Maps"
         case news = "News"
         case photos = "Photos"
@@ -95,6 +96,8 @@ final class HomeWidgetAppIcons {
             switch kind {
             case .calendar:
                 self = .calendar
+            case .clock:
+                self = .clock
             case .maps:
                 self = .maps
             case .news:
@@ -112,6 +115,8 @@ final class HomeWidgetAppIcons {
             switch self {
             case .calendar:
                 ["MobileCal"]
+            case .clock:
+                ["MobileTimer"]
             case .maps:
                 ["Maps"]
             case .news:
