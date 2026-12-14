@@ -14,6 +14,7 @@
 #import <mach-o/fat.h>
 #import <mach-o/loader.h>
 #import <errno.h>
+#import <sys/xattr.h>
 #import <stdio.h>
 #import "AppleCerts.h"
 
@@ -114,6 +115,32 @@ static NSArray<NSURL *> *nestedMachOFiles(NSURL *bundleURL, NSError **error) {
     return files;
 }
 
+// Files that reach the signer from tweak packages, Files app imports or an
+// IPA shared through another app often carry Finder info / provenance /
+// quarantine attributes. The system signer refuses such files with an opaque
+// OSStatus (the field reports showed -67048 for exactly those binaries), so
+// strip the attributes before every attempt.
+static void stripSigningXattrs(NSURL *url) {
+    const char *path = url.fileSystemRepresentation;
+    if (!path) return;
+    removexattr(path, "com.apple.provenance");
+    removexattr(path, "com.apple.quarantine");
+    removexattr(path, "com.apple.ResourceFork");
+    removexattr(path, "com.apple.FinderInfo");
+    removexattr(path, "com.apple.rootless");
+}
+
+static NSDictionary *adhocSignatureParameters(NSString *identifier, NSData *entitlementData) {
+    uint32_t header[] = {OSSwapHostToBigInt32(0xFADE7171), OSSwapHostToBigInt32((uint32_t)(2 * sizeof(uint32_t) + entitlementData.length))};
+    NSMutableData *blob = [NSMutableData dataWithBytes:header length:sizeof(header)];
+    [blob appendData:entitlementData ?: NSData.data];
+    return @{
+        (__bridge id)kSecCodeSignerIdentifier: identifier ?: @"",
+        (__bridge id)kSecCodeSignerIdentity: NSNull.null,
+        (__bridge id)kSecCodeSignerEntitlements: blob
+    };
+}
+
 static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
     SecCodeSignerRef signer = NULL;
     OSStatus status = SecCodeSignerCreate((__bridge CFDictionaryRef)parameters, kSecCSDefaultFlags, &signer);
@@ -140,6 +167,7 @@ static NSError *applySignature(NSURL *url, NSDictionary *parameters) {
 }
 
 static NSError *signFile(NSURL *url, NSDictionary *parameters) {
+    stripSigningXattrs(url);
     NSFileManager *fm = NSFileManager.defaultManager;
     NSURL *directory = [url.URLByDeletingLastPathComponent URLByAppendingPathComponent:
                         [@".lc-sign-" stringByAppendingString:NSUUID.UUID.UUIDString] isDirectory:YES];
@@ -149,6 +177,7 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     // Replace the original with a newly signed inode so the kernel discards its cached signature.
     NSURL *copy = [directory URLByAppendingPathComponent:url.lastPathComponent isDirectory:NO];
     if ([fm copyItemAtURL:url toURL:copy error:&error]) {
+        stripSigningXattrs(copy);
         error = applySignature(copy, parameters);
         if (!error && rename(copy.fileSystemRepresentation, url.fileSystemRepresentation) != 0) {
             error = [NSError errorWithDomain:NSPOSIXErrorDomain code:errno userInfo:nil];
@@ -158,8 +187,8 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
-static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password, NSProgress *progress,
-                      void (^completion)(BOOL, NSError *)) {
+static void signFiles(NSArray<NSURL *> *files, NSURL *mainExecutableURL, NSData *data, NSString *password,
+                      NSProgress *progress, void (^completion)(BOOL, NSError *)) {
     NSError *error;
     SecIdentityRef identity = copyPKCS12Identity(data, password, &error);
     if (!identity) {
@@ -171,24 +200,58 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
         (__bridge id)kSecCodeSignerIdentity: CFBridgingRelease(identity),
         (__bridge id)kSecCodeSignerIdentifier: NSBundle.mainBundle.bundleIdentifier
     };
+    NSDictionary *adhocParameters = adhocSignatureParameters(NSBundle.mainBundle.bundleIdentifier, nil);
     progress.totalUnitCount = files.count;
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    NSMutableArray<NSString *> *notes = [NSMutableArray array];
+    BOOL mainExecutableFailed = NO;
     for (NSURL *url in files) {
         @autoreleasepool {
+            BOOL isMainExecutable = mainExecutableURL && [url.path isEqualToString:mainExecutableURL.path];
+            stripSigningXattrs(url);
             NSError *fileError = signFile(url, parameters);
             if (fileError) {
-                [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
+                // Nested binaries from tweak packages and manually imported
+                // dylibs are the usual suspects here. Re-signing them ad-hoc
+                // still gives the image a valid signature, and a guest app in
+                // LC runs with library validation disabled anyway, so one bad
+                // nested file must not fail the whole bundle: that used to leave
+                // a half-signed app behind, which is exactly the "installed but
+                // will not open" symptom.
+                NSError *adhocError = signFile(url, adhocParameters);
+                if (!adhocError) {
+                    [notes addObject:[NSString stringWithFormat:@"%@: signed ad-hoc (%@)", url.lastPathComponent,
+                                      fileError.localizedDescription]];
+                } else {
+                    NSString *line = [NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription];
+                    [failures addObject:line];
+                    if (isMainExecutable) {
+                        mainExecutableFailed = YES;
+                    }
+                    NSLog(@"[LC] signing failed, left untouched: %@ (ad-hoc: %@)", line, adhocError.localizedDescription);
+                }
             }
             progress.completedUnitCount++;
         }
     }
 
-    if (failures.count) {
+    if (notes.count) {
+        NSLog(@"[LC] signed %lu nested binaries ad-hoc:\n%@", (unsigned long)notes.count,
+              [notes componentsJoinedByString:@"\n"]);
+    }
+
+    if (mainExecutableFailed) {
         completion(NO, [NSError errorWithDomain:NSOSStatusErrorDomain code:errSecCSUnsigned
                                         userInfo:@{NSLocalizedDescriptionKey: [failures componentsJoinedByString:@"\n"]}]);
-    } else {
-        completion(YES, nil);
+        return;
     }
+    if (failures.count) {
+        // Surface the leftovers as a warning instead of a hard failure.
+        completion(YES, [NSError errorWithDomain:NSOSStatusErrorDomain code:errSecCSUnsigned
+                                        userInfo:@{NSLocalizedDescriptionKey: [failures componentsJoinedByString:@"\n"]}]);
+        return;
+    }
+    completion(YES, nil);
 }
 
 @implementation SecuritySigner
@@ -196,13 +259,15 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
 + (NSProgress *)signWithAppURL:(NSURL *)appURL key:(NSData *)key pass:(NSString *)pass completionHandler:(void (^)(BOOL, NSError *))completionHandler {
     NSProgress *progress = [NSProgress progressWithTotalUnitCount:1];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSError *error;
+        NSError *error = nil;
         NSArray<NSURL *> *files = nestedMachOFiles(appURL, &error);
         if (!files.count) {
             completionHandler(NO, error ?: securityError(errSecCSNoMainExecutable, @"No Mach-O executables found"));
             return;
         }
-        signFiles(files, key, pass, progress, completionHandler);
+        NSURL *mainExecutable = [appURL URLByAppendingPathComponent:
+                                 [NSBundle bundleWithURL:appURL].infoDictionary[@"CFBundleExecutable"] ?: @""];
+        signFiles(files, mainExecutable, key, pass, progress, completionHandler);
     });
     return progress;
 }
@@ -210,21 +275,14 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
 + (NSProgress *)signWithFileURLs:(NSArray<NSURL *> *)fileURLs key:(NSData *)key pass:(NSString *)pass completionHandler:(void (^)(BOOL, NSError *))completionHandler {
     NSProgress *progress = [NSProgress progressWithTotalUnitCount:fileURLs.count];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        signFiles(fileURLs, key, pass, progress, completionHandler);
+        signFiles(fileURLs, nil, key, pass, progress, completionHandler);
     });
     return progress;
 }
 
 + (BOOL)adhocSignMachOAtPath:(NSURL *)fileURL bundleId:(NSString *)bundleId entitlementData:(NSData *)entitlementData {
-    uint32_t header[] = {OSSwapHostToBigInt32(0xFADE7171), OSSwapHostToBigInt32((uint32_t)(2 * sizeof(uint32_t) + entitlementData.length))};
-    NSMutableData *blob = [NSMutableData dataWithBytes:header length:sizeof(header)];
-    [blob appendData:entitlementData];
-
-    NSError *error = applySignature(fileURL, @{
-        (__bridge id)kSecCodeSignerIdentifier: bundleId ?: @"",
-        (__bridge id)kSecCodeSignerIdentity: NSNull.null,
-        (__bridge id)kSecCodeSignerEntitlements: blob
-    });
+    stripSigningXattrs(fileURL);
+    NSError *error = applySignature(fileURL, adhocSignatureParameters(bundleId, entitlementData));
     if (error) NSLog(@"[LC] %@", error);
     return error == nil;
 }
