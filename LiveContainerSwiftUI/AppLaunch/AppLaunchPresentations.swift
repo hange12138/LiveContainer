@@ -19,7 +19,7 @@ struct AppLaunchPresentations: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .downloadAlert(helper: coordinator.downloadHelper)
+            .downloadCapsule(helper: coordinator.downloadHelper, sharedModel: coordinator.sharedModel)
             .modifier(AppLaunchErrorAlert(coordinator: coordinator))
             .modifier(AppLaunchInstallReplaceAlert(coordinator: coordinator))
             .modifier(AppLaunchUpdateAlert(coordinator: coordinator))
