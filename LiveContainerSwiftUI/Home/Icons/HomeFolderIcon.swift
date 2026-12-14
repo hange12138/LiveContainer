@@ -17,6 +17,9 @@ struct HomeFolderIcon: View {
     let showsLabel: Bool
     /// Whether the apps' icons show in their dark versions.
     let darkModeIcon: Bool
+    /// Whether its corner is being dragged, which frosts its glass so the
+    /// whole of it blurs.
+    var isFrosted = false
 
     var body: some View {
         VStack(spacing: HomeDesign.labelSpacing) {
@@ -45,7 +48,7 @@ struct HomeFolderIcon: View {
             }
         }
         .frame(width: metrics.iconSize, height: metrics.iconSize)
-        .homeFolderGlass(cornerRadius: metrics.iconCornerRadius)
+        .homeFolderGlass(cornerRadius: metrics.iconCornerRadius, isFrosted: isFrosted)
         .accessibilityHidden(true)
     }
 }

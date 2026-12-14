@@ -37,7 +37,13 @@ struct HomeIconContent: View {
                     HomeAppIcon(app: app, metrics: metrics, showsLabel: showsLabel, darkModeIcon: darkModeIcon, zoomSource: zoomSource)
                 }
             case .folder(let id):
-                HomeFolderIcon(folder: model.displayedLayout.folders[id], metrics: metrics, showsLabel: showsLabel, darkModeIcon: darkModeIcon)
+                HomeFolderIcon(
+                    folder: model.displayedLayout.folders[id],
+                    metrics: metrics,
+                    showsLabel: showsLabel,
+                    darkModeIcon: darkModeIcon,
+                    isFrosted: model.isResizingFolder(item)
+                )
             case .widget:
                 // Widgets draw as HomeWidgetCell, not as icons.
                 EmptyView()

@@ -236,7 +236,7 @@ struct HomeFolderCell: View {
             }
         }
         .frame(width: shown.width, height: shown.height, alignment: .topLeading)
-        .homeFolderGlass(cornerRadius: radius)
+        .homeFolderGlass(cornerRadius: radius, isFrosted: isResizing)
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .accessibilityHidden(true)
     }
