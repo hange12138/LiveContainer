@@ -53,9 +53,8 @@ extension HomeScreenModel {
         // iPad's Home button beside the screen, HomeEdgeButton, stays.
         _ = homeButtonInRow
         if pageCount > 1 && (isEditing || showsPageDots || drag != nil) {
-            .pageDots
-        } else {
-            .search
+            return .pageDots
         }
+        return .search
     }
 }
