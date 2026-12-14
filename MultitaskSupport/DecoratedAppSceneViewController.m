@@ -104,9 +104,9 @@ static const NSTimeInterval LCControlsFirstOpenDuration = 6.0;
 // window, so the guest says so with a Darwin notification named
 // for its container, as zContainer's guest hook does
 // (UIApplication sendEvent: posting
-// "com.kdt.livecontainer.windowTouched.<dataUUID>"), and the
+// "com.kdt.ncontainer.windowTouched.<dataUUID>"), and the
 // controls collapse for it without the touch being touched.
-static const char *LCWindowTouchedNotificationPrefix = "com.kdt.livecontainer.windowTouched.";
+static const char *LCWindowTouchedNotificationPrefix = "com.kdt.ncontainer.windowTouched.";
 // The first half's share of the screen along the split, shared by
 // the two snapped windows and the divider between them. A new pair
 // starts even; the divider moves it; swapping flips it.

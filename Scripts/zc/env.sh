@@ -9,7 +9,7 @@
 # Everything below can be overridden from the environment.
 
 # Variant of the app to build.
-: "${ZC_BUNDLE_ID:=com.kdt.livecontainer}"    # main app; extension IDs are derived from it
+: "${ZC_BUNDLE_ID:=com.kdt.ncontainer}"    # main app; extension IDs are derived from it
 : "${ZC_EXTENSIONS:=1}"                       # 0 leaves out every .appex
 : "${ZC_DISPLAY_NAME:=}"                      # empty keeps CFBundleDisplayName from Info.plist
 # URL scheme the app declares first and builds its own links with. Zeus opens

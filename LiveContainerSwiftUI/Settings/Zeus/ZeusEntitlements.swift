@@ -11,7 +11,7 @@ import Security
 enum ZeusEntitlements {
     /// The keychain group the first container uses, after the team ID. The
     /// others add ".1" to ".127" to it (LiveContainer/Tweaks/SecItem.m).
-    private static let loginGroup = "com.kdt.livecontainer.shared"
+    private static let loginGroup = "com.kdt.ncontainer.shared"
 
     /// Whether zContainer can reach its app group's folder.
     static var hasSharedStorage: Bool {

@@ -43,10 +43,10 @@
     // copies guess, so a build under another App ID (the test build) never runs its
     // apps in zContainer's extension.
     NSString *ownBundleID = NSBundle.mainBundle.bundleIdentifier;
-    if(![ownBundleID isEqualToString:@"com.kdt.livecontainer"] && ![ownBundleID hasPrefix:@"com.kdt.livecontainer."]) {
+    if(![ownBundleID isEqualToString:@"com.kdt.ncontainer"] && ![ownBundleID hasPrefix:@"com.kdt.ncontainer."]) {
         return nil;
     }
-    NSString *bundleID = [NSString stringWithFormat:@"com.kdt.livecontainer.%@.LiveProcess", LCSharedUtils.teamIdentifier];
+    NSString *bundleID = [NSString stringWithFormat:@"com.kdt.ncontainer.%@.LiveProcess", LCSharedUtils.teamIdentifier];
     if([NSExtension extensionWithIdentifier:bundleID error:nil]) {
         return bundleID;
     }

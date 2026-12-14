@@ -104,7 +104,7 @@ static NSString * const LCZeusGroupBase = @"group.app.reiko.zeus";
     static NSString *appGroupID = @"Unknown";
     dispatch_once(&once, ^{
         // The store groups come first. This build replaces the old LiveContainer
-        // (com.kdt.livecontainer), whose Apps folder lives in one of them, and
+        // (com.kdt.ncontainer), whose Apps folder lives in one of them, and
         // picking any other group would hide everything already installed.
         NSString *team = self.teamIdentifier;
         NSMutableArray<NSString *> *storeGroups = [NSMutableArray array];

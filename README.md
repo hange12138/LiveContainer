@@ -19,7 +19,7 @@ For how to use it (installing apps, Home Screen shortcuts, multitasking, JIT, tw
 
 ## What changed from LiveContainer
 
-- zContainer has its own name, icon, bundle ID (`com.kdt.livecontainer`), URL scheme (`zcontainer`) and keychain groups (`com.kdt.livecontainer.shared` and `.1` to `.127`), so it can be installed next to LiveContainer. Its app group is named after its bundle ID.
+- zContainer has its own name, icon, bundle ID (`com.kdt.ncontainer`), URL scheme (`zcontainer`) and keychain groups (`com.kdt.ncontainer.shared` and `.1` to `.127`), so it can be installed next to LiveContainer. Its app group is named after its bundle ID.
 - It takes in the certificate Zeus includes when signing it (`LiveContainer/LCZeusCertificate.m`).
 - SideStore and AltStore support, the built-in SideStore and the installer for more LiveContainers are removed.
 - It builds on Linux (see [Building](#building)).
