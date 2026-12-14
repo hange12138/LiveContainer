@@ -115,6 +115,9 @@ struct HomeFolderCell: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         content(shown: shown, radius: radius)
+            // An open folder's tile steps aside for its panel, while the name
+            // stays where it is under it.
+            .opacity(isOpenFolder ? 0 : 1)
             .contentShape(shape)
             .contentShape(.contextMenuPreview, shape)
             .contextMenu {
