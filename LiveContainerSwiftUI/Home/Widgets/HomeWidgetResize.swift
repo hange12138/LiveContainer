@@ -217,7 +217,9 @@ struct HomeWidgetResize: Equatable {
         } else if dy == 0 {
             offset = CGPoint(x: 0, y: half)
         } else {
-            let angle = atan(dy / dx)
+            // atan/cos/sin on CGFloat are ambiguous under Swift 6, so do the
+            // trigonometry in Double and hand the result back as points.
+            let angle = atan(Double(dy) / Double(dx))
             offset = CGPoint(x: half * cos(angle), y: half * sin(angle))
         }
         return [

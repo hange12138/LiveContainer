@@ -214,10 +214,14 @@ struct HomeMetrics: Equatable {
             // The first of a full dock's four icons, one and a half steps
             // above the dock's middle, starts no higher than the first row,
             // so Done leaves its minus badge clear too.
+            // Explicit Double conversions: the layout constants here are
+            // Double while CGRect's members are CGFloat, which made the
+            // literal division in min(...) ambiguous for the Swift 6
+            // type checker (build failure on Xcode 26.2).
             dockPitch = min(
                 HomeDesign.columnPitch * scale,
-                (dockFrame.height - 24 * scale) / 4,
-                (dockFrame.midY - iconSize / 2 - top) / 1.5
+                (Double(dockFrame.height) - 24 * scale) / 4,
+                (Double(dockFrame.midY) - iconSize / 2 - top) / 1.5
             )
         } else if isDockFlush {
             // An iPhone with a Home button: iOS's layout for its screen, with
