@@ -155,14 +155,13 @@ extension HomeScreenModel {
         folderResize?.item == item
     }
 
-    /// How far the folder gives past its two sizes while its handle is pulled
-    /// on, as a share of its size: the rubber-band give the old app's folder
-    /// had, so pulling harder deforms it rather than moving it.
-    func folderStretch(_ item: HomeItem) -> Double {
+    /// The side the large tile of `item` takes while its corner is dragged, or
+    /// nil when it isn't being resized.
+    func folderLargeSide(_ item: HomeItem) -> Double? {
         guard let resize = folderResize, resize.item == item else {
-            return 0
+            return nil
         }
-        return resize.stretch
+        return resize.large.width
     }
 
     /// How far a small folder has grown while its handle is dragged, as a
@@ -183,12 +182,10 @@ extension HomeScreenModel {
     /// it's let go.
     func folderDrawsLarge(_ item: HomeItem) -> Bool {
         if let resize = folderResize, resize.item == item {
-            // While the finger is on the handle the tile keeps the shape it
-            // was picked up in, so the handle isn't torn out from under it;
-            // once it's let go it shows at the size it's settling into.
-            // Picked up small it stays an icon while its corner is dragged,
-            // growing with it, and turns into its large tile once it's let go.
-            return resize.originalIsLarge || resize.isSettling
+            // While the finger is on the handle the tile is drawn at the size
+            // the corner has it, from an icon's all the way to the large
+            // tile, so its icons rearrange as it grows and shrinks.
+            return true
         }
         if case .folder(let id) = item {
             return layout.folders[id]?.takesLargeTile ?? false

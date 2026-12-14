@@ -101,6 +101,9 @@ struct HomeFolderCell: View {
         let item: HomeItem
         let rect: CGRect
         let opensFolder: Bool
+        /// How solid it shows: the icons a large folder has no place for fade
+        /// out as it grows.
+        var opacity: Double = 1
         var id: String {
             item.id
         }
@@ -152,7 +155,6 @@ struct HomeFolderCell: View {
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
             )
-            .scaleEffect(1 + model.folderStretch(item), anchor: .topLeading)
             .opacity(isLifted || isOpenFolder ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so
@@ -194,12 +196,24 @@ struct HomeFolderCell: View {
     /// The corner radius of a tile `size`: an icon's for an icon-sized one, and
     /// the old app's 0.17 of the side once it's large.
     private func cornerRadius(of size: CGSize) -> Double {
-        // A tile's corners keep their look at any size, as iOS's do while a
-        // folder's corner is dragged: the radius follows the tile, the large
-        // one's 0.17 of its side or an icon's own, rather than jumping from
-        // one to the other halfway and bowing the corners as it goes.
+        // The radius follows the size the corner has the tile at, from an
+        // icon's own share of its side to the large tile's 0.17, so the
+        // corners keep their look all the way rather than jumping halfway.
         let side = min(size.width, size.height)
-        return side * (isLarge ? 0.17 : HomeDesign.iconCornerFraction)
+        let small = HomeDesign.iconCornerFraction
+        return side * (small + (0.17 - small) * largeProgress)
+    }
+
+    /// How far the tile is from an icon to its large size: 0 at the icon, 1
+    /// large, and the share between while its corner is dragged.
+    private var largeProgress: Double {
+        let small = metrics.iconSize
+        let shownSide = tileSize.width
+        let large = model.folderLargeSide(item) ?? (isLarge ? max(size.width, shownSide) : small)
+        guard large > small + 1 else {
+            return isLarge ? 1 : 0
+        }
+        return min(max((shownSide - small) / (large - small), 0), 1)
     }
 
     /// The tile at `shown`: at rest the one tile, and while its corner is
@@ -237,6 +251,7 @@ struct HomeFolderCell: View {
                             openApp(icon.item)
                         }
                     }
+                    .opacity(icon.opacity)
                     .offset(x: icon.rect.minX, y: icon.rect.minY)
             }
         }
@@ -246,25 +261,73 @@ struct HomeFolderCell: View {
         .accessibilityHidden(true)
     }
 
-    /// The icons the tile draws, with their places: the quadrants of a folder
-    /// of four icons or fewer, each opening its app, or three large ones and
-    /// the cluster of up to four small ones that opens the folder.
+    /// The icons the tile draws, with the places they take at the size it's
+    /// at: an icon's three by three grid while it's small, as its icon shows
+    /// them, and a large folder's quadrants, or three and the cluster, once
+    /// it's large. In between each icon moves between the two as its corner
+    /// is dragged, so the folder's icons rearrange as it grows and shrinks.
     private var drawnItems: [DrawnIcon] {
-        let items = folder?.items ?? []
+        let items = Array((folder?.items ?? []).prefix(HomeFolder.iconsPerPage))
+        guard !items.isEmpty else {
+            return []
+        }
         let geometry = HomeFolderTileGeometry(size: tileSize)
+        let progress = largeProgress
+        let small = smallRects(in: min(tileSize.width, tileSize.height))
+        var drawn: [DrawnIcon] = []
 
-        if items.count <= 4 {
-            return items.enumerated().map { index, item in
-                DrawnIcon(item: item, rect: geometry.quadrant(index), opensFolder: false)
-            }
-        }
-        var drawn = items.prefix(3).enumerated().map { index, item in
-            DrawnIcon(item: item, rect: geometry.quadrant(index), opensFolder: false)
-        }
-        for (index, item) in items.dropFirst(3).prefix(4).enumerated() {
-            drawn.append(DrawnIcon(item: item, rect: geometry.cluster(index), opensFolder: true))
+        for (index, item) in items.enumerated() {
+            let from = small.indices.contains(index) ? small[index] : geometry.quadrant(min(index, 3))
+            let to = largeRect(index, count: items.count, geometry: geometry)
+            let rect = CGRect(
+                x: from.minX + (to.minX - from.minX) * progress,
+                y: from.minY + (to.minY - from.minY) * progress,
+                width: from.width + (to.width - from.width) * progress,
+                height: from.height + (to.height - from.height) * progress
+            )
+            // A large folder has places for seven icons: the ones past them
+            // fade away as it grows.
+            let fades = index >= 7 && progress > 0
+            drawn.append(DrawnIcon(item: item, rect: rect,
+                                   opensFolder: items.count > 4 && index >= 3,
+                                   opacity: fades ? 1 - progress : 1))
         }
         return drawn
+    }
+
+    /// The places a folder's icons take in the glass of its icon, three by
+    /// three from the top left, kept to the tile's current `side`.
+    private func smallRects(in side: Double) -> [CGRect] {
+        let (mini68, gap68) = HomeDesign.folderMini(iconSize: 68)
+        let mini = side * (mini68 / 68)
+        let gap = side * (gap68 / 68)
+        let columns = max(HomeFolderMetrics.columns, 1)
+        let total = mini * Double(columns) + gap * Double(columns - 1)
+        let origin = (side - total) / 2
+        var rects: [CGRect] = []
+        for index in 0..<(columns * columns) {
+            let column = Double(index % columns)
+            let row = Double(index / columns)
+            rects.append(CGRect(
+                x: origin + column * (mini + gap),
+                y: origin + row * (mini + gap),
+                width: mini,
+                height: mini
+            ))
+        }
+        return rects
+    }
+
+    /// The place icon `index` takes on a large tile: a quadrant, or the
+    /// cluster the icons past the first three go in.
+    private func largeRect(_ index: Int, count: Int, geometry: HomeFolderTileGeometry) -> CGRect {
+        if count <= 4 {
+            return geometry.quadrant(min(index, 3))
+        }
+        if index < 3 {
+            return geometry.quadrant(index)
+        }
+        return geometry.cluster((index - 3) % 4)
     }
 
     @ViewBuilder

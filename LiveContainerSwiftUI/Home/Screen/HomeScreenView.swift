@@ -16,8 +16,6 @@ struct HomeScreenView: View {
     @Environment(HomeRouter.self) private var router
     @Environment(AppLaunchCoordinator.self) private var coordinator
     @Environment(OnboardingModel.self) private var onboarding
-    @Environment(WallpaperStore.self) private var wallpaper
-    @Environment(SystemAppearance.self) private var system
     @Namespace private var zoomNamespace
 
     var body: some View {
@@ -26,13 +24,7 @@ struct HomeScreenView: View {
         // open out of, wallpaper and icons alike.
         homeScreen
             .background {
-                // A screen opening over the Home Screen fades this wallpaper
-                // out, so the one in the window underneath shows through and
-                // stays where it is while the icons zoom.
                 HomeWallpaperImage()
-                    .opacity(model.isCoveredByScreen ? 0 : 1)
-                // The same wallpaper, in a window of its own, under this one.
-                HomeWallpaperBackdropHost(wallpaper: wallpaper, system: system)
             }
     }
 
