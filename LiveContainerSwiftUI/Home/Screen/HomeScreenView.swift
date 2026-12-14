@@ -17,30 +17,15 @@ struct HomeScreenView: View {
     @Environment(AppLaunchCoordinator.self) private var coordinator
     @Environment(OnboardingModel.self) private var onboarding
     @Namespace private var zoomNamespace
-    @Environment(WallpaperStore.self) private var wallpaper
-    @Environment(SystemAppearance.self) private var system
 
     var body: some View {
-        // The wallpaper is drawn beside the Home Screen rather than under it,
-        // so a screen zooming open out of an icon, which scales the Home
-        // Screen, leaves the wallpaper where it is.
-        ZStack {
-            // The wallpaper is drawn here, and during a screen's zoom by the
-            // window's own copy under everything, which the zoom doesn't
-            // scale: it hides here for as long as the screen is over the Home
-            // Screen, so the two never show at once.
-            HomeWallpaperImage()
-                .opacity(model.isCoveredByScreen ? 0 : 1)
-                .animation(nil, value: model.isCoveredByScreen)
-            HomeWallpaperBackdrop(
-                image: wallpaper.image,
-                blurredImage: wallpaper.blurredImage,
-                isDimmed: wallpaper.isCustom && wallpaper.dimsInDarkMode && system.isDark,
-                searchPresence: model.searchBackdropPresence
-            )
-            .frame(width: 0, height: 0)
-            homeScreen
-        }
+        // The wallpaper is drawn under the Home Screen, which a screen's zoom
+        // scales with it: the system's zoom scales the whole view it's told to
+        // open out of, wallpaper and icons alike.
+        homeScreen
+            .background {
+                HomeWallpaperImage()
+            }
     }
 
     /// The Home Screen and everything it opens, which a screen's zoom scales.
