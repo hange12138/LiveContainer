@@ -80,6 +80,15 @@ extension HomeScreenModel {
         }
     }
 
+    /// Whether the folder `item` is drawn large now: the layout's own size
+    /// for it, whatever its handle is doing.
+    func isLargeFolder(_ item: HomeItem) -> Bool {
+        guard case .folder(let id) = item else {
+            return false
+        }
+        return layout.folders[id]?.takesLargeTile ?? false
+    }
+
     /// Whether the folder `item` is drawn large at this moment: it's large,
     /// or it was picked up large and is being dragged smaller, which follows
     /// the finger. A folder picked up small stays an icon while its corner is
