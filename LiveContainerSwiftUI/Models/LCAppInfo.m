@@ -408,6 +408,21 @@ static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
 
 }
 
+- (NSString *)executableProblem {
+    NSString *execPath = [NSString stringWithFormat:@"%@/%@", self.bundlePath, _infoPlist[@"CFBundleExecutable"]];
+    __block bool isEncrypted = false;
+    NSString *error = LCParseMachO(execPath.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+        isEncrypted |= LCIsMachOEncrypted(header);
+    });
+    if (error) {
+        return error;
+    }
+    if (isEncrypted) {
+        return @"The app you tried to install is encrypted. Please provide decrypted app.";
+    }
+    return nil;
+}
+
 - (void)patchExecAndSignIfNeedWithCompletionHandler:(void(^)(bool success, NSString* errorInfo))completetionHandler progressHandler:(void(^)(NSProgress* progress))progressHandler forceSign:(BOOL)forceSign {
     [NSUserDefaults.standardUserDefaults setObject:@(YES) forKey:@"SigningInProgress"];
     NSString *appPath = self.bundlePath;

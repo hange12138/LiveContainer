@@ -9,6 +9,19 @@ import LocalAuthentication
 
 extension LCUtils {
     public static let appGroupUserDefault = UserDefaults.init(suiteName: LCSharedUtils.appGroupID()) ?? UserDefaults.standard
+
+    /// Resolves a security-scoped bookmark, like the ones `bookmark(for:)` and the
+    /// share extension make. 1 << 10 is NSURLBookmarkResolutionWithSecurityScope,
+    /// which Swift doesn't offer on iOS.
+    public static func resolveSecurityScopedBookmark(_ data: Data) throws -> URL {
+        var isStale = false
+        return try URL(
+            resolvingBookmarkData: data,
+            options: URL.BookmarkResolutionOptions(rawValue: 1 << 10),
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        )
+    }
     
     public static func signTweaks(tweakFolderUrl: URL, force : Bool = false, progressHandler : ((Progress) -> Void)? = nil) async throws {
         guard LCSharedUtils.certificatePassword() != nil else {
@@ -207,6 +220,44 @@ extension LCUtils {
         }
     }
     
+    /// Asks Zeus to start the app with JIT, as it starts its own apps: Zeus
+    /// relaunches it with the debugger attached, through the iPhone's own
+    /// services, and the app then opens the guest waiting to launch. With
+    /// `pid`, Zeus attaches to that process instead, an app running in a
+    /// multitasking window. The link takes the form StikDebug's does, with the
+    /// app's JIT script as base64. Returns whether Zeus could be opened.
+    static func askZeusForJIT(withScript script: String?, pid: Int? = nil) async -> Bool {
+        guard let url = zeusJITURL(script: script, pid: pid) else {
+            return false
+        }
+        return await UIApplication.shared.open(url)
+    }
+
+    /// The link that asks Zeus for JIT, every value percent-encoded, as a
+    /// script's base64 holds characters a query would otherwise misread.
+    static func zeusJITURL(script: String?, pid: Int?) -> URL? {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        func item(_ name: String, _ value: String) -> URLQueryItem {
+            URLQueryItem(name: name, value: value.addingPercentEncoding(withAllowedCharacters: allowed))
+        }
+        var items = [item("bundle-id", Bundle.main.bundleIdentifier ?? "")]
+        if let pid {
+            items.append(item("pid", String(pid)))
+        }
+        if let script, !script.isEmpty {
+            items.append(item("script-data", script))
+        }
+        var components = URLComponents()
+        components.scheme = "zeus"
+        components.host = "enable-jit"
+        components.percentEncodedQueryItems = items
+        return components.url
+    }
+
+    /// What the app says when Zeus, set to enable JIT, isn't there.
+    static let zeusMissingForJIT = "Zeus isn't on this iPhone. Install Zeus, or choose another way to enable JIT in Settings > Advanced > JIT."
+
     public static func askForJIT(withScript script: String? = nil, appName: String? = nil, classicMode: UInt = 0, onServerMessage: ((String) -> Void)? = nil) async -> Bool {
         // if LiveContainer is installed by TrollStore
         let tsPath = "\(Bundle.main.bundlePath)/../_TrollStore"
@@ -215,12 +266,16 @@ extension LCUtils {
             return true
         }
         
-        guard let groupUserDefaults = UserDefaults(suiteName: LCSharedUtils.appGroupID()),
-              let jitEnabler = JITEnablerType(rawValue: groupUserDefaults.integer(forKey: "LCJITEnablerType")) else {
+        let groupUserDefaults = LCUtils.appGroupUserDefault
+        let jitEnabler = JITEnablerType.current
+
+        if jitEnabler == .Zeus {
+            onServerMessage?("JIT acquisition will continue in Zeus.")
+            if !(await askZeusForJIT(withScript: script)) {
+                onServerMessage?(zeusMissingForJIT)
+            }
             return false
-        }
-        
-        if(jitEnabler == .SideJITServer){
+        } else if(jitEnabler == .SideJITServer){
             guard
                   let sideJITServerAddress = groupUserDefaults.string(forKey: "LCSideJITServerAddress"),
                   let deviceUDID = groupUserDefaults.string(forKey: "LCDeviceUDID"),

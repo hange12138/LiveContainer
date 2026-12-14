@@ -313,3 +313,17 @@ extension UIViewController {
         }
     }
 }
+
+extension UIViewController {
+    /// The view controller showing on top: the last one presented over this
+    /// one, or this one when nothing is. UIKit pickers and alerts present
+    /// from it, so they also open over a SwiftUI sheet or full screen cover,
+    /// such as Settings over the Home Screen.
+    var topPresentedViewController: UIViewController {
+        var top = self
+        while let presented = top.presentedViewController, !presented.isBeingDismissed {
+            top = presented
+        }
+        return top
+    }
+}

@@ -75,6 +75,9 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 - (void)clearIconCache;
 - (NSString*)displayName;
 - (NSString*)bundlePath;
+// Why the app's executable can't run in the container, read without changing
+// it: it's missing, isn't a Mach-O, or is encrypted. Nil when it can run.
+- (nullable NSString *)executableProblem;
 - (NSString*)bundleIdentifier;
 - (NSString*)version;
 - (NSMutableArray<NSString *>*)urlSchemes;
