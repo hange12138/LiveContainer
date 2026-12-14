@@ -556,6 +556,24 @@ static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
     
 }
 
+- (bool)helperProcessesSupport {
+    return [_info[@"helperProcessesSupport"] boolValue];
+}
+
+- (void)setHelperProcessesSupport:(bool)enabled {
+    _info[@"helperProcessesSupport"] = @(enabled);
+    [self save];
+}
+
+- (bool)statusBarFix {
+    return [_info[@"statusBarFix"] boolValue];
+}
+
+- (void)setStatusBarFix:(bool)statusBarFix {
+    _info[@"statusBarFix"] = @(statusBarFix);
+    [self save];
+}
+
 - (bool)classicMode {
     return [_info[@"classicMode"] boolValue];
 }
@@ -730,6 +748,15 @@ static UIImage* LCDrawHomeScreenIcon(NSString* bundlePath, BOOL isDarkIcon) {
 
 - (void)setFixLocalNotification:(bool)fixLocalNotification {
     _info[@"fixLocalNotification"] = @(fixLocalNotification);
+    [self save];
+}
+
+- (bool)fixBackgroundTaskIdentifiers {
+    return [_info[@"fixBackgroundTaskIdentifiers"] boolValue];
+}
+
+- (void)setFixBackgroundTaskIdentifiers:(bool)fixBackgroundTaskIdentifiers {
+    _info[@"fixBackgroundTaskIdentifiers"] = @(fixBackgroundTaskIdentifiers);
     [self save];
 }
 

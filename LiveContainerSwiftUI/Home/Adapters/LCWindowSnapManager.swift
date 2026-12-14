@@ -24,6 +24,9 @@ extension Notification.Name {
     /// dock has no plus yet, so nothing posts it; the sheet it opens
     /// (HomeAddAppSheet) is retained for when it does.
     static let multitaskDockAddApp = Notification.Name("LCMultitaskDockAddApp")
+
+    static let MultitaskRunningAppsChanged = Notification.Name("lc.MultitaskRunningAppsChanged")
+    static let MultitaskCloseWindowRequested = Notification.Name("lc.MultitaskCloseWindowRequested")
 }
 
 /// Which half of the split screen a window goes into.

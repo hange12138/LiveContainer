@@ -56,6 +56,9 @@ class SharedModel: ObservableObject {
     @Published var multiLCStatus = 0
     @Published var isJITModalOpen = false
 
+    /// MultitaskSupport turns this on when a guest opens in its own window.
+    @Published var enableMultipleWindow = false
+
     @Published var appDataFolderNames: [String] = []
     @Published var tweakFolderNames: [String] = []
     
