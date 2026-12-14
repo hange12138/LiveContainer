@@ -327,3 +327,14 @@ extension UIViewController {
         return top
     }
 }
+
+// Binding<Bool> from an optional binding: presented while non-nil,
+// dismissing clears it (zc Settings/Home presentation helper).
+extension Binding where Value == Bool {
+    static func isPresented<T>(for binding: Binding<T?>) -> Binding<Bool> {
+        Binding<Bool>(
+            get: { binding.wrappedValue != nil },
+            set: { if !$0 { binding.wrappedValue = nil } }
+        )
+    }
+}

@@ -36,7 +36,7 @@ enum SettingsSearch {
     /// Everything search can find.
     @MainActor
     private static func items(apps: [LCAppModel]) -> [SettingsSearchItem] {
-        let pages: [SettingsPage] = [.zeus, .general, .appearance, .wallpaper, .apps, .advanced]
+        let pages: [SettingsPage] = [.zeus, .general, .appearance, .wallpaper, .apps, .sources, .advanced]
         var items = pages.map { page in
             SettingsSearchItem(id: "page.\(page.title)", title: page.title, location: nil, page: page)
         }
@@ -102,6 +102,10 @@ enum SettingsSearch {
                 "lc.settings.FrameIcon",
                 "lc.settings.jitlessDiagnose",
                 "zc.settings.developer",
+            ]
+        case .sources:
+            [
+                "lc.tabView.sources",
             ]
         case .app:
             []

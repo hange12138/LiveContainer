@@ -17,6 +17,7 @@ enum JITEnablerType: Int, CaseIterable, Identifiable {
     case StikJIT = 1
     case JITStreamerEBLegacy = 2
     case StikJITLC = 3
+    case SideStore = 4
     case StosDebug = 5
     case StosDebugLC = 6
 
@@ -46,6 +47,7 @@ enum JITEnablerType: Int, CaseIterable, Identifiable {
         case .StosDebugLC: "StosDebug (Another zContainer/Multitask)"
         case .JITStreamerEBLegacy: "JitStreamer-EB (Relaunch)"
         case .SideJITServer: "SideJITServer/JITStreamer 2.0"
+        case .SideStore: "SideStore"
         }
     }
 
