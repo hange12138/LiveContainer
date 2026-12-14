@@ -113,7 +113,10 @@ extension HomeScreenModel {
     /// it's let go.
     func folderDrawsLarge(_ item: HomeItem) -> Bool {
         if let resize = folderResize, resize.item == item {
-            return resize.originalIsLarge || resize.isLarge
+            // While the finger is on the handle the tile keeps the shape it
+            // was picked up in, so the handle isn't torn out from under it;
+            // once it's let go it shows at the size it's settling into.
+            return resize.originalIsLarge || resize.isSettling
         }
         if case .folder(let id) = item {
             return layout.folders[id]?.takesLargeTile ?? false
