@@ -1,3 +1,5 @@
+#pragma once
+
 //
 //  UIKitPrivate+MultitaskSupport.h
 //  LiveContainer

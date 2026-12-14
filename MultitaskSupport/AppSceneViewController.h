@@ -1,3 +1,5 @@
+#pragma once
+
 //
 //  AppSceneView.h
 //  LiveContainer
@@ -35,6 +37,16 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate;
 - (void)setBackgroundNotificationEnabled:(bool)enabled;
+/// The window's corners as the guest scene must draw them:
+/// the per-corner radii for its cornerRadiusConfiguration
+/// (all 28 floating, none full screen, only the divider-side
+/// pair in a split half), plus the uniform radius and masked
+/// corners for this controller's view and content view, so
+/// the scene's own layers clip to the same shape the window
+/// does instead of leaving black corners while it grows.
+/// Stored here and re-applied on every settings update, and
+/// pushed to the scene at once when they change.
+- (void)setSceneCornerRadiiTopLeft:(CGFloat)topLeft bottomLeft:(CGFloat)bottomLeft bottomRight:(CGFloat)bottomRight topRight:(CGFloat)topRight maskedCorners:(CACornerMask)maskedCorners layerCornerRadius:(CGFloat)layerCornerRadius;
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))block;
 - (void)appTerminationCleanUp;
