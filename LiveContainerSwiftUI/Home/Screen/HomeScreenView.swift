@@ -19,9 +19,20 @@ struct HomeScreenView: View {
     @Namespace private var zoomNamespace
 
     var body: some View {
+        // The wallpaper is drawn beside the Home Screen rather than under it,
+        // so a screen zooming open out of an icon, which scales the Home
+        // Screen, leaves the wallpaper where it is.
+        ZStack {
+            HomeWallpaperImage()
+            homeScreen
+        }
+    }
+
+    /// The Home Screen and everything it opens, which a screen's zoom scales.
+    private var homeScreen: some View {
         let presence = model.searchPresence
 
-        ZStack {
+        return ZStack {
             // The Home Screen is laid out from the screen's top left corner,
             // as on iOS. A reader that covers the whole screen reads its safe
             // area as empty, so the outer reader stays in the safe area and
@@ -83,9 +94,6 @@ struct HomeScreenView: View {
             }
         }
         .animation(HomeDesign.modeChange, value: model.isPickingSplitApp)
-        .background {
-            HomeWallpaperImage()
-        }
         // The Home Screen is drawn for a dark wallpaper, whatever the
         // appearance setting. Screens opened over it keep the setting.
         .environment(\.colorScheme, .dark)

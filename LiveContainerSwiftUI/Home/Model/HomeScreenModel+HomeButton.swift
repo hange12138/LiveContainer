@@ -47,10 +47,13 @@ extension HomeScreenModel {
     /// beside the screen instead (`homeButtonInRow` false), as on an iPad
     /// turned to landscape.
     func pillContent(homeButtonInRow: Bool) -> HomePillContent {
+        // The row keeps the search pill on every page: the Home button that
+        // used to take its place on the pages after the first is gone, as
+        // asked, so search stays where it is however far the pages have gone.
+        // iPad's Home button beside the screen, HomeEdgeButton, stays.
+        _ = homeButtonInRow
         if pageCount > 1 && (isEditing || showsPageDots || drag != nil) {
             .pageDots
-        } else if homeButtonInRow && homeButtonDoesSomething {
-            .homeButton
         } else {
             .search
         }
