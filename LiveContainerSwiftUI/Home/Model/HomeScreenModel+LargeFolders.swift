@@ -39,7 +39,7 @@ extension HomeScreenModel {
             let center = pageMetrics.cellCenter(at: origin)
             let side = pageMetrics.iconSize
             let small = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
-            let large = pageMetrics.widgetFrame(origin: origin, span: (2, 2))
+            let large = pageMetrics.widgetFrame(origin: origin, span: folder.span)
             guard let resize = HomeFolderResize(item: item, id: id, folder: folder, small: small, large: large, start: start) else {
                 return
             }
@@ -153,6 +153,24 @@ extension HomeScreenModel {
     /// Whether the folder `item`'s corner handle is being dragged.
     func isResizingFolder(_ item: HomeItem) -> Bool {
         folderResize?.item == item
+    }
+
+    /// Switches a large folder to another layout, as its menu's three style
+    /// buttons do, and saves it at once: the icons after it make room for
+    /// the place the new style takes.
+    func setFolderStyle(_ style: HomeFolderStyle, for item: HomeItem) {
+        guard case .folder(let id) = item, var folder = layout.folders[id],
+              folder.takesLargeTile, folder.layoutStyle != style else {
+            return
+        }
+        var updated = layout
+        folder.style = style
+        updated.folders[id] = folder
+        updated.respill(keeping: item)
+        withAnimation(HomeDesign.reflow) {
+            layout = updated
+        }
+        HomeLayoutStorage.save(updated)
     }
 
     /// The side the large tile of `item` takes while its corner is dragged, or

@@ -32787,6 +32787,74 @@
         }
       }
     },
+    "zc.home.dissolveConfirm": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungroup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解散文件夹"
+          }
+        }
+      }
+    },
+    "zc.home.dissolveFolder": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Ungroup"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "解散文件夹"
+          }
+        }
+      }
+    },
+    "zc.home.dissolveMessage": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Its apps go back to the Home Screen."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹里的 App 会回到主屏幕。"
+          }
+        }
+      }
+    },
+    "zc.home.dissolveTitle %@": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Dissolve “%@”?"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "要解散“%@”吗？"
+          }
+        }
+      }
+    },
     "zc.home.dontRequireFaceID": {
       "comment": "Home Screen icon menu: unlocks a locked app, after Face ID.",
       "extractionState": "manual",
@@ -33485,6 +33553,57 @@
           "stringUnit": {
             "state": "translated",
             "value": "最佳匹配"
+          }
+        }
+      }
+    },
+    "zc.home.styleCluster": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Three and a Cluster"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "三个大图标加小簇"
+          }
+        }
+      }
+    },
+    "zc.home.styleGrid": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Nine Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "九个图标"
+          }
+        }
+      }
+    },
+    "zc.home.styleQuadrants": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Four Icons"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "四个大图标"
           }
         }
       }
@@ -37679,74 +37798,6 @@
           "stringUnit": {
             "state": "translated",
             "value": "zContainer 无法读取 Zeus 发送的内容。请从 Zeus 重新发送。"
-          }
-        }
-      }
-    },
-    "zc.home.dissolveFolder": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ungroup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解散文件夹"
-          }
-        }
-      }
-    },
-    "zc.home.dissolveTitle %@": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Dissolve “%@”?"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "要解散“%@”吗？"
-          }
-        }
-      }
-    },
-    "zc.home.dissolveMessage": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Its apps go back to the Home Screen."
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "文件夹里的 App 会回到主屏幕。"
-          }
-        }
-      }
-    },
-    "zc.home.dissolveConfirm": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Ungroup"
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "解散文件夹"
           }
         }
       }

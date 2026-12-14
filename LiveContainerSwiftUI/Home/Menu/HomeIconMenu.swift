@@ -30,6 +30,19 @@ struct HomeIconMenu: View {
                     HomeAppMenu(app: app, showsEditHomeScreen: true, isRecent: isRecent)
                 }
             case .folder(let id):
+                if model.isLargeFolder(item) {
+                    // A large folder's three layouts, as the reference video's
+                    // menu offers them above the rest.
+                    Button("zc.home.styleQuadrants".loc, systemImage: "square.grid.2x2") {
+                        model.setFolderStyle(.quadrants, for: item)
+                    }
+                    Button("zc.home.styleCluster".loc, systemImage: "rectangle.grid.2x2") {
+                        model.setFolderStyle(.cluster, for: item)
+                    }
+                    Button("zc.home.styleGrid".loc, systemImage: "square.grid.3x3") {
+                        model.setFolderStyle(.grid, for: item)
+                    }
+                }
                 Button("zc.home.renameFolder".loc, systemImage: "pencil") {
                     model.renameFolderFromMenu(id)
                 }

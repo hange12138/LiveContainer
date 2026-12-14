@@ -273,23 +273,26 @@ struct HomeFolderCell: View {
         }
         let geometry = HomeFolderTileGeometry(size: tileSize)
         let progress = largeProgress
-        let small = smallRects(in: min(tileSize.width, tileSize.height))
+        let style = folder?.layoutStyle ?? .cluster
+        let side = min(tileSize.width, tileSize.height)
+        let small = smallRects(in: side)
         var drawn: [DrawnIcon] = []
 
         for (index, item) in items.enumerated() {
             let from = small.indices.contains(index) ? small[index] : geometry.quadrant(min(index, 3))
-            let to = largeRect(index, count: items.count, geometry: geometry)
+            let to = largeRect(index, count: items.count, geometry: geometry, style: style, side: side)
             let rect = CGRect(
                 x: from.minX + (to.minX - from.minX) * progress,
                 y: from.minY + (to.minY - from.minY) * progress,
                 width: from.width + (to.width - from.width) * progress,
                 height: from.height + (to.height - from.height) * progress
             )
-            // A large folder has places for seven icons: the ones past them
-            // fade away as it grows.
-            let fades = index >= 7 && progress > 0
+            // A large folder has fewer places than a small one: the icons
+            // past them fade away as it grows, and back as it shrinks.
+            let places = style == .grid ? 9 : (style == .quadrants ? 4 : 7)
+            let fades = index >= places && progress > 0
             drawn.append(DrawnIcon(item: item, rect: rect,
-                                   opensFolder: items.count > 4 && index >= 3,
+                                   opensFolder: style == .cluster && items.count > 4 && index >= 3,
                                    opacity: fades ? 1 - progress : 1))
         }
         return drawn
@@ -318,16 +321,43 @@ struct HomeFolderCell: View {
         return rects
     }
 
-    /// The place icon `index` takes on a large tile: a quadrant, or the
-    /// cluster the icons past the first three go in.
-    private func largeRect(_ index: Int, count: Int, geometry: HomeFolderTileGeometry) -> CGRect {
-        if count <= 4 {
+    /// The place icon `index` takes on a large tile, in its style: a
+    /// quadrant of four, three and the cluster, or the nine of a three by
+    /// three.
+    private func largeRect(_ index: Int, count: Int, geometry: HomeFolderTileGeometry,
+                           style: HomeFolderStyle, side: Double) -> CGRect {
+        switch style {
+        case .grid:
+            let rects = gridRects(in: side)
+            return rects.indices.contains(index) ? rects[index] : (rects.last ?? .zero)
+        case .quadrants:
             return geometry.quadrant(min(index, 3))
+        case .cluster:
+            if count <= 4 {
+                return geometry.quadrant(min(index, 3))
+            }
+            return index < 3 ? geometry.quadrant(index) : geometry.cluster((index - 3) % 4)
         }
-        if index < 3 {
-            return geometry.quadrant(index)
+    }
+
+    /// The places nine icons take on a large tile, three by three from the
+    /// top left, as the reference video's nine-icon folders lay them out.
+    private func gridRects(in side: Double) -> [CGRect] {
+        let inset = side * 0.085
+        let gap = side * 0.05
+        let cell = (side - inset * 2 - gap * 2) / 3
+        var rects: [CGRect] = []
+        for index in 0..<9 {
+            let column = Double(index % 3)
+            let row = Double(index / 3)
+            rects.append(CGRect(
+                x: inset + column * (cell + gap),
+                y: inset + row * (cell + gap),
+                width: cell,
+                height: cell
+            ))
         }
-        return geometry.cluster((index - 3) % 4)
+        return rects
     }
 
     @ViewBuilder

@@ -72,7 +72,8 @@ extension HomeLayout {
         guard index < grid.origins.count, let origin = grid.origins[index] else {
             return nil
         }
-        return self.metrics(forPage: page, on: metrics).widgetFrame(origin: origin, span: (2, 2))
+        let span = folders[id]?.span ?? (columns: 2, rows: 2)
+        return self.metrics(forPage: page, on: metrics).widgetFrame(origin: origin, span: span)
     }
 
     /// The frame on screen of the widget at `index` on a page, or nil when

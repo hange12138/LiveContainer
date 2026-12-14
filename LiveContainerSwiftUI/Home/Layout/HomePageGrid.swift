@@ -39,7 +39,10 @@ struct HomePageGrid: Equatable, Sendable {
                 guard column + span.columns <= columns, row + span.rows <= rows else {
                     continue
                 }
-                if span.columns > 1, column % 2 != 0 {
+                // Blocks start on an even column, as iOS keeps its widgets
+                // and large folders in pairs, unless they take three places,
+                // which start anywhere they fit.
+                if span.columns > 1, span.columns % 2 == 0, column % 2 != 0 {
                     continue
                 }
                 let isFree = (0..<span.rows).allSatisfy { down in
@@ -76,8 +79,8 @@ struct HomePageGrid: Equatable, Sendable {
         if case .widget(let id) = item, let widget = widgets[id] {
             return widget.size.span
         }
-        if case .folder(let id) = item, folders[id]?.takesLargeTile == true {
-            return (2, 2)
+        if case .folder(let id) = item, let folder = folders[id], folder.takesLargeTile {
+            return folder.span
         }
         return (1, 1)
     }
