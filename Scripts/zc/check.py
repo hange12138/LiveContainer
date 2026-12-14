@@ -34,7 +34,7 @@ What it checks:
   default) comes first and no livecontainer scheme is declared or queried, the
   queried schemes are only that one and zeus, the name is zContainer (the share
   extension's too, which the share sheet shows), the keychain groups are
-  <team>.app.reiko.zcontainer.shared and .1 to .127 and the app group is
+  <team>.com.kdt.livecontainer.shared and .1 to .127 and the app group is
   group.app.reiko.zeus, the one zContainer shares with Zeus (installers add the
   team), and no user-facing string (string tables, InfoPlist.strings,
   Info.plist values, the Shortcuts action) says LiveContainer, except the About
@@ -103,7 +103,7 @@ LICENSE_FILE = re.compile(r'fileName:\s*"([^"]+)"')
 # itself) and Zeus's.
 OTHER_QUERIED_SCHEMES = ['zeus']
 NAME = 'zContainer'
-KEYCHAIN_GROUP = 'app.reiko.zcontainer.shared'
+KEYCHAIN_GROUP = 'com.kdt.livecontainer.shared'
 KEYCHAIN_GROUP_COUNT = 128
 APP_GROUP = 'group.app.reiko.zeus'
 # The old name, outside URLs and links to LiveContainer's own pages, which may
@@ -488,7 +488,7 @@ def main():
     env = os.environ
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('path', help='LiveContainer.app or an .ipa')
-    parser.add_argument('--bundle-id', default=env.get('ZC_BUNDLE_ID', 'app.reiko.zcontainer'))
+    parser.add_argument('--bundle-id', default=env.get('ZC_BUNDLE_ID', 'com.kdt.livecontainer'))
     parser.add_argument('--extensions', default=env.get('ZC_EXTENSIONS', '1'), choices=['0', '1'])
     parser.add_argument('--display-name', default=env.get('ZC_DISPLAY_NAME', ''))
     parser.add_argument('--url-scheme', default=env.get('ZC_URL_SCHEME') or 'zcontainer')

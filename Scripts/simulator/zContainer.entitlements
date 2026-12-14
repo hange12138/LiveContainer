@@ -4,7 +4,7 @@
 <dict>
 	<!-- The Debug build's App ID and team: DEVELOPMENT_TEAM in Global.xcconfig. -->
 	<key>application-identifier</key>
-	<string>AAAAA11111.app.reiko.zcontainer.AAAAA11111</string>
+	<string>AAAAA11111.com.kdt.livecontainer.AAAAA11111</string>
 	<key>com.apple.developer.team-identifier</key>
 	<string>AAAAA11111</string>
 	<key>get-task-allow</key>

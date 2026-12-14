@@ -43,10 +43,10 @@
     // copies guess, so a build under another App ID (the test build) never runs its
     // apps in zContainer's extension.
     NSString *ownBundleID = NSBundle.mainBundle.bundleIdentifier;
-    if(![ownBundleID isEqualToString:@"app.reiko.zcontainer"] && ![ownBundleID hasPrefix:@"app.reiko.zcontainer."]) {
+    if(![ownBundleID isEqualToString:@"com.kdt.livecontainer"] && ![ownBundleID hasPrefix:@"com.kdt.livecontainer."]) {
         return nil;
     }
-    NSString *bundleID = [NSString stringWithFormat:@"app.reiko.zcontainer.%@.LiveProcess", LCSharedUtils.teamIdentifier];
+    NSString *bundleID = [NSString stringWithFormat:@"com.kdt.livecontainer.%@.LiveProcess", LCSharedUtils.teamIdentifier];
     if([NSExtension extensionWithIdentifier:bundleID error:nil]) {
         return bundleID;
     }

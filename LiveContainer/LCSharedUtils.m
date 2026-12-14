@@ -103,16 +103,43 @@ static NSString * const LCZeusGroupBase = @"group.app.reiko.zeus";
     // install updated in place keeps its settings and certificate.
     static NSString *appGroupID = @"Unknown";
     dispatch_once(&once, ^{
-        // The app group comes from our own entitlements, which ask for
-        // LCZeusGroupBase: the installer assigns that name with the team added,
-        // and may assign other groups too. The group shared with Zeus comes
-        // first, then the one remembered when a certificate was imported
-        // (LCAppGroupID), then any group the app has. A group only counts when
-        // the system gives its folder, which it does for entitled groups alone.
+        // The store groups come first. This build replaces the old LiveContainer
+        // (com.kdt.livecontainer), whose Apps folder lives in one of them, and
+        // picking any other group would hide everything already installed.
+        NSString *team = self.teamIdentifier;
+        NSMutableArray<NSString *> *storeGroups = [NSMutableArray array];
+        if(team.length > 0) {
+            [storeGroups addObject:[@"group.com.SideStore.SideStore" stringByAppendingPathExtension:team]];
+            [storeGroups addObject:[@"group.com.rileytestut.AltStore" stringByAppendingPathExtension:team]];
+        }
+        [storeGroups addObject:@"group.com.SideStore.SideStore"];
+        [storeGroups addObject:@"group.com.rileytestut.AltStore"];
+        // A group holding "Apps" is the one the store actually uses.
+        for(NSString *group in storeGroups) {
+            NSURL *path = [NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group];
+            if(!path) {
+                continue;
+            }
+            NSURL *appsFolder = [path URLByAppendingPathComponent:@"Apps"];
+            if([NSFileManager.defaultManager fileExistsAtPath:appsFolder.path]) {
+                appGroupID = group;
+                return;
+            }
+        }
+        // If no Apps folder is found, take the first store group the system gives us.
+        for(NSString *group in storeGroups) {
+            if([NSFileManager.defaultManager containerURLForSecurityApplicationGroupIdentifier:group]) {
+                appGroupID = group;
+                return;
+            }
+        }
+        // Then the group shared with Zeus, when the entitlements ask for it:
+        // the installer assigns that name with the team added, and may assign
+        // other groups too. A group only counts when the system gives its
+        // folder, which it does for entitled groups alone.
         NSArray<NSString *> *entitled = [self entitledAppGroups];
         NSString *zeusPrefix = [LCZeusGroupBase stringByAppendingString:@"."];
         NSMutableOrderedSet<NSString *> *candidates = [NSMutableOrderedSet orderedSet];
-        NSString *team = self.teamIdentifier;
         if(team.length > 0) {
             [candidates addObject:[zeusPrefix stringByAppendingString:team]];
         }
@@ -121,12 +148,13 @@ static NSString * const LCZeusGroupBase = @"group.app.reiko.zeus";
                 [candidates addObject:group];
             }
         }
+        // The group remembered when a certificate was imported, then any group we have.
         id cached = [lcUserDefaults objectForKey:@"LCAppGroupID"];
         if([cached isKindOfClass:NSString.class] && [cached length] > 0) {
             [candidates addObject:cached];
         }
-        if(entitled.firstObject) {
-            [candidates addObject:entitled.firstObject];
+        for(NSString *group in entitled) {
+            [candidates addObject:group];
         }
         for(NSString *candidate in candidates) {
             if([candidate isEqualToString:@"Unknown"]) {

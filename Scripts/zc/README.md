@@ -28,7 +28,7 @@ environment (all of them are listed in `env.sh`):
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `ZC_BUNDLE_ID` | `app.reiko.zcontainer` | Main app bundle ID; the extension IDs are derived from it |
+| `ZC_BUNDLE_ID` | `com.kdt.livecontainer` | Main app bundle ID; the extension IDs are derived from it |
 | `ZC_EXTENSIONS` | `1` | `0` leaves out every `.appex` |
 | `ZC_DISPLAY_NAME` | (from Info.plist) | Home Screen name, and the share extension's (the name the share sheet shows) |
 | `ZC_URL_SCHEME` | `zcontainer` | URL scheme the app declares first and makes its own links with |
@@ -51,7 +51,7 @@ group zContainer shares with Zeus, and installers add the team (Zeus assigns
 `group.app.reiko.zeus.<team>`; SideStore, AltStore and Impactor append the team the
 same way). zContainer picks it from its own entitlements
 (`LCSharedUtils.appGroupID`). The 128 keychain groups
-(`<team>.app.reiko.zcontainer.shared` and `.1` to `.127`) stay the same for every
+(`<team>.com.kdt.livecontainer.shared` and `.1` to `.127`) stay the same for every
 build too, as LiveContainer's do. So does the URL scheme, `zcontainer`, unless
 `ZC_URL_SCHEME` names another: the app reads its scheme from its own Info.plist
 (`LCSharedUtils.hostAppUrlScheme`) for every link it makes or takes as its own.
