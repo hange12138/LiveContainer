@@ -133,9 +133,9 @@ struct HomeFolderCell: View {
                         model.folderResizeEnded(item)
                     }
                     .transition(HomeWidgetResizeHandle.transition(size: shown, cornerRadius: radius))
-                    if model.isRemovable(item) {
-                        HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
-                    }
+                    // A folder's badge takes it apart, so it's always there
+                    // in edit mode, as a small folder's is.
+                    HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
                         .position(x: HomeWidgetDesign.minusBadgeInset, y: HomeWidgetDesign.minusBadgeInset)
                 }
             }
