@@ -200,12 +200,25 @@ struct HomeFolderCell: View {
         return metrics.iconCornerRadius
     }
 
-    /// The tile at `shown`, the whole of it blurred while its corner is
-    /// dragged, as the old app blurs a folder.
+    /// The tile at `shown`: at rest the one tile, and while its corner is
+    /// dragged the morph of the two sizes, as the old app draws it.
+    @ViewBuilder
     private func content(shown: CGSize, radius: Double) -> some View {
-        tile(shown: shown, radius: radius)
-            .frame(width: shown.width, height: shown.height)
-            .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur : 0)
+        if let morph = model.folderMorph(item) {
+            HomeFolderMorph(
+                folder: folder,
+                darkModeIcon: darkModeIcon,
+                from: morph.from,
+                to: morph.to,
+                fromIsLarge: morph.fromIsLarge,
+                progress: morph.progress,
+                shown: morph.shown
+            )
+            .frame(width: shown.width, height: shown.height, alignment: .topLeading)
+        } else {
+            tile(shown: shown, radius: radius)
+                .frame(width: shown.width, height: shown.height)
+        }
     }
 
     /// The glass with its icons on it. Each icon opens its own app; the glass
@@ -236,7 +249,7 @@ struct HomeFolderCell: View {
             }
         }
         .frame(width: shown.width, height: shown.height, alignment: .topLeading)
-        .homeFolderGlass(cornerRadius: radius, isFrosted: isResizing)
+        .homeFolderGlass(cornerRadius: radius)
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
         .accessibilityHidden(true)
     }

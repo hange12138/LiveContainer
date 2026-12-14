@@ -18,27 +18,11 @@ import UIKit
 struct HomeFolderGlass: ViewModifier {
     /// The glass's corner radius: an app icon's, or the open panel's.
     let cornerRadius: Double
-    /// Whether it's a frosted picture of the wallpaper rather than glass. The
-    /// glass is drawn by UIKit, which a blur can't reach, so a folder being
-    /// resized takes this instead: the wallpaper's own blurred picture, which
-    /// blurs with the icons over it, as a widget being resized does.
-    var isFrosted = false
 
     @Environment(SystemAppearance.self) private var system: SystemAppearance?
-    @Environment(WallpaperStore.self) private var wallpaper
 
     func body(content: Content) -> some View {
-        if isFrosted {
-            content
-                .background {
-                    FrostedBackdrop(image: wallpaper.blurredImage ?? wallpaper.image)
-                        .clipShape(.rect(cornerRadius: cornerRadius, style: .continuous))
-                }
-                .overlay {
-                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(HomeDesign.folderGlassRim, lineWidth: HomeDesign.folderGlassRimWidth)
-                }
-        } else if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
             content.background {
                 HomeFolderGlassView(cornerRadius: cornerRadius, isDark: system?.isDark ?? true)
             }
@@ -79,28 +63,9 @@ private struct HomeFolderGlassView: UIViewRepresentable, Animatable {
     }
 }
 
-/// The wallpaper's blurred picture, filling whatever it's put behind.
-private struct FrostedBackdrop: View {
-    let image: UIImage?
-
-    var body: some View {
-        Color.black
-            .overlay {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                }
-            }
-            .overlay(Color.white.opacity(0.1))
-            .clipped()
-    }
-}
-
 extension View {
-    /// Puts a folder's glass behind this view, or, while it's resized, a
-    /// frosted picture of the wallpaper.
-    func homeFolderGlass(cornerRadius: Double, isFrosted: Bool = false) -> some View {
-        modifier(HomeFolderGlass(cornerRadius: cornerRadius, isFrosted: isFrosted))
+    /// Puts a folder's glass behind this view.
+    func homeFolderGlass(cornerRadius: Double) -> some View {
+        modifier(HomeFolderGlass(cornerRadius: cornerRadius))
     }
 }

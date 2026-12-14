@@ -101,6 +101,35 @@ extension HomeScreenModel {
         return layout.folders[id]?.takesLargeTile ?? false
     }
 
+    /// How a folder being resized is drawn: the face it was picked up at, the
+    /// one it's going to, how far its corner has come between them, and the
+    /// size it shows at now.
+    struct HomeFolderMorphState: Equatable {
+        let from: CGSize
+        let to: CGSize
+        let fromIsLarge: Bool
+        let progress: Double
+        let shown: CGSize
+    }
+
+    /// The morph of a folder's tile while its corner is dragged, or nil for a
+    /// folder that isn't being resized.
+    func folderMorph(_ item: HomeItem) -> HomeFolderMorphState? {
+        guard let resize = folderResize, resize.item == item else {
+            return nil
+        }
+        let from = resize.originalIsLarge ? resize.large : resize.small
+        let to = resize.originalIsLarge ? resize.small : resize.large
+        let span = to.width - from.width
+        let progress = span == 0 ? (resize.isLarge ? 1 : 0)
+            : min(max((resize.frame.width - from.width) / span, 0), 1)
+        return HomeFolderMorphState(
+            from: from.size, to: to.size,
+            fromIsLarge: resize.originalIsLarge,
+            progress: progress, shown: resize.frame.size
+        )
+    }
+
     /// Where a folder being resized stays put on its page: the frame it was
     /// picked up at, so the icons reflowing around it don't move it under the
     /// finger.

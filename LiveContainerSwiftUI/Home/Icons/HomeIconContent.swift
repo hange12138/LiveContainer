@@ -42,7 +42,7 @@ struct HomeIconContent: View {
                     metrics: metrics,
                     showsLabel: showsLabel,
                     darkModeIcon: darkModeIcon,
-                    isFrosted: model.isResizingFolder(item)
+                    morph: model.folderMorph(item)
                 )
             case .widget:
                 // Widgets draw as HomeWidgetCell, not as icons.

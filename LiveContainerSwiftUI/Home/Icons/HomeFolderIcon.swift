@@ -17,13 +17,29 @@ struct HomeFolderIcon: View {
     let showsLabel: Bool
     /// Whether the apps' icons show in their dark versions.
     let darkModeIcon: Bool
-    /// Whether its corner is being dragged, which frosts its glass so the
-    /// whole of it blurs.
-    var isFrosted = false
+    /// How it morphs while its corner is dragged, or nil at rest.
+    var morph: HomeScreenModel.HomeFolderMorphState?
 
     var body: some View {
         VStack(spacing: HomeDesign.labelSpacing) {
+            // A folder's corner drags it up to its large tile: the tile
+            // morphs over the icons around it, past the icon's own frame.
             tile
+                .opacity(morph == nil ? 1 : 0)
+                .overlay(alignment: .topLeading) {
+                    if let morph {
+                        HomeFolderMorph(
+                            folder: folder,
+                            darkModeIcon: darkModeIcon,
+                            from: morph.from,
+                            to: morph.to,
+                            fromIsLarge: morph.fromIsLarge,
+                            progress: morph.progress,
+                            shown: morph.shown
+                        )
+                        .frame(width: morph.shown.width, height: morph.shown.height, alignment: .topLeading)
+                    }
+                }
             if showsLabel {
                 HomeIconLabel(title: folder?.name ?? "")
             }
@@ -48,7 +64,7 @@ struct HomeFolderIcon: View {
             }
         }
         .frame(width: metrics.iconSize, height: metrics.iconSize)
-        .homeFolderGlass(cornerRadius: metrics.iconCornerRadius, isFrosted: isFrosted)
+        .homeFolderGlass(cornerRadius: metrics.iconCornerRadius)
         .accessibilityHidden(true)
     }
 }

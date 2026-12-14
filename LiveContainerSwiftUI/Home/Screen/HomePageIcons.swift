@@ -89,14 +89,6 @@ struct HomePageIcons: View {
                         darkModeIcon: darkModeIcon,
                         zoomNamespace: zoomNamespace
                     )
-                    // A small folder's corner drags it up to its large tile:
-                    // the icon grows with the finger, blurred as the old app
-                    // blurs it, over the icons that move out of its way.
-                    .scaleEffect(
-                        model.folderGrowScale(placement.item),
-                        anchor: .topLeading
-                    )
-                    .blur(radius: model.isResizingFolder(placement.item) ? HomeWidgetDesign.resizeBlur : 0)
                     // The icons around it move out of its way as it grows, so
                     // it stays at the place it was picked up at.
                     .position(
