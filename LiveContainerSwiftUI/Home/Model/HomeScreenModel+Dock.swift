@@ -42,7 +42,7 @@ extension HomeScreenModel {
             guard apps[key] != nil else {
                 return false
             }
-        case .folder, .widget:
+        case .folder, .widget, .blank:
             return false
         }
         return !layout.isInDock(item)
@@ -139,7 +139,7 @@ extension HomeScreenModel {
                 return
             }
             launch(app, from: item, startingAt: recentFrame(of: item))
-        case .folder, .widget:
+        case .folder, .widget, .blank:
             break
         }
     }

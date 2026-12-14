@@ -251,6 +251,8 @@ private struct AppThemePreview: View {
             folder(model.layout.folders[id]?.items ?? [], size: size, corner: corner)
         case .widget:
             EmptyView()
+        case .blank:
+            EmptyView()
         }
     }
 

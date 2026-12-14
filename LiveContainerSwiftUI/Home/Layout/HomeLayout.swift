@@ -192,7 +192,8 @@ struct HomeLayout: Codable, Equatable, Sendable {
     /// folder's icon, or nil, leaving the layout as it was, when `target` isn't
     /// on a page or in the dock, or either is a folder.
     mutating func makeFolder(of target: HomeItem, adding item: HomeItem, named name: String) -> HomeItem? {
-        guard target != item, !target.isFolder, !item.isFolder, !target.isWidget, !item.isWidget else {
+        guard target != item, !target.isFolder, !item.isFolder, !target.isWidget, !item.isWidget,
+              !target.isBlank, !item.isBlank else {
             return nil
         }
         var updated = self
@@ -263,6 +264,68 @@ struct HomeLayout: Codable, Equatable, Sendable {
         for page in pages.indices {
             pages[page].removeAll(where: isEmptyFolder)
         }
+    }
+
+    /// The layout with an item put down at `place` in the grid of `page`,
+    /// filling the places before it with blank ones so it lands exactly
+    /// there: a page keeps its gaps, as iOS's does, so an icon or a large
+    /// folder can sit anywhere, not just where the icons before it end.
+    func placing(_ item: HomeItem, with extras: [HomeItem], at place: Int, on page: Int, on metrics: HomeMetrics) -> HomeLayout {
+        var base = self
+        base.remove(item)
+        for extra in extras {
+            base.remove(extra)
+        }
+        while base.pages.count <= page {
+            base.pages.append([])
+        }
+        let items = base.pages[page]
+        let pageMetrics = base.metrics(forPage: page, on: metrics)
+        let capacity = pageMetrics.iconsPerPage
+        var best: (cost: Int, list: [HomeItem])?
+        for position in 0...items.count {
+            for fillers in 0...max(capacity - items.count, 0) {
+                var list = Array(items[..<position])
+                if fillers > 0 {
+                    // Blank places only stand in while the fit is worked out;
+                    // the one that wins gets ids of its own.
+                    list.append(contentsOf: (0..<fillers).map { HomeItem.blank("fit:\(position):\($0)") })
+                }
+                list.append(item)
+                list.append(contentsOf: extras)
+                list.append(contentsOf: items[position...])
+                let grid = HomePageGrid(items: list, widgets: base.widgets, folders: base.folders,
+                                        columns: pageMetrics.columns, rows: pageMetrics.rows)
+                let index = position + fillers
+                guard index < grid.origins.count, let origin = grid.origins[index] else {
+                    continue
+                }
+                let off = abs(origin - place)
+                let cost = off * 100 + fillers + (grid.fitsAll ? 0 : 10_000)
+                if best == nil || cost < best!.cost {
+                    best = (cost, list)
+                }
+                // In its place with nothing added: nothing does better.
+                if cost == 0 {
+                    break
+                }
+            }
+            if best?.cost == 0 {
+                break
+            }
+        }
+        guard let best, best.cost < 10_000 else {
+            return base
+        }
+        var placed = base
+        placed.pages[page] = best.list.map { one in
+            if case .blank(let id) = one, id.hasPrefix("fit:") {
+                return .blank(UUID().uuidString)
+            }
+            return one
+        }
+        placed.spill(from: page)
+        return placed
     }
 
     /// The layout with an item moved to a slot, as it would look if dropped
@@ -350,6 +413,21 @@ struct HomeLayout: Codable, Equatable, Sendable {
     }
 
     /// Removes the pages that have no icons left, keeping at least one page.
+    /// Takes away the blank places left at the end of each page, and the
+    /// pages left holding nothing else, so gaps stay only where they keep
+    /// the icons after them where they were put.
+    mutating func trimBlanks() {
+        for page in pages.indices {
+            while pages[page].last?.isBlank == true {
+                pages[page].removeLast()
+            }
+        }
+        pages.removeAll { $0.isEmpty }
+        if pages.isEmpty {
+            pages = [[]]
+        }
+    }
+
     mutating func removeEmptyPages() {
         pages.removeAll { $0.isEmpty }
         if pages.isEmpty {
@@ -374,7 +452,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
                 shown.contains(key) && placed.insert(item).inserted
             case .settings:
                 placed.insert(item).inserted
-            case .folder, .widget:
+            case .folder, .widget, .blank:
                 false
             }
         }
@@ -396,6 +474,8 @@ struct HomeLayout: Codable, Equatable, Sendable {
                 return true
             case .widget(let id):
                 return widgets[id] != nil && placed.insert(item).inserted
+            case .blank:
+                return placed.insert(item).inserted
             }
         }
         dock = dock.filter { !$0.isWidget && keeps($0) }

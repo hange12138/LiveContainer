@@ -193,11 +193,12 @@ struct HomeFolderCell: View {
     /// The corner radius of a tile `size`: an icon's for an icon-sized one, and
     /// the old app's 0.17 of the side once it's large.
     private func cornerRadius(of size: CGSize) -> Double {
+        // A tile's corners keep their look at any size, as iOS's do while a
+        // folder's corner is dragged: the radius follows the tile, the large
+        // one's 0.17 of its side or an icon's own, rather than jumping from
+        // one to the other halfway and bowing the corners as it goes.
         let side = min(size.width, size.height)
-        if side > metrics.iconSize + 1 {
-            return side * 0.17
-        }
-        return metrics.iconCornerRadius
+        return side * (isLarge ? 0.17 : HomeDesign.iconCornerFraction)
     }
 
     /// The tile at `shown`: at rest the one tile, and while its corner is

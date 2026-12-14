@@ -39,6 +39,8 @@ struct HomeIconMenu: View {
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
             case .settings:
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
+            case .blank:
+                EmptyView()
             case .widget:
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
                 Button("zc.widget.remove".loc, systemImage: "minus.circle", role: .destructive) {

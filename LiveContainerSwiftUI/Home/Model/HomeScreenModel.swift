@@ -223,7 +223,7 @@ final class HomeScreenModel {
         let shown = displayedLayout
         var placements: [HomePlacement] = []
         for (page, items) in shown.pages.enumerated() {
-            for (index, item) in items.enumerated() where item != drag?.item {
+            for (index, item) in items.enumerated() where item != drag?.item && !item.isBlank {
                 placements.append(HomePlacement(item: item, slot: .page(page, index: index), isLifted: isJoined(item)))
             }
         }

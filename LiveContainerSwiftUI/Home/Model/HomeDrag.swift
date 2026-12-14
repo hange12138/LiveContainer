@@ -18,6 +18,9 @@ struct HomeDrag: Equatable {
     let grabOffset: CGSize
     /// Where the icon goes if it is dropped now.
     var target: HomeSlot
+    /// The place in the page's grid the finger is over, which the icon goes
+    /// down in: free placement, so a page keeps its gaps as iOS's does.
+    var place: Int?
     /// The layout with the icon at `target`.
     var preview: HomeLayout
     /// The icon the dragged one has hovered over long enough to go into if

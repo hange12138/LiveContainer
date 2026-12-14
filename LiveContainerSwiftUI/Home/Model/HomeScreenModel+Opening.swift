@@ -32,7 +32,7 @@ extension HomeScreenModel {
                 return
             }
             launch(app, from: item)
-        case .folder, .widget:
+        case .folder, .widget, .blank:
             break
         }
     }

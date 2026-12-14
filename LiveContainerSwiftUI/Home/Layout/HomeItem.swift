@@ -36,12 +36,23 @@ enum HomeItem: Hashable, Identifiable, Sendable {
             "folder:\(id)"
         case .widget(let id):
             "widget:\(id)"
+        case .blank(let id):
+            "blank:\(id)"
         }
     }
 
     /// Whether this is a widget, which stays on the pages.
     var isWidget: Bool {
         if case .widget = self {
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Whether this is an empty place, which holds a page's gaps.
+    var isBlank: Bool {
+        if case .blank = self {
             true
         } else {
             false
@@ -68,6 +79,8 @@ enum HomeItem: Hashable, Identifiable, Sendable {
             self = .folder(String(id.dropFirst(7)))
         } else if id.hasPrefix("widget:"), id.count > 7 {
             self = .widget(String(id.dropFirst(7)))
+        } else if id.hasPrefix("blank:"), id.count > 6 {
+            self = .blank(String(id.dropFirst(6)))
         } else {
             return nil
         }

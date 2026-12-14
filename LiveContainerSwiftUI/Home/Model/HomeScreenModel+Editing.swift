@@ -98,7 +98,16 @@ extension HomeScreenModel {
         }
         let center = CGPoint(x: finger.x + drag.grabOffset.width, y: finger.y + drag.grabOffset.height)
         liftedIconCenter = center
+        // The place the finger is over, which the icon goes down in: over the
+        // dock there's none, and over a page it's the place nearest the finger.
+        if metrics.dockContains(center, dockContents(of: drag.preview)), !drag.item.isWidget {
+            self.drag?.place = nil
+        } else {
+            let pageMetrics = layout.metrics(forPage: page ?? 0, on: metrics)
+            self.drag?.place = pageMetrics.gridIndex(nearest: gridPoint(for: center, metrics: pageMetrics))
+        }
         if let openFolderID, isFolderShown {
+            self.drag?.place = nil
             followInFolder(openFolderID, center: center, metrics: metrics)
         } else {
             followOnHomeScreen(center: center, finger: finger, metrics: metrics)
@@ -228,7 +237,7 @@ extension HomeScreenModel {
         let target = dropTarget(at: liftedIconCenter, metrics: metrics)
         if target != drag.target {
             drag.target = target
-            drag.preview = layout.moving(drag.item, with: drag.extras, to: target)
+            drag.preview = preview(of: target, for: drag)
             withAnimation(HomeDesign.reflow) {
                 self.drag = drag
             }
@@ -240,7 +249,7 @@ extension HomeScreenModel {
             }
         }
         self.drag = drag
-        let destination = iconCenter(of: drag.target, in: drag.preview, metrics: metrics)
+        let destination = iconCenter(of: drag.preview.slot(of: drag.item) ?? drag.target, in: drag.preview, metrics: metrics)
         withAnimation(HomeDesign.drop) {
             liftedIconCenter = destination
             isDropping = true
@@ -267,7 +276,7 @@ extension HomeScreenModel {
         if drag.mergeTarget == item || (item.isFolder && drag.mergeTarget != nil) {
             drag.mergeTarget = nil
         }
-        drag.preview = layout.moving(drag.item, with: drag.extras, to: drag.target)
+        drag.preview = preview(of: drag.target, for: drag)
         withAnimation(HomeDesign.reflow) {
             self.drag = drag
         }
@@ -377,6 +386,7 @@ extension HomeScreenModel {
     private func finishDrop(with dropped: HomeLayout) {
         var final = dropped
         final.removeEmptyFolders()
+        final.trimBlanks()
         let currentPage = page ?? 0
         let emptyPagesBefore = final.pages.prefix(currentPage).count(where: \.isEmpty)
         final.removeEmptyPages()
@@ -509,10 +519,10 @@ extension HomeScreenModel {
     /// The point a dragged item is placed by: its center for an icon, and for
     /// a widget the center of its top left place.
     private func gridPoint(for center: CGPoint, metrics: HomeMetrics) -> CGPoint {
-        guard let drag, case .widget(let id) = drag.item, let widget = layout.widgets[id] else {
+        guard let drag else {
             return center
         }
-        let span = widget.size.span
+        let span = HomePageGrid.span(of: drag.item, widgets: layout.widgets, folders: layout.folders)
         return CGPoint(
             x: center.x - Double(span.columns - 1) * metrics.pitch.width / 2,
             y: center.y - Double(span.rows - 1) * metrics.pitch.height / 2
@@ -596,12 +606,22 @@ extension HomeScreenModel {
         }
     }
 
+    /// The layout with the dragged icons put down at `target`: in the place
+    /// the finger is over whenever it's over a page, so the page keeps its
+    /// gaps, or else in the slot the icons around it make room for.
+    private func preview(of target: HomeSlot, for drag: HomeDrag) -> HomeLayout {
+        if case .page(let page, _) = target, let place = drag.place, let metrics {
+            return layout.placing(drag.item, with: drag.extras, at: place, on: page, on: metrics)
+        }
+        return layout.moving(drag.item, with: drag.extras, to: target)
+    }
+
     private func move(to target: HomeSlot) {
         guard var drag else {
             return
         }
         drag.target = target
-        drag.preview = layout.moving(drag.item, with: drag.extras, to: target)
+        drag.preview = preview(of: target, for: drag)
         withAnimation(HomeDesign.reflow) {
             self.drag = drag
         }
@@ -623,7 +643,8 @@ extension HomeScreenModel {
         } else {
             pageIcon(near: center, in: shown, metrics: metrics)
         }
-        guard let spot, spot.item != drag.item, !spot.item.isWidget, isOverIcon(spot, center, metrics: metrics) else {
+        guard let spot, spot.item != drag.item, !spot.item.isWidget, !spot.item.isBlank,
+              isOverIcon(spot, center, metrics: metrics) else {
             return nil
         }
         return spot.item
@@ -690,7 +711,7 @@ extension HomeScreenModel {
         let target = HomeSlot.folder(id, index: items.count(where: { $0 != drag.item }))
         drag.mergeTarget = nil
         drag.target = target
-        drag.preview = layout.moving(drag.item, with: drag.extras, to: target)
+        drag.preview = preview(of: target, for: drag)
         pendingTarget = target
         self.drag = drag
         openFolder(id)
@@ -765,7 +786,8 @@ extension HomeScreenModel {
         cancelMerge()
         var turned = drag
         turned.target = target
-        turned.preview = layout.moving(drag.item, with: drag.extras, to: target)
+        turned.place = place
+        turned.preview = preview(of: target, for: turned)
         turned.mergeTarget = nil
         withAnimation(HomeDesign.reflow) {
             self.drag = turned

@@ -47,6 +47,9 @@ struct HomeIconContent: View {
             case .widget:
                 // Widgets draw as HomeWidgetCell, not as icons.
                 EmptyView()
+            case .blank:
+                // An empty place holds a page's gap and draws nothing.
+                EmptyView()
             }
         }
         .frame(

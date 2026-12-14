@@ -65,6 +65,8 @@ extension HomeScreenModel {
             displayedLayout.widgets[id].map { widget in
                 widget.isStack ? "zc.widget.stack".loc : widget.kinds.first?.title ?? ""
             } ?? ""
+        case .blank:
+            ""
         }
     }
 
