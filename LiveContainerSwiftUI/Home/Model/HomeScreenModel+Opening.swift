@@ -103,6 +103,10 @@ extension HomeScreenModel {
             guard page == (self.page ?? 0) else {
                 return nil
             }
+            // A large folder zooms out of the four places it takes.
+            if let frame = layout.itemFrame(ofPage: page, index: index, on: metrics) {
+                return frame
+            }
             return metrics.iconFrame(around: layout.center(ofPage: page, index: index, on: metrics))
         case .dock(let index)?:
             // At the size the dock draws it, which an iPad dock holding more

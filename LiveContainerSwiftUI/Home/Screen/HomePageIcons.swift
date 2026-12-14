@@ -45,6 +45,34 @@ struct HomePageIcons: View {
                     )
                     .position(x: Double(placement.slot.page ?? 0) * metrics.size.width + showing.midX, y: showing.midY)
                     .zIndex(live == nil ? 0 : 1)
+                } else if case .folder(let folderID) = placement.item,
+                          let folder = shown.folders[folderID] {
+                    // A folder drawn large takes four icons' places, and its
+                    // corner follows the finger while it's resized.
+                    let live = model.folderLiveFrame(placement.item)
+                    let large = model.isLargeFolder(placement.item)
+                    let frame = large ? folderFrame(of: placement.slot, in: shown) : nil
+                    let tile = live.map { CGSize(width: $0.width, height: $0.width) }
+                        ?? frame.map(\.size)
+                        ?? CGSize(width: metrics.iconSize, height: metrics.iconSize)
+                    let showing = live ?? frame
+                    HomeFolderCell(
+                        item: placement.item,
+                        folder: folder,
+                        isLarge: large,
+                        size: tile,
+                        liveFrame: live,
+                        metrics: metrics,
+                        isLifted: placement.isLifted,
+                        isOnScreen: placement.slot.page == currentPage,
+                        darkModeIcon: darkModeIcon
+                    )
+                    .position(
+                        x: Double(placement.slot.page ?? 0) * metrics.size.width
+                            + (showing?.midX ?? tileCenter(of: placement.slot, in: shown).x),
+                        y: showing?.midY ?? tileCenter(of: placement.slot, in: shown).y
+                    )
+                    .zIndex(live == nil ? 0 : 1)
                 } else {
                     HomeIconCell(
                         item: placement.item,
@@ -97,6 +125,27 @@ struct HomePageIcons: View {
             return nil
         }
         return resize.frame
+    }
+
+    /// The center of a folder's tile at its place on its page, in this
+    /// layer's coordinates: the icon's center, the tile carrying its name
+    /// under it.
+    private func tileCenter(of slot: HomeSlot, in shown: HomeLayout) -> CGPoint {
+        guard case .page(let page, let index) = slot else {
+            return .zero
+        }
+        let pageMetrics = shown.metrics(forPage: page, on: metrics)
+        let center = pageMetrics.iconCenter(at: shown.place(ofPage: page, index: index, on: metrics))
+        return CGPoint(x: Double(page) * metrics.size.width + center.x, y: center.y)
+    }
+
+    /// The frame on its page of a folder drawn large, or nil for one that
+    /// isn't.
+    private func folderFrame(of slot: HomeSlot, in shown: HomeLayout) -> CGRect? {
+        guard case .page(let page, let index) = slot else {
+            return nil
+        }
+        return shown.itemFrame(ofPage: page, index: index, on: metrics)
     }
 
     /// The frame on its page of the widget at a slot, or nil for an icon.

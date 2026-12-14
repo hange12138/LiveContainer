@@ -124,6 +124,10 @@ final class HomeScreenModel {
     /// The widget being resized by its handle in edit mode, or settling at
     /// its size once let go, or nil.
     var widgetResize: HomeWidgetResize?
+    /// The folder being resized by its corner handle in edit mode, or nil.
+    var folderResize: HomeFolderResize?
+    /// The layout as a folder's resize would leave it, while it's dragged.
+    var folderResizePreview: HomeLayout?
     /// The layout with that widget at the size the other icons make room
     /// for. It's apart from the resize, which follows the finger with a
     /// quicker spring than the icons make room with.

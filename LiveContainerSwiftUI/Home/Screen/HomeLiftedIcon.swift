@@ -96,12 +96,13 @@ struct HomeLiftedIcon: View {
         return CGPoint(x: center.x + corner, y: center.y - corner)
     }
 
-    /// The size of the dragged widget, as it shows where it was picked up.
+    /// The size of the dragged widget or large folder, as it shows where it
+    /// was picked up, or nil for an icon.
     private func widgetSize(of drag: HomeDrag) -> CGSize? {
         guard case .page(let page, let index) = drag.origin else {
             return nil
         }
-        return model.layout.widgetFrame(ofPage: page, index: index, on: metrics)?.size
+        return model.displayedLayout.itemFrame(ofPage: page, index: index, on: metrics)?.size
     }
 
     private func app(for item: HomeItem) -> LCAppModel? {

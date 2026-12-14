@@ -20,14 +20,14 @@ struct HomePageGrid: Equatable, Sendable {
     /// The item covering each place, by its position on the page.
     private let occupants: [Int?]
 
-    init(items: [HomeItem], widgets: [String: HomeWidget], columns: Int, rows: Int) {
+    init(items: [HomeItem], widgets: [String: HomeWidget], folders: [String: HomeFolder] = [:], columns: Int, rows: Int) {
         self.columns = columns
         self.rows = rows
         var occupants = [Int?](repeating: nil, count: columns * rows)
         var origins: [Int?] = []
         var cursor = 0
         for (index, item) in items.enumerated() {
-            let span = Self.span(of: item, widgets: widgets)
+            let span = Self.span(of: item, widgets: widgets, folders: folders)
             // An app takes the place after the last one taken, as iOS keeps a
             // page's apps in order around its widgets; a widget the first
             // block that's free.
@@ -70,10 +70,14 @@ struct HomePageGrid: Equatable, Sendable {
     }
 
     /// The places an item takes, across and down: one for an app, Settings or
-    /// a folder, and a widget's block.
-    static func span(of item: HomeItem, widgets: [String: HomeWidget]) -> (columns: Int, rows: Int) {
+    /// an icon-sized folder, a widget's block, and four for a large folder.
+    static func span(of item: HomeItem, widgets: [String: HomeWidget],
+                     folders: [String: HomeFolder] = [:]) -> (columns: Int, rows: Int) {
         if case .widget(let id) = item, let widget = widgets[id] {
             return widget.size.span
+        }
+        if case .folder(let id) = item, folders[id]?.takesLargeTile == true {
+            return (2, 2)
         }
         return (1, 1)
     }

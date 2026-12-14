@@ -14,12 +14,21 @@ struct HomeFolder: Codable, Equatable, Sendable {
 
     /// The name under the folder's icon and above it when it opens.
     var name: String
+    /// Whether it's drawn large, taking four icons' places, as the old app's
+    /// 2x2 folders do. Nil in layouts saved before large folders, which are
+    /// icon-sized.
+    var isLarge: Bool? = nil
     /// The icons in the folder.
     var items: [HomeItem]
 
     /// The name a new folder gets, and one whose name was cleared.
     static var defaultName: String {
         "zc.home.folderName".loc
+    }
+
+    /// Whether the folder takes four icons' places rather than one.
+    var takesLargeTile: Bool {
+        isLarge ?? false
     }
 
     /// How many pages the folder's icons take, at least one.

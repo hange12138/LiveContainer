@@ -130,7 +130,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
     func fits(_ items: [HomeItem]) -> Bool {
         let withWidgets = items.contains(where: \.isWidget)
         return Self.gridShapes(withWidgets: withWidgets).allSatisfy { shape in
-            HomePageGrid(items: items, widgets: widgets, columns: shape.columns, rows: shape.rows).fitsAll
+            HomePageGrid(items: items, widgets: widgets, folders: folders, columns: shape.columns, rows: shape.rows).fitsAll
         }
     }
 
