@@ -6,8 +6,8 @@
 #import "LivePlugInServer.h"
 #import "PlugInKitPrivate.h"
 #import "PrivateXPC.h"
-#import "LCSharedUtils.h"
-#import "utils.h"
+#import "../LCSharedUtils.h"
+#import "../utils.h"
 #import <dlfcn.h>
 #import <signal.h>
 

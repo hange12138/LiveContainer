@@ -6,7 +6,7 @@
 #import "LivePlugInServer.h"
 #import "../utils.h"
 #import "../LCSharedUtils.h"
-#import "Tweaks.h"
+#import "../Tweaks/Tweaks.h"
 
 static NSURL *guestExtensionsAppURL;
 static NSURL *guestExtensionsContainerURL;
