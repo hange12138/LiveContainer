@@ -616,7 +616,12 @@ extension HomeScreenModel {
             return layout
         }
         if case .page(let page, _) = drag.target, drag.mergeTarget == nil, let place = drag.place, let metrics {
-            return layout.placing(drag.item, with: drag.extras, at: place, on: page, on: metrics)
+            let placed = layout.placing(drag.item, with: drag.extras, at: place, on: page, on: metrics)
+            // A place that couldn't be worked out leaves the icon in the slot
+            // the icons around it made room for, rather than nowhere.
+            if placed.slot(of: drag.item) != nil {
+                return placed
+            }
         }
         return drag.preview
     }

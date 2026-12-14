@@ -155,6 +155,16 @@ extension HomeScreenModel {
         folderResize?.item == item
     }
 
+    /// How far the folder gives past its two sizes while its handle is pulled
+    /// on, as a share of its size: the rubber-band give the old app's folder
+    /// had, so pulling harder deforms it rather than moving it.
+    func folderStretch(_ item: HomeItem) -> Double {
+        guard let resize = folderResize, resize.item == item else {
+            return 0
+        }
+        return resize.stretch
+    }
+
     /// How far a small folder has grown while its handle is dragged, as a
     /// share of an icon: the icon that stands in for it grows towards the
     /// large tile with the finger, as the folder's corner does.

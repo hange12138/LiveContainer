@@ -152,6 +152,8 @@ struct HomeFolderCell: View {
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
             )
+            .scaleEffect(1 + model.folderStretch(item), anchor: .topLeading)
+            .blur(radius: isResizing ? HomeWidgetDesign.resizeBlur * 0.4 : 0)
             .opacity(isLifted || isOpenFolder ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so

@@ -30,6 +30,11 @@ struct HomeFolderResize: Equatable {
     var frame: CGRect
     /// Whether it's been let go and is settling into its place.
     var isSettling = false
+    /// How far it gives past its two sizes while the handle is pulled on:
+    /// pulled out past large, or pushed in past an icon, it stops changing
+    /// size and stretches a little under the finger, like rubber, as the old
+    /// app's folder did.
+    var stretch: Double = 0
 
     init?(item: HomeItem, id: String, folder: HomeFolder, small: CGRect, large: CGRect, start: CGPoint) {
         guard small.width > 0, large.width > 0 else {
@@ -59,10 +64,15 @@ struct HomeFolderResize: Equatable {
         frame = CGRect(x: origin.x, y: origin.y,
                        width: max(width, small.width),
                        height: max(width, small.width))
+        let past = (reach - large.width) / max(large.width, 1)
+        let inside = (small.width - reach) / max(small.width, 1)
+        let give = past > 0 ? min(past, 0.45) : (inside > 0 ? -min(inside, 0.45) : 0)
+        stretch = give * 0.3
     }
 
     /// Settles into the frame the folder takes at the size it went to.
     mutating func settle(into place: CGRect) {
+        stretch = 0
         frame = place
         isLarge = place.width > small.width + 1
         isSettling = true
