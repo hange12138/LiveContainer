@@ -155,7 +155,7 @@ struct HomeFolderCell: View {
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
             )
-            .opacity(isLifted || isOpenFolder ? 0 : 1)
+            .opacity(isLifted ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so
             // the tile hides and comes back at once, with no fade.
@@ -285,20 +285,29 @@ struct HomeFolderCell: View {
         for (index, item) in items.enumerated() {
             let from = small.indices.contains(index) ? small[index] : geometry.quadrant(min(index, 3))
             let to = largeRect(index, count: items.count, geometry: geometry, style: style, side: side)
-            let rect = CGRect(
+            var rect = CGRect(
                 x: from.minX + (to.minX - from.minX) * progress,
                 y: from.minY + (to.minY - from.minY) * progress,
                 width: from.width + (to.width - from.width) * progress,
                 height: from.height + (to.height - from.height) * progress
             )
+            // A nine-icon folder's ninth place holds a cluster of the icons
+            // past the first eight, four to the place, as the fourth place of
+            // four does.
+            if style == .nine, index >= 8, items.count > 9 {
+                let side = min(tileSize.width, tileSize.height)
+                let cells = gridRects(in: side)
+                let cell = cells.indices.contains(8) ? cells[8] : rect
+                rect = clusterRect(in: cell, index: index - 8)
+            }
             // A large folder shows seven icons in four quadrants, or nine in
             // the nine: the ones past that fade away as it grows, and back as
             // it shrinks.
-            let places = style == .nine ? 9 : 7
+            let places = style == .nine ? 12 : 7
             let fades = index >= places && progress > 0
             drawn.append(DrawnIcon(item: item, rect: rect,
                                    opensFolder: opensFolder(style: style, index: index, count: items.count),
-                                   opacity: fades ? 1 - progress : 1))
+                                   opacity: fades ? max(1 - progress * 1.6, 0) : 1))
         }
         return drawn
     }
