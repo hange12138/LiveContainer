@@ -121,6 +121,8 @@ final class HomeScreenModel {
     var pendingRemoval: LCAppModel?
     /// The widget the person asked to remove, while the question shows.
     var pendingWidgetRemoval: HomeItem?
+    /// The folder asked to be taken apart, by its id, whose question shows.
+    var pendingFolderRemoval: String?
     /// The widget being resized by its handle in edit mode, or settling at
     /// its size once let go, or nil.
     var widgetResize: HomeWidgetResize?

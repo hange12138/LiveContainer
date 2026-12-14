@@ -74,12 +74,9 @@ struct HomePageIcons: View {
                         y: showing?.midY ?? tileCenter(of: placement.slot, in: shown).y
                     )
                     .zIndex(live == nil ? 0 : 1)
-                    // Growing out of an icon or back into one: the tile comes
-                    // and goes from the size of the icon it was.
-                    .transition(
-                        .scale(scale: metrics.iconSize / max(tile.width, 1), anchor: .topLeading)
-                            .combined(with: .opacity)
-                    )
+                    // Let go, a folder trades its icon for this tile in the
+                    // same place: they cross-fade there.
+                    .transition(.opacity)
                 } else {
                     HomeIconCell(
                         item: placement.item,
@@ -91,7 +88,16 @@ struct HomePageIcons: View {
                         darkModeIcon: darkModeIcon,
                         zoomNamespace: zoomNamespace
                     )
+                    // A small folder's corner drags it up to its large tile:
+                    // the icon grows with the finger, blurred as the old app
+                    // blurs it, over the icons that move out of its way.
+                    .scaleEffect(
+                        model.folderGrowScale(placement.item),
+                        anchor: .topLeading
+                    )
+                    .blur(radius: model.isResizingFolder(placement.item) ? HomeWidgetDesign.resizeBlur : 0)
                     .position(position(of: placement.slot, in: shown))
+                    .zIndex(model.isResizingFolder(placement.item) ? 1 : 0)
                 }
             }
 

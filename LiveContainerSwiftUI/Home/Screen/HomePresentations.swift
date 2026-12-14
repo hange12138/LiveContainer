@@ -41,6 +41,15 @@ struct HomePresentations: ViewModifier {
             } message: { _ in
                 Text("zc.widget.removeMessage".loc)
             }
+            .alert(
+                model.dissolveFolderTitle,
+                isPresented: Binding<Bool>.isPresented(for: $model.pendingFolderRemoval)
+            ) {
+                Button("zc.home.dissolveConfirm".loc, role: .destructive, action: model.dissolvePendingFolder)
+                Button("lc.common.cancel".loc, role: .cancel) { }
+            } message: {
+                Text("zc.home.dissolveMessage".loc)
+            }
             .modifier(HomeWidgetGalleryPresentation(isPresented: $model.isAddingWidget))
             .sheet(isPresented: $model.isCustomizing) {
                 HomeCustomizeSheet()

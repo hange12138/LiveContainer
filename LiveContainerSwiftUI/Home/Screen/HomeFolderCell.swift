@@ -133,7 +133,9 @@ struct HomeFolderCell: View {
                         model.folderResizeEnded(item)
                     }
                     .transition(HomeWidgetResizeHandle.transition(size: shown, cornerRadius: radius))
-                    HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
+                    if model.isRemovable(item) {
+                        HomeMinusBadge(title: model.title(of: item), action: requestRemoval)
+                    }
                         .position(x: HomeWidgetDesign.minusBadgeInset, y: HomeWidgetDesign.minusBadgeInset)
                 }
             }

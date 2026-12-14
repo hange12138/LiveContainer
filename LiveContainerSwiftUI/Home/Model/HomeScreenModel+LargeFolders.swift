@@ -89,6 +89,22 @@ extension HomeScreenModel {
         return layout.folders[id]?.takesLargeTile ?? false
     }
 
+    /// Whether the folder `item`'s corner handle is being dragged.
+    func isResizingFolder(_ item: HomeItem) -> Bool {
+        folderResize?.item == item
+    }
+
+    /// How far a small folder has grown while its handle is dragged, as a
+    /// share of an icon: the icon that stands in for it grows towards the
+    /// large tile with the finger, as the folder's corner does.
+    func folderGrowScale(_ item: HomeItem) -> Double {
+        guard let resize = folderResize, resize.item == item, !resize.originalIsLarge else {
+            return 1
+        }
+        let side = metrics?.iconSize ?? 60
+        return max(resize.frame.width / max(side, 1), 1)
+    }
+
     /// Whether the folder `item` is drawn large at this moment: it's large,
     /// or it was picked up large and is being dragged smaller, which follows
     /// the finger. A folder picked up small stays an icon while its corner is
@@ -99,7 +115,9 @@ extension HomeScreenModel {
             // While the finger is on the handle the tile keeps the shape it
             // was picked up in, so the handle isn't torn out from under it;
             // once it's let go it shows at the size it's settling into.
-            return resize.originalIsLarge || resize.isSettling
+            // Picked up small it stays an icon while its corner is dragged,
+            // growing with it, and turns into its large tile once it's let go.
+            return resize.originalIsLarge
         }
         if case .folder(let id) = item {
             return layout.folders[id]?.takesLargeTile ?? false

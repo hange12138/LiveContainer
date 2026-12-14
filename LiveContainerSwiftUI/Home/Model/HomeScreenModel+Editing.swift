@@ -778,6 +778,12 @@ extension HomeScreenModel {
             pendingWidgetRemoval = item
             return
         }
+        // A folder isn't deleted, only taken apart: its apps go back to the
+        // Home Screen.
+        if case .folder(let id) = item {
+            pendingFolderRemoval = id
+            return
+        }
         guard case .app(let key) = item, let app = apps[key] else {
             return
         }
@@ -801,13 +807,34 @@ extension HomeScreenModel {
         }
     }
 
-    /// Whether an icon shows a minus badge in edit mode. Settings and folders
-    /// can't be removed, and a shared app has to be made private again in its
-    /// settings first, as in LiveContainer.
+    /// Whether an icon shows a minus badge in edit mode. A folder's takes it
+    /// apart, Settings can't be removed, and a shared app has to be made
+    /// private again in its settings first, as in LiveContainer.
     func isRemovable(_ item: HomeItem) -> Bool {
+        if item.isFolder {
+            return true
+        }
         guard case .app(let key) = item, let app = apps[key] else {
             return false
         }
         return !app.uiIsShared
+    }
+
+    /// The question asked before a folder is taken apart.
+    var dissolveFolderTitle: String {
+        let name = pendingFolderRemoval.flatMap { layout.folders[$0]?.name } ?? ""
+        return "zc.home.dissolveTitle %@".localizeWithFormat(name)
+    }
+
+    /// Takes the folder apart, its apps back on the Home Screen.
+    func dissolvePendingFolder() {
+        guard let id = pendingFolderRemoval else {
+            return
+        }
+        pendingFolderRemoval = nil
+        withAnimation(HomeDesign.reflow) {
+            layout.dissolveFolder(id)
+        }
+        HomeLayoutStorage.save(layout)
     }
 }

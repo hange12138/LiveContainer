@@ -33,6 +33,9 @@ struct HomeIconMenu: View {
                 Button("zc.home.renameFolder".loc, systemImage: "pencil") {
                     model.renameFolderFromMenu(id)
                 }
+                Button("zc.home.dissolveFolder".loc, systemImage: "rectangle.split.2x2") {
+                    model.requestRemoval(of: item)
+                }
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
             case .settings:
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)

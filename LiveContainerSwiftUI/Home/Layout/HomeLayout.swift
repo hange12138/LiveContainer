@@ -212,6 +212,39 @@ struct HomeLayout: Codable, Equatable, Sendable {
         return folder
     }
 
+    /// Takes a folder apart, as iOS's Ungroup does: its icons take its place
+    /// in order, and the icons after them move along, on to the next pages if
+    /// the page can't hold them.
+    mutating func dissolveFolder(_ id: String) {
+        guard let folder = folders[id] else {
+            return
+        }
+        let icon = HomeItem.folder(id)
+        folders[id] = nil
+        let items = folder.items
+        if let index = dock.firstIndex(of: icon) {
+            // The dock's icons go to the page when it's full, as an icon
+            // dropped there would.
+            dock.remove(at: index)
+            let room = max(HomeLayout.dockCapacity - dock.count, 0)
+            dock.insert(contentsOf: items.prefix(room), at: min(index, dock.count))
+            let extra = items.dropFirst(room)
+            if !extra.isEmpty {
+                pages[0].insert(contentsOf: extra, at: 0)
+            }
+        } else {
+            for page in pages.indices {
+                guard let index = pages[page].firstIndex(of: icon) else {
+                    continue
+                }
+                pages[page].remove(at: index)
+                pages[page].insert(contentsOf: items, at: min(index, pages[page].count))
+                break
+            }
+        }
+        respill()
+    }
+
     /// Removes the folders with no icons left, and their icons.
     mutating func removeEmptyFolders() {
         let empty = Set(folders.filter { $0.value.items.isEmpty }.keys)
