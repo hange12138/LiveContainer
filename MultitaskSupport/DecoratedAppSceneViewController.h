@@ -1,3 +1,5 @@
+#pragma once
+
 @import UIKit;
 #import "FoundationPrivate.h"
 #import "AppSceneViewController.h"

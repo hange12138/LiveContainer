@@ -1,3 +1,5 @@
+#pragma once
+
 //
 //  AppSceneView.h
 //  LiveContainer
