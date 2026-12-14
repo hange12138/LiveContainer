@@ -630,8 +630,8 @@ extension HomeScreenModel {
     }
 
     /// Makes ready to put the dragged icon into `candidate` once it has
-    /// hovered there a moment, and opens a folder hovered over a little
-    /// longer, so the icon can go in at a place of its choosing.
+    /// hovered there a moment. A folder takes it in at its end, where it
+    /// shows on the folder's tile, without the folder opening.
     private func scheduleMerge(into candidate: HomeItem) {
         guard candidate != pendingMerge else {
             return
@@ -647,14 +647,9 @@ extension HomeScreenModel {
             withAnimation(HomeDesign.mergeHighlight) {
                 self.drag = drag
             }
-            guard case .folder(let id) = candidate else {
-                return
-            }
-            try? await Task.sleep(for: HomeDesign.folderHoverOpenDelay)
-            guard !Task.isCancelled else {
-                return
-            }
-            openFolderWithDrag(id)
+            // A folder held over doesn't open any more: the icon goes in at
+            // its end, into the next free place on the folder's tile, and the
+            // folder opens only when a drop makes a new one.
         }
     }
 
