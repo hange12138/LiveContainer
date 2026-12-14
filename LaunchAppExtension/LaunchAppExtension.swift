@@ -1,13 +1,3 @@
-//
-//  LaunchAppExtension.swift
-//  LaunchAppExtension
-//
-//  Created by s s on 2026/1/23.
-//
-
-import AppIntents
-import ExtensionFoundation
-
-@main
-struct LaunchAppExtension: AppIntentsExtension {
-}
+// zc base: superseded by LaunchAppExtensionExtension.swift, empty shell
+// (snapshot cannot delete; two @main types fail the build).
+import Foundation

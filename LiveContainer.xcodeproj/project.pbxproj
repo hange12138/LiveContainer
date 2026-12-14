@@ -13,6 +13,7 @@
 		174140BA2D9C0F9100F3F928 /* TestJITLess.dylib in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 174140AD2D9C0F4100F3F928 /* TestJITLess.dylib */; };
 		174140D62D9C176F00F3F928 /* libarchive.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 174140D52D9C176700F3F928 /* libarchive.tbd */; };
 		AA11AA11AA11AA11AA11AA04 /* OpenSSL in Frameworks */ = {isa = PBXBuildFile; productRef = AA11AA11AA11AA11AA11AA02 /* OpenSSL */; };
+		17FCB2D22F1B26B90070E560 /* SwiftASN1 in Frameworks */ = {isa = PBXBuildFile; productRef = 17FCB2D12F1B26B90070E560 /* SwiftASN1 */; };
 		AA11AA11AA11AA11AA11AA05 /* OpenSSL in Frameworks */ = {isa = PBXBuildFile; productRef = AA11AA11AA11AA11AA11AA03 /* OpenSSL */; };
 		17CAE6262F230548008B1977 /* LiveContainerShared.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E1292BD62DCA3B660065E12D /* LiveContainerShared.framework */; };
 		17CAED2C2F234814008B1977 /* LaunchAppExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 17CAE6172F230449008B1977 /* LaunchAppExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -270,6 +271,33 @@
 			);
 			target = 17413FB42D9C0BAE00F3F928 /* LiveContainerSwiftUI */;
 		};
+		AA6700012E00000100ABCDEF /* PBXFileSystemSynchronizedBuildFileExceptionSet */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				"Home/AppAccent.swift",
+				"Home/Adapters/AppLaunchCoordinator.swift",
+				"Home/Adapters/HomeAdapters.swift",
+				"Settings/Components/SettingsAdapters.swift",
+				"Views/LCTabView.swift",
+				"Views/AppList/LCAppListView.swift",
+				"Views/Settings/LCSettingsView.swift",
+				"MultitaskSupport/AppSceneViewController.m",
+				"MultitaskSupport/DecoratedAppSceneViewController.m",
+				"MultitaskSupport/LCStatusBarManager.m",
+				"MultitaskSupport/MultitaskAppWindow.swift",
+				"MultitaskSupport/MultitaskDockView.swift",
+				"MultitaskSupport/MultitaskManager.swift",
+				"MultitaskSupport/PiPManager.m",
+				"MultitaskSupport/ResizeHandleView.m",
+				"MultitaskSupport/UIKitHooks.m",
+				"MultitaskSupport/VirtualWindowsHostView.m",
+				"MultitaskSupport/AppSceneViewController.h",
+				"MultitaskSupport/DecoratedAppSceneViewController.h",
+				"MultitaskSupport/ResizeHandleView.h",
+				"MultitaskSupport/VirtualWindowsHostView.h",
+			);
+			target = 17413FB42D9C0BAE00F3F928 /* LiveContainerSwiftUI */;
+		};
 /* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet section */
@@ -298,7 +326,7 @@
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		172CA8992D9D72C300CF6989 /* Resources */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (172CA8BD2D9D74B700CF6989 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, 172CA8C32D9D76AD00CF6989 /* PBXFileSystemSynchronizedGroupBuildPhaseMembershipExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = Resources; sourceTree = "<group>"; };
-		17413FB62D9C0BAE00F3F928 /* LiveContainerSwiftUI */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = LiveContainerSwiftUI; sourceTree = "<group>"; };
+		17413FB62D9C0BAE00F3F928 /* LiveContainerSwiftUI */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (AA6700012E00000100ABCDEF /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = LiveContainerSwiftUI; sourceTree = "<group>"; };
 		174140162D9C0C1B00F3F928 /* TweakLoader */ = {isa = PBXFileSystemSynchronizedRootGroup; exceptions = (174140F52D9C1C9B00F3F928 /* PBXFileSystemSynchronizedBuildFileExceptionSet */, ); explicitFileTypes = {}; explicitFolders = (); path = TweakLoader; sourceTree = "<group>"; };
 		174140552D9C0D6D00F3F928 /* ZSign */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = ZSign; sourceTree = "<group>"; };
 		174140AE2D9C0F4100F3F928 /* TestJITLess */ = {isa = PBXFileSystemSynchronizedRootGroup; explicitFileTypes = {}; explicitFolders = (); path = TestJITLess; sourceTree = "<group>"; };
@@ -317,6 +345,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				E1946AD83041BFF8005CBEDD /* IOKit.framework in Frameworks */,
+				17FCB2D22F1B26B90070E560 /* SwiftASN1 in Frameworks */,
 				E16D95752E1CD2B90068EB63 /* LiveContainerShared.framework in Frameworks */,
 				174140D62D9C176F00F3F928 /* libarchive.tbd in Frameworks */,
 			);
@@ -519,6 +548,7 @@
 			);
 			name = LiveContainerSwiftUI;
 			packageProductDependencies = (
+				17FCB2D12F1B26B90070E560 /* SwiftASN1 */,
 			);
 			productName = LiveContainerSwiftUI;
 			productReference = 17413FB52D9C0BAE00F3F928 /* LiveContainerSwiftUI.framework */;
@@ -799,6 +829,7 @@
 			mainGroup = 17DCE9942C7067EC00731D42;
 			packageReferences = (
 				AA11AA11AA11AA11AA11AA01 /* XCRemoteSwiftPackageReference "OpenSSL" */,
+				17FCB2D02F1B26B90070E560 /* XCRemoteSwiftPackageReference "swift-asn1" */,
 			);
 			preferredProjectObjectVersion = 56;
 			productRefGroup = 17DCE99E2C7067EC00731D42 /* Products */;
@@ -1905,6 +1936,14 @@
 				revision = 623c84da314e85363236507ca38a4bde65df21c3;
 			};
 		};
+		17FCB2D02F1B26B90070E560 /* XCRemoteSwiftPackageReference "swift-asn1" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/apple/swift-asn1.git";
+			requirement = {
+				kind = exactVersion;
+				version = 1.6.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -1917,6 +1956,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = AA11AA11AA11AA11AA11AA01 /* XCRemoteSwiftPackageReference "OpenSSL" */;
 			productName = OpenSSL;
+		};
+		17FCB2D12F1B26B90070E560 /* SwiftASN1 */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 17FCB2D02F1B26B90070E560 /* XCRemoteSwiftPackageReference "swift-asn1" */;
+			productName = SwiftASN1;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
