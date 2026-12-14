@@ -312,6 +312,8 @@ extension HomeWidgetKind {
         switch self {
         case .calendar:
             Color(red: 239 / 255, green: 82 / 255, blue: 74 / 255)
+        case .clock:
+            Color.black
         case .news:
             Color(red: 250 / 255, green: 45 / 255, blue: 85 / 255)
         case .maps, .photos, .reminders:
