@@ -19,7 +19,7 @@ struct HomePresentations: ViewModifier {
         @Bindable var model = model
 
         content
-            .modifier(HomeScreenPresentation(model: model))
+            .modifier(HomeScreenPresentation(model: model, zoomNamespace: zoomNamespace))
             .alert(
                 model.removalTitle,
                 isPresented: Binding<Bool>.isPresented(for: $model.pendingRemoval),

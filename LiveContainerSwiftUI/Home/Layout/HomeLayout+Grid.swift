@@ -155,7 +155,7 @@ extension HomeLayout {
 
         var built: [HomeItem] = []
         for entry in entries {
-            built = padded(built, to: entry.place, onPage: targetPage, of: cleared, on: metrics)
+            built = padded(built, to: entry.place, landing: entry.item, onPage: targetPage, of: cleared, on: metrics)
             built.append(entry.item)
         }
         for extra in extras {
@@ -181,13 +181,13 @@ extension HomeLayout {
 
     /// `items` with empty places after them until the icon that comes next
     /// would land at `place` or past it, on the page `layout` lays out.
-    private func padded(_ items: [HomeItem], to place: Int, onPage page: Int,
+    private func padded(_ items: [HomeItem], to place: Int, landing item: HomeItem, onPage page: Int,
                         of layout: HomeLayout, on metrics: HomeMetrics) -> [HomeItem] {
         var padded = items
         // A whole page of gaps at most: past that the page is full, and the
         // icons after it go on to the next one.
         for _ in 0..<HomePageGrid.maximumPlaces {
-            guard let landed = landing(of: nil, after: padded, onPage: page, of: layout, on: metrics) else {
+            guard let landed = landing(of: item, after: padded, onPage: page, of: layout, on: metrics) else {
                 return padded
             }
             if landed >= place {

@@ -7,9 +7,9 @@ import Foundation
 
 /// Where a page's icons and widgets sit in its grid, as iOS fills a page:
 /// each in turn at the first place it fits, from the top left, an app in one
-/// place and a widget in a block of them that starts on an even column. A
-/// page without widgets fills its places in order, its nth icon in the nth
-/// place, so only pages with widgets lay out differently.
+/// place and a widget in a block of them. A page without widgets fills its
+/// places in order, its nth icon in the nth place, so only pages with widgets
+/// lay out differently.
 struct HomePageGrid: Equatable, Sendable {
     /// The most places a page can have, on any screen: a bound for the loops
     /// that fill a page's gaps.
@@ -41,12 +41,6 @@ struct HomePageGrid: Equatable, Sendable {
                 let column = place % columns
                 let row = place / columns
                 guard column + span.columns <= columns, row + span.rows <= rows else {
-                    continue
-                }
-                // Blocks start on an even column, as iOS keeps its widgets
-                // and large folders in pairs, unless they take three places,
-                // which start anywhere they fit.
-                if span.columns > 1, span.columns % 2 == 0, column % 2 != 0 {
                     continue
                 }
                 let isFree = (0..<span.rows).allSatisfy { down in

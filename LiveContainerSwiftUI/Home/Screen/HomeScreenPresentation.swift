@@ -5,27 +5,32 @@
 
 import SwiftUI
 
-/// Opens Settings or an app's settings over the Home Screen. It grows out of
-/// its icon and covers the Home Screen, the way an app opens on iOS, and it
-/// goes back into its icon when closed. It's drawn over the Home Screen inside
-/// its own window rather than presented in one of its own, so the zoom scales
-/// the screen coming up and nothing else: the wallpaper stays where it is, and
-/// so do the icons behind it. The iPhone on iOS 17 has no zoom to hand, and
-/// sets the screen down as a sheet as it always has.
+/// Opens Settings or an app's settings over the Home Screen. On iOS 18 and
+/// later the screen zooms out of its icon and covers the Home Screen, the way
+/// an app opens, and swiping down closes it again. iOS 17 opens it as a sheet
+/// on iPhone. On an iPad, iOS 17's sheet would be a narrow card too small for
+/// Settings' sidebar, so there it covers the Home Screen too, without the zoom.
 struct HomeScreenPresentation: ViewModifier {
     @Bindable var model: HomeScreenModel
+    /// The namespace the icons are marked in as zoom sources.
+    let zoomNamespace: Namespace.ID
 
     func body(content: Content) -> some View {
-        if HomeScreenPresentation.coversHomeScreen {
-            content.overlay {
-                if let screen = model.presentedScreen {
-                    HomeScreenCover(screen: screen)
-                        .id(screen.id)
-                        .zIndex(1)
-                }
+        if #available(iOS 18.0, *) {
+            // The zoom transition scales whatever it leaves behind as well,
+            // wallpaper included, so the Home Screen hands its wallpaper to
+            // another window while a screen covers it (HomeWallpaperWindow),
+            // and this zoom moves only the icons and the dock.
+            content.fullScreenCover(item: $model.presentedScreen, onDismiss: model.presentedScreenDidClose) { screen in
+                HomePresentedScreenView(screen: screen)
+                    .navigationTransition(.zoom(sourceID: screen.id, in: zoomNamespace))
+            }
+        } else if SharedModel.isPhone {
+            content.sheet(item: $model.presentedScreen, onDismiss: model.presentedScreenDidClose) { screen in
+                HomePresentedScreenView(screen: screen)
             }
         } else {
-            content.sheet(item: $model.presentedScreen, onDismiss: model.presentedScreenDidClose) { screen in
+            content.fullScreenCover(item: $model.presentedScreen, onDismiss: model.presentedScreenDidClose) { screen in
                 HomePresentedScreenView(screen: screen)
             }
         }

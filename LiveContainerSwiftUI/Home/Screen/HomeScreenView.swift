@@ -19,13 +19,15 @@ struct HomeScreenView: View {
     @Namespace private var zoomNamespace
 
     var body: some View {
-        // The wallpaper is drawn under the Home Screen and stays where it is,
-        // whatever opens over it: a screen opened over the Home Screen grows
-        // out of its icon on top of this view rather than in a window of its
-        // own, so nothing here is scaled with it.
+        // The wallpaper is drawn at the bottom of the window, of which the
+        // Home Screen draws only the dimming and the blur over it: a screen
+        // opened over the Home Screen zooms with the system's zoom, which
+        // scales the view it opens out of. The wallpaper isn't in that view,
+        // so it stays where it is, as it does on iOS.
         homeScreen
             .background {
-                HomeWallpaperImage()
+                HomeWallpaperOverlay()
+                HomeWallpaperLayerHost()
             }
     }
 

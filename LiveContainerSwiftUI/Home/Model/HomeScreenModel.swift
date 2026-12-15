@@ -112,9 +112,6 @@ final class HomeScreenModel {
 
     /// The screen open over the Home Screen, such as Settings.
     var presentedScreen: HomePresentedScreen?
-    /// Whether the screen over the Home Screen is on its way back into its
-    /// icon, which the screen itself runs before it goes.
-    var isClosingScreen = false
     /// Whether a screen covers the Home Screen completely, from the moment it
     /// opens until it has closed. The status bar then follows that screen's
     /// appearance instead of the Home Screen's dark one.
@@ -340,7 +337,7 @@ final class HomeScreenModel {
     /// Ends edit mode, closes search and closes the screen open over the Home
     /// Screen, so it shows what a link just started, such as an install.
     func showHomeScreen() {
-        closeScreen()
+        presentedScreen = nil
         if isSearching {
             closeSearch()
         }

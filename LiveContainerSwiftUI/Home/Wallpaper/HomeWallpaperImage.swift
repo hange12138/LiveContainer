@@ -5,6 +5,39 @@
 
 import SwiftUI
 
+/// What goes over the wallpaper the Home Screen shows behind everything, once
+/// the wallpaper itself is drawn at the bottom of the window
+/// (HomeWallpaperLayer): the photo's dimming in Dark Mode, and the blurred
+/// copy that fades in as search comes in on iPhone. The sharp photo is left to
+/// the window, so the zoom that opens a screen never scales it.
+struct HomeWallpaperOverlay: View {
+    @Environment(WallpaperStore.self) private var wallpaper
+    @Environment(SystemAppearance.self) private var system
+    @Environment(HomeScreenModel.self) private var model
+
+    var body: some View {
+        let isDimmed = wallpaper.isCustom && wallpaper.dimsInDarkMode && system.isDark
+
+        Color.clear
+            .overlay {
+                if let blurred = wallpaper.blurredImage {
+                    Image(uiImage: blurred)
+                        .resizable()
+                        .scaledToFill()
+                        .opacity(model.searchBackdropPresence)
+                }
+
+                Color.black
+                    .opacity(isDimmed ? HomeDesign.wallpaperDimming : 0)
+            }
+            .clipped()
+            .animation(HomeDesign.modeChange, value: model.isSearching)
+            .animation(HomeDesign.modeChange, value: isDimmed)
+            .ignoresSafeArea()
+            .accessibilityHidden(true)
+    }
+}
+
 /// What the Home Screen shows behind everything: its wallpaper filling the
 /// screen, on black until it has loaded. While Dark Mode is on a photo is
 /// dimmed, unless that's turned off. As search comes in on iPhone, the

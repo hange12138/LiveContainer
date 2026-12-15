@@ -534,10 +534,4 @@ enum HomeDesign {
     static let modeChange = Animation.spring(duration: 0.3)
     /// A tapped app zooming open before zContainer turns into it.
     static let launchZoom = Animation.easeIn(duration: 0.26)
-    /// A screen opening over the Home Screen grows out of its icon like an app
-    /// does, and goes back into it a touch quicker, as iOS closes one.
-    static let screenGrowth = Animation.spring(duration: 0.5, bounce: 0.08)
-    static let screenShrink = Animation.spring(duration: 0.38, bounce: 0)
-    /// The same without the growth, when Reduce Motion is on.
-    static let screenFade = Animation.easeInOut(duration: 0.22)
 }

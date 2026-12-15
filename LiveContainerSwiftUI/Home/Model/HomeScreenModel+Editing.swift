@@ -125,7 +125,17 @@ extension HomeScreenModel {
             scheduleMerge(into: candidate)
         } else {
             cancelMerge()
-            scheduleReflow(to: dropSlot(at: center, metrics: metrics))
+            let target = dropSlot(at: center, metrics: metrics)
+            // On a page the icon takes the place under the finger at once, so
+            // the page never packs itself in order on the way to a place put
+            // down by hand. The dock and other pages still wait a moment.
+            if case .page = target {
+                if target != drag?.target {
+                    move(to: target)
+                }
+            } else {
+                scheduleReflow(to: target)
+            }
         }
         updatePageTurn(at: finger, metrics: metrics)
     }
@@ -144,9 +154,10 @@ extension HomeScreenModel {
         }
         drag.place = place
         self.drag = drag
-        // Already over the page it's going to: the icon takes its place now,
-        // rather than after the wait that packing the page in order needed.
-        if pendingTarget == drag.target, mergeTask == nil {
+        // The icon takes the new place now, rather than after a wait: the
+        // page shows where it would go at every place it crosses, and the
+        // drop is the same layout, so nothing moves twice.
+        if case .page = drag.target, mergeTask == nil, pendingMerge == nil {
             move(to: drag.target)
         }
     }
@@ -643,6 +654,7 @@ extension HomeScreenModel {
         guard var drag else {
             return
         }
+        pendingTarget = target
         drag.target = target
         drag.preview = placedPreview(of: drag, at: target) ?? layout.moving(drag.item, with: drag.extras, to: target)
         withAnimation(HomeDesign.reflow) {

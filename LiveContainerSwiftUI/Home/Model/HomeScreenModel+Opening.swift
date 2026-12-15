@@ -144,32 +144,6 @@ extension HomeScreenModel {
         presentedScreen = screen
     }
 
-    /// Closes the screen over the Home Screen the way it opened, back into its
-    /// icon. The screen runs that and calls `screenDidClose()` when it's gone,
-    /// which is what hands the Home Screen back.
-    func dismissScreen() {
-        guard presentedScreen != nil, !isClosingScreen else {
-            return
-        }
-        isClosingScreen = true
-    }
-
-    /// Closes the screen over the Home Screen at once, without the way back
-    /// into its icon, for when what it was open for is done with.
-    func closeScreen() {
-        guard presentedScreen != nil || isClosingScreen else {
-            return
-        }
-        presentedScreen = nil
-        isClosingScreen = false
-        presentedScreenDidClose()
-    }
-
-    /// Notes the screen over the Home Screen has gone back into its icon.
-    func screenDidClose() {
-        closeScreen()
-    }
-
     /// Hands the status bar back to the Home Screen once the screen over it
     /// has closed, and opens Files or the link question if the screen asked
     /// to add an app.
@@ -205,7 +179,7 @@ extension HomeScreenModel {
     /// Closes an app's settings, as the app asks before it hides itself.
     func closeAppSettings() {
         if case .appSettings = presentedScreen {
-            dismissScreen()
+            presentedScreen = nil
         }
     }
 
@@ -306,7 +280,7 @@ extension HomeScreenModel {
     /// open over the Home Screen, where the new app shows as it installs.
     func addApp(_ addition: HomeAddition) {
         pendingAddition = addition
-        closeScreen()
+        presentedScreen = nil
     }
 
     /// Opens Files to pick an IPA, from the add button in edit mode.
