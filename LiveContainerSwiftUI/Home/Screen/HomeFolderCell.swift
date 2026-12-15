@@ -104,6 +104,9 @@ struct HomeFolderCell: View {
         /// How solid it shows: the icons a large folder has no place for fade
         /// out as it grows.
         var opacity: Double = 1
+        /// Whether this icon has no place on the tile and is fading away, so
+        /// it shows under the ones that do.
+        var isLeaving = false
         var id: String {
             item.id
         }
@@ -267,6 +270,9 @@ struct HomeFolderCell: View {
                         }
                     }
                     .opacity(icon.opacity)
+                    // An icon on its way into the last place passes under the
+                    // icons that place shows, rather than over them.
+                    .zIndex(icon.isLeaving ? -1 : 0)
                     .offset(x: icon.rect.minX, y: icon.rect.minY)
                     // Each icon springs to the place it takes at the size the
                     // tile has, as a folder's icons do when it opens or
@@ -287,7 +293,7 @@ struct HomeFolderCell: View {
     /// the tile as the corner is dragged, so the folder's icons rearrange as
     /// it grows and shrinks.
     private var drawnItems: [DrawnIcon] {
-        let items = Array((folder?.items ?? []).prefix(HomeFolder.iconsPerPage))
+        let items = Array((folder?.items ?? []).prefix(HomeFolder.tileIcons))
         guard !items.isEmpty else {
             return []
         }
@@ -298,8 +304,8 @@ struct HomeFolderCell: View {
         // The places the tile holds at the shape it is, from the same table
         // the zoom that opens it uses, so its icons leave and come back to
         // the places they were showing in.
-        let places = HomeFolderPlaces(shape: shown.shape, style: folder?.layoutStyle ?? .four, tileSize: tileSize)
-            .places(count: items.count)
+        let table = HomeFolderPlaces(shape: shown.shape, style: folder?.layoutStyle ?? .four, tileSize: tileSize)
+        let places = table.places(count: items.count)
         var drawn: [DrawnIcon] = []
 
         for (index, item) in items.enumerated() {
@@ -317,13 +323,13 @@ struct HomeFolderCell: View {
                 // as the tile grows, and fades out there rather than where it
                 // started, so it reads as joining the cluster; shrinking, it
                 // comes back out of it.
-                let table = HomeFolderPlaces(shape: shown.shape, style: folder?.layoutStyle ?? .four, tileSize: tileSize)
                 let target = table.overflowRect(at: index, among: places) ?? from
                 drawn.append(DrawnIcon(
                     item: item,
                     rect: mix(from, target, progress),
                     opensFolder: true,
-                    opacity: max(1 - progress * 1.6, 0)
+                    opacity: max(1 - progress * 1.6, 0),
+                    isLeaving: true
                 ))
             }
         }

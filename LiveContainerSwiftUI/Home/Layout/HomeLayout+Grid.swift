@@ -183,8 +183,11 @@ extension HomeLayout {
     }
 
     /// Whether the icon being dropped, at `center`, is over the icon at
-    /// `place`: over its frame, which is four icons' for a large folder or a
-    /// widget, and a little looser at the edges than the icon itself.
+    /// `place`: its own frame, an icon wide, reaching into the places beside
+    /// it, so that carrying an icon next to another, or onto a widget or a
+    /// large folder, makes that one give way as it does on iOS. A drop that
+    /// touches the other icon at all counts, not only one that lands on its
+    /// middle.
     private func isOver(_ item: HomeItem, place: Int, at center: CGPoint, of layout: HomeLayout,
                         onPage page: Int, on metrics: HomeMetrics) -> Bool {
         let pageMetrics = layout.metrics(forPage: page, on: metrics)
@@ -195,7 +198,11 @@ extension HomeLayout {
         } else {
             frame = pageMetrics.iconFrame(around: pageMetrics.iconCenter(at: place))
         }
-        return frame.insetBy(dx: -HomeDesign.grabSlop, dy: -HomeDesign.grabSlop).contains(center)
+        let lifted = pageMetrics.iconFrame(around: center)
+        // A widget or a large folder gives way a little less eagerly than an
+        // icon, so that passing one doesn't shove it around.
+        let slack = frame.width > lifted.width * 1.5 ? 0.0 : HomeDesign.grabSlop
+        return frame.insetBy(dx: -slack, dy: -slack).intersects(lifted)
     }
 
     /// The free place nearest `place` on a page of `capacity` places, out of

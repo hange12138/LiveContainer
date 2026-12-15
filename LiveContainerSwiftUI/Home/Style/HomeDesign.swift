@@ -243,7 +243,7 @@ enum HomeDesign {
     /// How far past an icon's edge a dragged icon counts as over it: the
     /// places between icons are wider than the icons themselves, and an icon
     /// put down in one of them shouldn't make its neighbours move.
-    static let grabSlop = 0.0
+    static let grabSlop = 8.0
     /// How long a long-press menu takes to close, which Edit Home Screen waits
     /// out before the icons start to jiggle.
     static let menuCloseDuration = Duration.milliseconds(400)

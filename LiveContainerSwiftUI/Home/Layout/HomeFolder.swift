@@ -104,6 +104,10 @@ extension HomeFolderStyle: Codable {
 struct HomeFolder: Codable, Equatable, Sendable {
     /// How many icons fit on one of a folder's pages: three rows of three.
     static let iconsPerPage = 9
+    /// How many icons a folder's tile draws: a nine's eight places, and the
+    /// four of its cluster, so the icons past the ninth show gathered in the
+    /// cluster rather than going missing.
+    static let tileIcons = 12
 
     /// The name under the folder's icon and above it when it opens.
     var name: String

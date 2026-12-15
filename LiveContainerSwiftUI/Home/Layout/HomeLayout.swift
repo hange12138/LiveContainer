@@ -246,6 +246,15 @@ struct HomeLayout: Codable, Equatable, Sendable {
         respill()
     }
 
+    /// Takes apart every folder left holding a single icon: a folder of one
+    /// isn't a folder, so the icon comes back out onto the page where the
+    /// folder was, as iOS does once the second to last icon leaves.
+    mutating func dissolveSingleIconFolders() {
+        for (id, folder) in folders where folder.items.count == 1 {
+            dissolveFolder(id)
+        }
+    }
+
     /// Removes the folders with no icons left, and their icons.
     mutating func removeEmptyFolders() {
         let empty = Set(folders.filter { $0.value.items.isEmpty }.keys)
@@ -432,6 +441,9 @@ struct HomeLayout: Codable, Equatable, Sendable {
         }
 
         removeEmptyPages()
+        // A folder left holding one icon, as after an app inside it is gone,
+        // isn't a folder any more.
+        dissolveSingleIconFolders()
         if !placed.contains(.settings) {
             if dock.count < Self.dockCapacity {
                 dock.append(.settings)

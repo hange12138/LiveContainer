@@ -85,10 +85,18 @@ struct HomeFolderResize: Equatable {
         default:
             wanted = .large
         }
+        // The tile grows out of the corner it was picked up at, one side
+        // following the finger and the other only once it has gone far
+        // enough: it never jumps between four fixed frames, so growing and
+        // shrinking keep its top left where it was instead of walking down
+        // or up the page.
+        let largest = frames[.large] ?? frame
+        let width = min(max(finger.x - origin.x, iconSize), largest.width)
+        let height = min(max(finger.y - origin.y, iconSize), largest.height)
+        frame = CGRect(origin: origin, size: CGSize(width: width, height: height))
         // A page with no room for a shape keeps the one it has.
-        if let frame = frames[wanted] {
+        if frames[wanted] != nil {
             shape = wanted
-            self.frame = frame
         }
         let large = frames[.large] ?? frame
         let overX = max(finger.x - origin.x - large.width, 0) / max(large.width, 1)

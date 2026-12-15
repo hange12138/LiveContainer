@@ -29,6 +29,21 @@ struct HomeLiftedIcon: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
                 .transition(.identity)
+        } else if let drag = model.drag, let folder = model.largeFolder(drag.item),
+                  let size = folderSize(of: drag.item) {
+            // A folder drawn large or wide follows the finger as the tile it
+            // is, not shrunk back into an icon.
+            HomeLiftedFolderCopy(
+                item: drag.item,
+                folder: folder,
+                shape: model.layout.folders[folderID(of: drag.item) ?? ""]?.resolvedShape ?? .large,
+                size: size,
+                darkModeIcon: darkModeIcon
+            )
+            .position(model.liftedIconCenter)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .transition(.identity)
         } else if let drag = model.drag {
             ZStack(alignment: .topLeading) {
                 ForEach(drag.items, id: \.self) { item in
@@ -96,13 +111,31 @@ struct HomeLiftedIcon: View {
         return CGPoint(x: center.x + corner, y: center.y - corner)
     }
 
-    /// The size of the dragged widget or large folder, as it shows where it
-    /// was picked up, or nil for an icon.
+    /// The size of the dragged widget, taken from the widget itself rather
+    /// than from where it was: while it's dragged the page lays itself out
+    /// without it, so its old place no longer holds its frame, and a widget
+    /// read from there would vanish under the finger.
     private func widgetSize(of drag: HomeDrag) -> CGSize? {
-        guard case .page(let page, let index) = drag.origin else {
+        guard let widget = model.widget(for: drag.item) else {
             return nil
         }
-        return model.displayedLayout.itemFrame(ofPage: page, index: index, on: metrics)?.size
+        return metrics.widgetFrame(origin: 0, span: widget.size.span).size
+    }
+
+    /// The size of the dragged folder's tile, from the shape it has, for the
+    /// same reason.
+    private func folderSize(of item: HomeItem) -> CGSize? {
+        guard case .folder(let id) = item, let folder = model.layout.folders[id] else {
+            return nil
+        }
+        return metrics.widgetFrame(origin: 0, span: folder.resolvedShape.span).size
+    }
+
+    private func folderID(of item: HomeItem) -> String? {
+        guard case .folder(let id) = item else {
+            return nil
+        }
+        return id
     }
 
     private func app(for item: HomeItem) -> LCAppModel? {

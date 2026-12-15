@@ -432,6 +432,7 @@ extension HomeScreenModel {
     private func finishDrop(with dropped: HomeLayout) {
         var final = dropped
         final.removeEmptyFolders()
+        final.dissolveSingleIconFolders()
         final.trimTrailingBlanks()
         let currentPage = page ?? 0
         let emptyPagesBefore = final.pages.prefix(currentPage).count(where: \.isEmpty)

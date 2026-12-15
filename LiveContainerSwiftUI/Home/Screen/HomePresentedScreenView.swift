@@ -44,6 +44,10 @@ struct HomePresentedScreenView: View {
                     .onGeometryChange(for: CGSize.self, of: { $0.size }, action: sizeChanged)
             }
         }
+        // Opaque, in the appearance the system is in: a screen sliding back
+        // over the Home Screen is translucent otherwise, and the dark Home
+        // Screen underneath makes it look like it turned dark on the way.
+        .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .environment(\.presentedScreenSize, size)
         // A screen presented over the Home Screen doesn't keep the tint given
         // the window's root, so it's given again: Zeus's pink, switches too.
