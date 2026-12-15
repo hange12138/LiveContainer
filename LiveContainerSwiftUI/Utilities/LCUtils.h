@@ -30,6 +30,10 @@ uint32_t dyld_get_sdk_version(const struct mach_header* mh);
 + (NSString *)getVersionInfo;
 + (NSString *)liveProcessBundleIdentifier;
 + (NSData*)bookmarkForURL:(NSURL*) url;
+
++ (BOOL)isAppGroupAltStoreLike;
++ (NSURL *)archiveIPAWithBundleName:(NSString *)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error;
+
 @end
 
 @interface LCP12CertHelper : NSObject

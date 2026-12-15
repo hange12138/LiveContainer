@@ -58,6 +58,19 @@ struct AdvancedSettingsView: View {
                 Text("lc.keepAlive.desc".loc)
             }
 
+            if sharedModel.multiLCStatus != 2 {
+                Section {
+                    NavigationLink {
+                        LCMultiLCManagementView()
+                            .settingsPageMargins()
+                    } label: {
+                        Text("lc.settings.multiLC".loc)
+                    }
+                } footer: {
+                    Text("lc.settings.multiLCDesc".loc)
+                }
+            }
+
             Section {
                 NavigationLink {
                     JITSettingsView()

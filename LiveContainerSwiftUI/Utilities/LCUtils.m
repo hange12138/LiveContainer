@@ -250,4 +250,169 @@
 }
 
 
+
+#pragma mark - Multiple LiveContainers
+
++ (BOOL)isAppGroupAltStoreLike {
+    NSString *groupID = LCSharedUtils.appGroupID;
+    return [groupID containsString:@"SideStore"] || [groupID containsString:@"AltStore"];
+}
+
++ (NSURL *)archiveIPAWithBundleName:(NSString*)newBundleName includingExtraInfoDict:(NSDictionary *)extraInfoDict error:(NSError **)error {
+    if (*error) return nil;
+
+    NSFileManager *manager = NSFileManager.defaultManager;
+    NSURL *bundlePath = NSBundle.mainBundle.bundleURL;
+
+    NSURL *tmpPath = manager.temporaryDirectory;
+
+    NSURL *tmpPayloadPath = [tmpPath URLByAppendingPathComponent:@"LiveContainer2/Payload"];
+    [manager removeItemAtURL:tmpPayloadPath error:nil];
+    [manager createDirectoryAtURL:tmpPayloadPath withIntermediateDirectories:YES attributes:nil error:error];
+    if (*error) return nil;
+    
+    NSURL *tmpIPAPath = [tmpPath URLByAppendingPathComponent:[NSString stringWithFormat:@"%@.ipa", newBundleName]];
+    
+
+    [manager copyItemAtURL:bundlePath toURL:[tmpPayloadPath URLByAppendingPathComponent:@"App.app"] error:error];
+    if (*error) return nil;
+    
+    NSURL *infoPath = [tmpPayloadPath URLByAppendingPathComponent:@"App.app/Info.plist"];
+    NSMutableDictionary *infoDict = [NSMutableDictionary dictionaryWithContentsOfURL:infoPath];
+    if (!infoDict) return nil;
+
+    infoDict[@"CFBundleDisplayName"] = newBundleName;
+    infoDict[@"CFBundleName"] = newBundleName;
+    infoDict[@"CFBundleIdentifier"] = [NSString stringWithFormat:@"com.kdt.%@", newBundleName];
+    infoDict[@"CFBundleURLTypes"][0][@"CFBundleURLSchemes"][0] = [newBundleName lowercaseString];
+    while([infoDict[@"CFBundleURLTypes"] count] > 1) {
+        [infoDict[@"CFBundleURLTypes"] removeLastObject];
+    }
+    [infoDict removeObjectForKey:@"UTExportedTypeDeclarations"];
+    infoDict[@"CFBundleIconName"] = @"AppIcon";
+    if (infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
+        infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIcon";
+    }
+    infoDict[@"CFBundleIcons"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIcon60x60";
+    
+    if (infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"]) {
+        infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconName"] = @"AppIcon";
+    }
+    infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][0] = @"AppIcon60x60";
+    infoDict[@"CFBundleIcons~ipad"][@"CFBundlePrimaryIcon"][@"CFBundleIconFiles"][1] = @"AppIcon76x76";
+    [infoDict addEntriesFromDictionary:extraInfoDict];
+    
+    // reset a executable name so they don't look the same on the log
+    NSURL* appBundlePath = [tmpPayloadPath URLByAppendingPathComponent:@"App.app"];
+    
+    NSURL* execFromPath = [appBundlePath URLByAppendingPathComponent:infoDict[@"CFBundleExecutable"]];
+    infoDict[@"CFBundleExecutable"] = newBundleName;
+    NSURL* execToPath = [appBundlePath URLByAppendingPathComponent:infoDict[@"CFBundleExecutable"]];
+    
+    // MARK: patch main executable
+    // we remove the teamId after app group id so it can be correctly signed by AltSign.
+    NSString* entitlementXML = getExecutableEntitlementXML(NSBundle.mainBundle.executablePath);
+    NSData *plistData = [entitlementXML dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableDictionary *dict = [NSPropertyListSerialization propertyListWithData:plistData
+                                                                          options:NSPropertyListMutableContainers
+                                                                           format:nil
+                                                                            error:error];
+    if(*error) {
+        return nil;
+    }
+    
+    NSString* teamId = dict[@"com.apple.developer.team-identifier"];
+    if(![teamId isKindOfClass:NSString.class]) {
+        *error = [NSError errorWithDomain:@"archiveIPAWithBundleName" code:-1 userInfo:@{NSLocalizedDescriptionKey:@"com.apple.developer.team-identifier is not a string!"}];
+        return nil;
+    }
+    infoDict[@"PrimaryLiveContainerTeamId"] = teamId;
+    NSArray* appGroupsToFind = @[
+        @"group.com.SideStore.SideStore",
+        @"group.com.rileytestut.AltStore",
+    ];
+    
+    // remove the team id prefix in app group id added by SideStore/AltStore
+    for(NSString* appGroup in appGroupsToFind) {
+        NSUInteger appGroupCount = [dict[@"com.apple.security.application-groups"] count];
+        for(int i = 0; i < appGroupCount; ++i) {
+            NSString* targetAppGroup = [NSString stringWithFormat:@"%@.%@", appGroup, teamId];
+            if([dict[@"com.apple.security.application-groups"][i] isEqualToString:targetAppGroup]) {
+                dict[@"com.apple.security.application-groups"][i] = appGroup;
+            }
+        }
+    }
+    
+    // set correct application-identifier
+    dict[@"application-identifier"] = [NSString stringWithFormat:@"%@.%@", teamId, infoDict[@"CFBundleIdentifier"]];
+    
+    // For TrollStore
+    NSString* containerId = dict[@"com.apple.private.security.container-required"];
+    if(containerId) {
+        dict[@"com.apple.private.security.container-required"] = infoDict[@"CFBundleIdentifier"];
+    }
+    
+    
+    // We have to change executable's UUID so iOS won't consider 2 executables the same
+    NSString* errorChangeUUID = LCParseMachO([execFromPath.path UTF8String], false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr) {
+        LCChangeMachOUUID(header);
+    });
+    if (errorChangeUUID) {
+        NSMutableDictionary* details = [NSMutableDictionary dictionary];
+        [details setValue:errorChangeUUID forKey:NSLocalizedDescriptionKey];
+        // populate the error object with the details
+        *error = [NSError errorWithDomain:@"world" code:200 userInfo:details];
+        NSLog(@"[LC] %@", errorChangeUUID);
+        return nil;
+    }
+    
+    NSData* newEntitlementData = [NSPropertyListSerialization dataWithPropertyList:dict format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
+    if (!newEntitlementData) return nil;
+
+    BOOL adhocSignSuccess = [ZSigner adhocSignMachOAtPath:execFromPath.path bundleId:infoDict[@"CFBundleIdentifier"] entitlementData:newEntitlementData];
+    if (!adhocSignSuccess) {
+        *error = [NSError errorWithDomain:@"archiveIPAWithBundleName" code:-1 userInfo:@{NSLocalizedDescriptionKey:@"Failed to adhoc sign main executable!"}];
+        return nil;
+    }
+    
+    // MARK: archive bundle
+    
+    [manager moveItemAtURL:execFromPath toURL:execToPath error:error];
+    if (*error) {
+        NSLog(@"[LC] %@", *error);
+        return nil;
+    }
+    
+    // we don't care about errors when removing unnecessary files. errors occur probably because the file does not exist
+    // we remove the extension and all sidestore stuff
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"PlugIns"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStoreSupport.framework"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStore.framework"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Intents.intentdefinition"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"ViewApp.intentdefinition"] error:nil];
+    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Metadata.appintents"] error:nil];
+    [infoDict removeObjectForKey:@"INIntentsSupported"];
+    [infoDict removeObjectForKey:@"NSUserActivityTypes"];
+    
+    [infoDict writeToURL:infoPath error:error];
+    
+    dlopen("/System/Library/PrivateFrameworks/PassKitCore.framework/PassKitCore", RTLD_GLOBAL);
+    NSData *zipData = [[NSClassFromString(@"PKZipArchiver") new] zippedDataForURL:tmpPayloadPath.URLByDeletingLastPathComponent];
+    if (!zipData) return nil;
+
+    [manager removeItemAtURL:tmpPayloadPath error:error];
+    if (*error) return nil;
+    
+    if([manager fileExistsAtPath:tmpIPAPath.path]) {
+        [manager removeItemAtURL:tmpIPAPath error:error];
+        if (*error) return nil;
+    }
+
+    [zipData writeToURL:tmpIPAPath options:0 error:error];
+    if (*error) return nil;
+
+    return tmpIPAPath;
+}
+
 @end
