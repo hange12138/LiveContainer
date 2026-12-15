@@ -56,7 +56,7 @@ struct HomeIconCell: View {
     private var icon: some View {
         let isMergeTarget = !isRecent && model.drag?.mergeTarget == item
 
-        Button(action: open) {
+        return Button(action: open) {
             HomeIconContent(
                 item: item,
                 app: app,
