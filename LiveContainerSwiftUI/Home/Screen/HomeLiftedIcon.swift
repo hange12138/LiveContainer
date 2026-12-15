@@ -38,6 +38,7 @@ struct HomeLiftedIcon: View {
                 folder: folder,
                 shape: model.layout.folders[folderID(of: drag.item) ?? ""]?.resolvedShape ?? .large,
                 size: size,
+                title: model.title(of: drag.item),
                 darkModeIcon: darkModeIcon
             )
             .position(model.liftedIconCenter)

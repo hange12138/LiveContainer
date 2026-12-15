@@ -98,8 +98,16 @@ extension HomeScreenModel {
             guard folderResize?.isSettling == true else {
                 return
             }
-            folderResize = nil
-            folderResizePreview = nil
+            // The tile has come to rest exactly on the icon. Let the resize go
+            // without an animation: inside one, handing the large tile cell
+            // back to the icon cell replayed their insertion transitions, so
+            // the folder's icons and badge popped larger for a frame.
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                folderResize = nil
+                folderResizePreview = nil
+            }
         }
     }
 

@@ -18,12 +18,22 @@ struct HomeLiftedFolderCopy: View {
     let shape: HomeFolderShape
     /// The tile's size on the page.
     let size: CGSize
+    /// The folder's name, which fades with the lift exactly as an app icon's
+    /// does rather than vanishing the instant it is picked up.
+    var title: String = ""
     /// Whether the icons show in their dark versions.
     let darkModeIcon: Bool
 
+    @Environment(HomeScreenModel.self) private var model
     @State private var isRaised = false
 
     var body: some View {
+        // Same raised/dropped state HomeLiftedIconCopy uses: held it is
+        // enlarged, and on release it shrinks back to its landing size in the
+        // same animation that carries it there. It used to stay enlarged until
+        // the copy was removed, so the real cell took over at a different
+        // scale and the drop flashed.
+        let isUp = isRaised && !model.isDropping
         let items = Array((folder?.items ?? []).prefix(HomeFolder.tileIcons))
         let table = HomeFolderPlaces(shape: shape, style: folder?.layoutStyle ?? .four, tileSize: size)
         let places = table.places(count: items.count)
@@ -45,15 +55,26 @@ struct HomeLiftedFolderCopy: View {
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .homeFolderGlass(cornerRadius: radius)
         .clipShape(.rect(cornerRadius: radius, style: .continuous))
-        .scaleEffect(isRaised ? HomeDesign.liftedWidgetScale : 1)
+        // The name rides along while it fades, laid out under the tile as it
+        // is at rest, so the fade matches an app icon's instead of cutting.
+        .overlay(alignment: .top) {
+            if !title.isEmpty {
+                HomeIconLabel(title: title)
+                    .frame(width: max(size.width, 1), height: HomeDesign.labelLineHeight)
+                    .offset(y: size.height + HomeDesign.labelSpacing)
+                    .opacity(isUp || model.isDroppingIntoFolder ? 0 : 1)
+            }
+        }
+        .scaleEffect(isUp ? HomeDesign.liftedWidgetScale : 1)
+        .opacity(model.isDroppingIntoFolder ? 0 : 1)
         .shadow(
-            color: .black.opacity(isRaised ? HomeDesign.liftedShadowOpacity : 0),
+            color: .black.opacity(isUp ? HomeDesign.liftedShadowOpacity : 0),
             radius: HomeDesign.liftedShadowRadius,
             y: HomeDesign.liftedShadowOffset
         )
         .accessibilityHidden(true)
         .onAppear {
-            withAnimation(HomeDesign.reflow) {
+            withAnimation(HomeDesign.lift) {
                 isRaised = true
             }
         }

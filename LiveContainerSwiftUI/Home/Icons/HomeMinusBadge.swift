@@ -27,6 +27,10 @@ struct HomeMinusBadge: View {
                 .contentShape(.circle)
         }
         .buttonStyle(.plain)
-        .transition(.scale.combined(with: .opacity))
+        // Fade only. A folder shrinking back into its icon swaps its tile cell
+        // for the icon cell, and the badge's scale transition replayed there,
+        // which looked like the badge briefly enlarging at the end of every
+        // shrink.
+        .transition(.opacity)
     }
 }

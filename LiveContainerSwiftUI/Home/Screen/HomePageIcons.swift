@@ -97,6 +97,11 @@ struct HomePageIcons: View {
                         } ?? position(of: placement.slot, in: shown)
                     )
                     .zIndex(model.isResizingFolder(placement.item) ? 1 : 0)
+                    // A shrinking folder trades this cell for the tile's at the
+                    // end of the settle; no insertion transition may play on
+                    // the hand-back (its badge and icons used to pop in).
+                    // App icons keep the normal fade for install/removal.
+                    .transition(placement.item.isFolder ? .identity : .opacity)
                 }
             }
 
