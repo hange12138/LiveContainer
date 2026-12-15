@@ -86,8 +86,9 @@ struct HomeFolderContent: View {
                 metrics: metrics,
                 folderMetrics: folderMetrics,
                 // A folder drawn large starts its icons from its quadrants and
-                // cluster, so they go back where they came from.
-                isLargeFolder: model.layout.folders[id]?.takesLargeTile ?? false,
+                // cluster, and a wide or tall one from its three places, so
+                // they go back where they came from.
+                shape: model.layout.folders[id]?.resolvedShape ?? .icon,
                 style: model.layout.folders[id]?.layoutStyle ?? .four
             )
                 .opacity(showsPanel || isLetOut ? 0 : 1)

@@ -22,9 +22,10 @@ struct HomeFolderZoom: View {
     let metrics: HomeMetrics
     /// Where things go in the open folder.
     let folderMetrics: HomeFolderMetrics
-    /// Whether the folder's tile is the large one, whose icons start from the
-    /// quadrants and the cluster rather than a 3x3 grid.
-    var isLargeFolder = false
+    /// The shape the folder's tile has, which its icons start from: an icon's
+    /// three by three grid, a wide or tall tile's three places, or a large
+    /// tile's quadrants and cluster.
+    var shape: HomeFolderShape = .icon
     /// Which layout the large tile shows, so its icons start from the places
     /// they leave: a four's quadrants and cluster, or a nine's grid.
     var style: HomeFolderStyle = .four
@@ -69,51 +70,21 @@ struct HomeFolderZoom: View {
         UnitPoint(x: 0.5, y: metrics.iconSize / 2 / metrics.cellHeight)
     }
 
-    /// Where an icon starts on the folder's tile, in its own coordinates: a
-    /// small icon's place in the 3x3 grid of an icon-sized folder, or the
-    /// quadrant or cluster place of a large one, as the old app starts them.
+    /// Where an icon starts on the folder's tile, in its own coordinates: the
+    /// place the tile shows it in, from the same table the tile draws itself
+    /// from, so it grows out of the place it was showing in and goes back into
+    /// it, and an icon the tile has no place for comes out of the cluster it
+    /// faded into.
     private func startRect(at index: Int) -> CGRect {
-        if isLargeFolder, style == .nine {
-            // A nine's icons leave the three by three grid it shows, its
-            // ninth place handing the rest on to a cluster of their own.
-            let side = iconFrame.width
-            let inset = side * 0.115
-            let gap = side * 0.1
-            let cell = (side - inset * 2 - gap * 2) / 3
-            if index < 9 {
-                let column = Double(index % 3)
-                let row = Double(index / 3)
-                return CGRect(x: inset + column * (cell + gap),
-                              y: inset + row * (cell + gap),
-                              width: cell, height: cell)
-            }
-            let place = index - 9
-            let half = (cell - cell * 0.08) / 2
-            let x = inset + 2 * (cell + gap) + Double(place % 2) * (half + cell * 0.08)
-            let y = inset + 2 * (cell + gap) + Double(place / 2) * (half + cell * 0.08)
-            return CGRect(x: x, y: y, width: half, height: half)
+        let table = HomeFolderPlaces(shape: shape, style: style, tileSize: iconFrame.size)
+        let places = table.places(count: items.count)
+        if places.indices.contains(index) {
+            return places[index].rect
         }
-        if isLargeFolder {
-            let geometry = HomeFolderTileGeometry(size: iconFrame.size)
-            if items.count <= 4 {
-                return geometry.quadrant(index)
-            }
-            return index < 3 ? geometry.quadrant(index) : geometry.cluster(index - 3)
-        }
-        let (mini, gap) = HomeDesign.folderMini(iconSize: iconFrame.width)
-        let columns = HomeFolderMetrics.columns
-        let grid = Double(columns) * mini + Double(columns - 1) * gap
-        let inset = (iconFrame.width - grid) / 2
-        let column = Double(index % columns)
-        let row = Double(index / columns)
-        return CGRect(
-            x: inset + column * (mini + gap),
-            y: inset + row * (mini + gap),
-            width: mini,
-            height: mini
-        )
+        return table.overflowRect(at: index - places.count, among: places)
+            ?? places.last?.rect
+            ?? CGRect(origin: .zero, size: iconFrame.size)
     }
-
 
     private func app(for item: HomeItem) -> LCAppModel? {
         guard case .app(let key) = item else {

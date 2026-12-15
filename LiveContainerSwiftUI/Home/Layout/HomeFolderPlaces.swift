@@ -1,0 +1,175 @@
+//
+//  HomeFolderPlaces.swift
+//  LiveContainerSwiftUI
+//
+
+import CoreGraphics
+
+/// Where a folder's icons sit on its tile, at each shape it takes: the three
+/// by three of its icon, three along a wide or tall tile with the icons past
+/// them gathered in the last place, and the four quadrants or the nine places
+/// of a large tile. The tile draws its icons from here, and so does the zoom
+/// that opens the folder, so an icon grows out of the place it was showing in
+/// and goes back into it.
+struct HomeFolderPlaces {
+    /// One place on the tile: where it is, and whether tapping it opens the
+    /// folder rather than the app, which the small ones in a cluster do.
+    struct Place {
+        let rect: CGRect
+        let opensFolder: Bool
+    }
+
+    /// The folder's shape, and for a large one the layout its icons follow.
+    let shape: HomeFolderShape
+    let style: HomeFolderStyle
+    /// The tile's size at that shape.
+    let tileSize: CGSize
+
+    /// The places the folder's `count` icons take, in order: as many as the
+    /// tile shows one by one, then a cluster's small ones.
+    func places(count: Int) -> [Place] {
+        guard count > 0 else {
+            return []
+        }
+        switch shape {
+        case .icon:
+            return smallRects().prefix(min(count, HomeFolderMetrics.columns * HomeFolderMetrics.columns))
+                .map { Place(rect: $0, opensFolder: false) }
+        case .wide, .tall:
+            let cells = threePlaceCells()
+            guard cells.count == 3 else {
+                return []
+            }
+            if count <= 3 {
+                return cells.prefix(count).map { Place(rect: $0, opensFolder: false) }
+            }
+            // Three icons fit as they are; past them the third place holds the
+            // rest as a 2x2 cluster, as a large folder's last place does.
+            var drawn = cells.prefix(2).map { Place(rect: $0, opensFolder: false) }
+            for index in 0..<min(count - 2, 4) {
+                drawn.append(Place(rect: clusterRect(in: cells[2], index: index), opensFolder: true))
+            }
+            return drawn
+        case .large:
+            if style == .nine {
+                let cells = gridRects()
+                guard cells.count == 9 else {
+                    return []
+                }
+                if count <= 9 {
+                    return cells.prefix(count).map { Place(rect: $0, opensFolder: false) }
+                }
+                // The ninth place holds the icons past the first eight.
+                var drawn = cells.prefix(8).map { Place(rect: $0, opensFolder: false) }
+                for index in 0..<min(count - 8, 4) {
+                    drawn.append(Place(rect: clusterRect(in: cells[8], index: index), opensFolder: true))
+                }
+                return drawn
+            }
+            let geometry = HomeFolderTileGeometry(size: tileSize)
+            if count <= 4 {
+                return (0..<count).map { Place(rect: geometry.quadrant($0), opensFolder: false) }
+            }
+            var drawn = (0..<3).map { Place(rect: geometry.quadrant($0), opensFolder: false) }
+            for index in 0..<min(count - 3, 4) {
+                drawn.append(Place(rect: clusterRect(in: geometry.quadrant(3), index: index), opensFolder: true))
+            }
+            return drawn
+        }
+    }
+
+    /// Where the icon at `index` goes when its tile has no place for it: into
+    /// the last place, and if that one holds a cluster, into its own slot, so
+    /// the extra icons gather where the cluster shows them as they fade.
+    func overflowRect(at index: Int, among places: [Place]) -> CGRect? {
+        guard let last = places.last else {
+            return nil
+        }
+        guard last.opensFolder else {
+            return last.rect
+        }
+        return clusterRect(in: last.rect, index: max(index, 0) % 4)
+    }
+
+    // MARK: The places of each shape
+
+    /// The places a folder's icons take in the glass of its icon: three by
+    /// three from the top left.
+    private func smallRects() -> [CGRect] {
+        let side = min(tileSize.width, tileSize.height)
+        let (mini68, gap68) = HomeDesign.folderMini(iconSize: 68)
+        let mini = side * (mini68 / 68)
+        let gap = side * (gap68 / 68)
+        let columns = max(HomeFolderMetrics.columns, 1)
+        let total = mini * Double(columns) + gap * Double(columns - 1)
+        let origin = (side - total) / 2
+        var rects: [CGRect] = []
+        for index in 0..<(columns * columns) {
+            let column = Double(index % columns)
+            let row = Double(index / columns)
+            rects.append(CGRect(
+                x: origin + column * (mini + gap),
+                y: origin + row * (mini + gap),
+                width: mini,
+                height: mini
+            ))
+        }
+        return rects
+    }
+
+    /// The three places a wide or tall tile holds along its long side.
+    private func threePlaceCells() -> [CGRect] {
+        let span = shape.span
+        let width = tileSize.width
+        let height = tileSize.height
+        let inset = min(width, height) * 0.115
+        let gap = min(width, height) * 0.06
+        let isAcross = span.columns >= span.rows
+        let along = isAcross ? width : height
+        let across = isAcross ? height : width
+        let cellAlong = (along - inset * 2 - gap * 2) / 3
+        let side = min(cellAlong, across - inset * 2)
+        var cells: [CGRect] = []
+        for index in 0..<3 {
+            let start = inset + Double(index) * (cellAlong + gap)
+            cells.append(isAcross
+                ? CGRect(x: start, y: (height - side) / 2, width: side, height: side)
+                : CGRect(x: (width - side) / 2, y: start, width: side, height: side))
+        }
+        return cells
+    }
+
+    /// The places nine icons take on a large tile, three by three.
+    private func gridRects() -> [CGRect] {
+        let side = min(tileSize.width, tileSize.height)
+        let inset = side * 0.085
+        let gap = side * 0.05
+        let cell = (side - inset * 2 - gap * 2) / 3
+        var rects: [CGRect] = []
+        for index in 0..<9 {
+            let column = Double(index % 3)
+            let row = Double(index / 3)
+            rects.append(CGRect(
+                x: inset + column * (cell + gap),
+                y: inset + row * (cell + gap),
+                width: cell,
+                height: cell
+            ))
+        }
+        return rects
+    }
+
+    /// Where the icon `index` of a cluster goes inside `cell`: two by two from
+    /// its top left, as the old app's clusters do.
+    func clusterRect(in cell: CGRect, index: Int) -> CGRect {
+        let spacing = cell.width * 0.08
+        let mini = (cell.width - spacing) / 2
+        let slot = index % 4
+        return CGRect(
+            x: cell.minX + Double(slot % 2) * (mini + spacing),
+            y: cell.minY + Double(slot / 2) * (mini + spacing),
+            width: mini,
+            height: mini
+        )
+    }
+}
