@@ -322,7 +322,17 @@ struct HomeLayout: Codable, Equatable, Sendable {
     /// fits.
     mutating func respill(keeping kept: HomeItem) {
         if case .page(let page, _)? = slot(of: kept) {
-            while !fits(pages[page]), let index = pages[page].lastIndex(where: { $0 != kept }) {
+            while !fits(pages[page]) {
+                // The empty places at the end of the page give way first, so
+                // icons put down by hand stay where they were put for as long
+                // as they can.
+                if let blank = pages[page].last, blank.isBlank {
+                    pages[page].removeLast()
+                    continue
+                }
+                guard let index = pages[page].lastIndex(where: { $0 != kept }) else {
+                    break
+                }
                 let overflow = pages[page].remove(at: index)
                 if page + 1 == pages.count {
                     pages.append([])
@@ -440,6 +450,11 @@ struct HomeLayout: Codable, Equatable, Sendable {
     mutating func spill(from page: Int) {
         var page = page
         while page < pages.count, !fits(pages[page]) {
+            // The empty places at the end of a page give way before any icon
+            // does, so a page keeps the gaps icons were put down around.
+            while !fits(pages[page]), let blank = pages[page].last, blank.isBlank {
+                pages[page].removeLast()
+            }
             // A page keeps its first item, which always fits on its own.
             while !fits(pages[page]), pages[page].count > 1 {
                 let overflow = pages[page].removeLast()

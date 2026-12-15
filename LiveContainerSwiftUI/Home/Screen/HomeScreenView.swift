@@ -16,43 +16,20 @@ struct HomeScreenView: View {
     @Environment(HomeRouter.self) private var router
     @Environment(AppLaunchCoordinator.self) private var coordinator
     @Environment(OnboardingModel.self) private var onboarding
-    @Environment(WallpaperStore.self) private var wallpaper
-    @Environment(SystemAppearance.self) private var system
-    /// Whether the wallpaper is drawn in a window of its own under this one,
-    /// which is only while a screen covers the Home Screen.
-    @State private var hasWallpaperWindow = false
     @Namespace private var zoomNamespace
 
     var body: some View {
-        // The wallpaper is drawn under the Home Screen, which a screen's zoom
-        // scales with it: the system's zoom scales the whole view it's told to
-        // open out of, wallpaper and icons alike. So while a screen opens over
-        // it, the wallpaper comes from a window of its own instead, and this
-        // one fades away.
+        // The wallpaper is drawn under the Home Screen and stays where it is,
+        // whatever opens over it: a screen opened over the Home Screen grows
+        // out of its icon on top of this view rather than in a window of its
+        // own, so nothing here is scaled with it.
         homeScreen
             .background {
                 HomeWallpaperImage()
-                    .opacity(model.isCoveredByScreen && hasWallpaperWindow ? 0 : 1)
-                HomeWallpaperBackdropHost(
-                    wallpaper: wallpaper,
-                    system: system,
-                    isCovered: model.isCoveredByScreen
-                ) { isUp in
-                    if hasWallpaperWindow != isUp {
-                        hasWallpaperWindow = isUp
-                    }
-                }
-            }
-            .onChange(of: model.isCoveredByScreen) { _, isCovered in
-                if !isCovered {
-                    // Back on the Home Screen, the wallpaper it draws itself is
-                    // the one to show, whether the other window came up or not.
-                    hasWallpaperWindow = false
-                }
             }
     }
 
-    /// The Home Screen and everything it opens, which a screen's zoom scales.
+    /// The Home Screen itself: its pages, its dock, and the search over it.
     private var homeScreen: some View {
         let presence = model.searchPresence
 

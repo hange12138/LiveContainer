@@ -44,6 +44,16 @@ struct HomeIconCell: View {
     @GestureState private var isHeld = false
 
     var body: some View {
+        // An empty place holds a page's gap: it draws nothing, and nothing
+        // can be tapped, held, dragged or retired there.
+        if item.isBlank {
+            Color.clear
+        } else {
+            icon
+        }
+    }
+
+    private var icon: some View {
         let isMergeTarget = !isRecent && model.drag?.mergeTarget == item
 
         Button(action: open) {

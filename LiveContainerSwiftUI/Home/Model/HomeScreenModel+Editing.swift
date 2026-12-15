@@ -144,6 +144,22 @@ extension HomeScreenModel {
         }
         drag.place = place
         self.drag = drag
+        // Already over the page it's going to: the icon takes its place now,
+        // rather than after the wait that packing the page in order needed.
+        if pendingTarget == drag.target, mergeTask == nil {
+            move(to: drag.target)
+        }
+    }
+
+    /// The page as the drag shows it: the icon at the place the finger is
+    /// over, with the places between the icons left open, so the page never
+    /// packs itself in order on the way to a place put down by hand. Nil for a
+    /// place that isn't on a page, which is laid out as it always was.
+    private func placedPreview(of drag: HomeDrag, at target: HomeSlot) -> HomeLayout? {
+        guard case .page(let page, _) = target, let place = drag.place, let metrics else {
+            return nil
+        }
+        return layout.placing(drag.item, with: drag.extras, onPage: page, at: place, on: metrics)
     }
 
     /// Follows a dragged icon over the open folder: the folder's icons make
@@ -246,7 +262,7 @@ extension HomeScreenModel {
         let target = dropTarget(at: liftedIconCenter, metrics: metrics)
         if target != drag.target {
             drag.target = target
-            drag.preview = layout.moving(drag.item, with: drag.extras, to: target)
+            drag.preview = placedPreview(of: drag, at: target) ?? layout.moving(drag.item, with: drag.extras, to: target)
             withAnimation(HomeDesign.reflow) {
                 self.drag = drag
             }
@@ -285,7 +301,7 @@ extension HomeScreenModel {
         if drag.mergeTarget == item || (item.isFolder && drag.mergeTarget != nil) {
             drag.mergeTarget = nil
         }
-        drag.preview = layout.moving(drag.item, with: drag.extras, to: drag.target)
+        drag.preview = placedPreview(of: drag, at: drag.target) ?? layout.moving(drag.item, with: drag.extras, to: drag.target)
         withAnimation(HomeDesign.reflow) {
             self.drag = drag
         }
@@ -628,7 +644,7 @@ extension HomeScreenModel {
             return
         }
         drag.target = target
-        drag.preview = layout.moving(drag.item, with: drag.extras, to: target)
+        drag.preview = placedPreview(of: drag, at: target) ?? layout.moving(drag.item, with: drag.extras, to: target)
         withAnimation(HomeDesign.reflow) {
             self.drag = drag
         }
@@ -794,7 +810,7 @@ extension HomeScreenModel {
         var turned = drag
         turned.target = target
         turned.place = place
-        turned.preview = layout.moving(drag.item, with: drag.extras, to: target)
+        turned.preview = placedPreview(of: turned, at: target) ?? layout.moving(drag.item, with: drag.extras, to: target)
         turned.mergeTarget = nil
         withAnimation(HomeDesign.reflow) {
             self.drag = turned
