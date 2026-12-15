@@ -220,16 +220,17 @@ final class HomeScreenModel {
 
     /// The icons on the pages and where each one shows.
     var gridPlacements: [HomePlacement] {
-        gridPlacements(onPages: 0..<displayedLayout.pages.count)
+        gridPlacements(onPages: nil)
     }
 
     /// The same, for the pages from `pages` on only, so a Home Screen of many
     /// pages doesn't lay out every one of them on each frame of a drag.
-    func gridPlacements(onPages pages: Range<Int>) -> [HomePlacement] {
+    func gridPlacements(onPages pages: ClosedRange<Int>?) -> [HomePlacement] {
         let shown = displayedLayout
         var placements: [HomePlacement] = []
         placements.reserveCapacity(HomePageGrid.maximumPlaces * max(pages.count, 1))
-        for page in pages where shown.pages.indices.contains(page) {
+        let wanted = pages ?? 0...(shown.pages.count - 1)
+        for page in wanted where shown.pages.indices.contains(page) {
             let items = shown.pages[page]
             for (index, item) in items.enumerated() where item != drag?.item && !item.isBlank {
                 placements.append(HomePlacement(item: item, slot: .page(page, index: index), isLifted: isJoined(item)))
