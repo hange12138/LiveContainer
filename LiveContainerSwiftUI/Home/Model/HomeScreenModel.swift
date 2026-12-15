@@ -228,7 +228,7 @@ final class HomeScreenModel {
     func gridPlacements(onPages pages: ClosedRange<Int>?) -> [HomePlacement] {
         let shown = displayedLayout
         var placements: [HomePlacement] = []
-        placements.reserveCapacity(HomePageGrid.maximumPlaces * max(pages.count, 1))
+        placements.reserveCapacity(HomePageGrid.maximumPlaces * max(pages?.count ?? 1, 1))
         let wanted = pages ?? 0...(shown.pages.count - 1)
         for page in wanted where shown.pages.indices.contains(page) {
             let items = shown.pages[page]
