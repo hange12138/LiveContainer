@@ -36,12 +36,17 @@ struct HomeFolderPlaces {
             return smallRects().prefix(min(count, HomeFolderMetrics.columns * HomeFolderMetrics.columns))
                 .map { Place(rect: $0, opensFolder: false) }
         case .wide, .tall:
-            let cells = threePlaceCells()
+            // Two icons fill the tile between them; three take a place each,
+            // and the icons past them gather in the third.
+            if count <= 2 {
+                return cellsAlong(division: count).map { Place(rect: $0, opensFolder: false) }
+            }
+            let cells = cellsAlong(division: 3)
             guard cells.count == 3 else {
                 return []
             }
-            if count <= 3 {
-                return cells.prefix(count).map { Place(rect: $0, opensFolder: false) }
+            if count == 3 {
+                return cells.map { Place(rect: $0, opensFolder: false) }
             }
             // Three icons fit as they are; past them the third place holds the
             // rest as a 2x2 cluster, as a large folder's last place does.
@@ -117,8 +122,9 @@ struct HomeFolderPlaces {
         return rects
     }
 
-    /// The three places a wide or tall tile holds along its long side.
-    private func threePlaceCells() -> [CGRect] {
+    /// The places a wide or tall tile holds along its long side, `division` of
+    /// them, each as square as the tile has room for.
+    private func cellsAlong(division: Int) -> [CGRect] {
         let span = shape.span
         let width = tileSize.width
         let height = tileSize.height
@@ -127,10 +133,11 @@ struct HomeFolderPlaces {
         let isAcross = span.columns >= span.rows
         let along = isAcross ? width : height
         let across = isAcross ? height : width
-        let cellAlong = (along - inset * 2 - gap * 2) / 3
+        let count = max(division, 1)
+        let cellAlong = (along - inset * 2 - gap * Double(count - 1)) / Double(count)
         let side = min(cellAlong, across - inset * 2)
         var cells: [CGRect] = []
-        for index in 0..<3 {
+        for index in 0..<count {
             let start = inset + Double(index) * (cellAlong + gap)
             cells.append(isAcross
                 ? CGRect(x: start, y: (height - side) / 2, width: side, height: side)
