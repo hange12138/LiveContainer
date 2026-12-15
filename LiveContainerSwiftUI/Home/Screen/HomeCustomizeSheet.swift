@@ -16,6 +16,7 @@ struct HomeCustomizeSheet: View {
         NavigationStack {
             List {
                 Section {
+                    AppThemePicker(appearance: $appearance)
                 }
             }
             .navigationTitle("zc.home.customize".loc)
