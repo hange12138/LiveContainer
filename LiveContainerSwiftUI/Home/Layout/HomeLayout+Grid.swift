@@ -221,18 +221,34 @@ extension HomeLayout {
     /// would land at `place` or past it, on the page `layout` lays out.
     private func padded(_ items: [HomeItem], to place: Int, landing item: HomeItem, onPage page: Int,
                         of layout: HomeLayout, on metrics: HomeMetrics) -> [HomeItem] {
-        var padded = items
-        // A whole page of gaps at most: past that the page is full, and the
-        // icons after it go on to the next one.
-        for _ in 0..<HomePageGrid.maximumPlaces {
-            guard let landed = landing(of: item, after: padded, onPage: page, of: layout, on: metrics) else {
-                return padded
-            }
-            if landed >= place {
-                return padded
-            }
-            padded.append(.blank(UUID().uuidString))
+        // Each gap added moves the item further along the page, so the fewest
+        // gaps that reach `place` is found by halving the room left rather
+        // than trying every count: a drag asks for this on every place it
+        // crosses, and a page of gaps tried one at a time stalls the finger.
+        func landed(after count: Int) -> Int? {
+            var probe = items
+            probe.append(contentsOf: (0..<count).map { _ in HomeItem.blank(UUID().uuidString) })
+            return landing(of: item, after: probe, onPage: page, of: layout, on: metrics)
         }
+        let most = HomePageGrid.maximumPlaces
+        guard let none = landed(after: 0) else {
+            return items
+        }
+        if none >= place {
+            return items
+        }
+        var low = 0
+        var high = most
+        while low + 1 < high {
+            let middle = (low + high) / 2
+            if let reached = landed(after: middle), reached < place {
+                low = middle
+            } else {
+                high = middle
+            }
+        }
+        var padded = items
+        padded.append(contentsOf: (0..<high).map { _ in HomeItem.blank(UUID().uuidString) })
         return padded
     }
 
