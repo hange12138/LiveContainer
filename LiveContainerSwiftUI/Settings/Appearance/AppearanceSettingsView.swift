@@ -28,7 +28,6 @@ struct AppearanceSettingsView: View {
     var body: some View {
         List {
             Section {
-                AppThemePicker(appearance: $appearance)
             } header: {
                 Text("zc.settings.appearance.theme".loc)
                     .settingsSectionHeader()
