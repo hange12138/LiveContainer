@@ -101,8 +101,10 @@ struct HomeFolderResize: Equatable {
         let large = frames[.large] ?? frame
         let overX = max(finger.x - origin.x - large.width, 0) / max(large.width, 1)
         let overY = max(finger.y - origin.y - large.height, 0) / max(large.height, 1)
-        stretchX = min(overX, 0.35) * 0.5
-        stretchY = min(overY, 0.35) * 0.5
+        // A gentler give than a widget's: past the formed shape the tile
+        // yields at most ~8% on an axis, so its icons don't visibly deform.
+        stretchX = min(overX, 0.25) * 0.32
+        stretchY = min(overY, 0.25) * 0.32
     }
 
     /// Settles into the frame the folder takes at the shape it went to.

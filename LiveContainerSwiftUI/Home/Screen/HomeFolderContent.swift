@@ -89,7 +89,10 @@ struct HomeFolderContent: View {
                 // cluster, and a wide or tall one from its three places, so
                 // they go back where they came from.
                 shape: model.layout.folders[id]?.resolvedShape ?? .icon,
-                style: model.layout.folders[id]?.layoutStyle ?? .four
+                style: model.layout.folders[id]?.layoutStyle ?? .four,
+                // Only the first page's icons come from the tile's places;
+                // another page closes into the middle of the panel as before.
+                totalCount: page == 0 ? folder.items.count : nil
             )
                 .opacity(showsPanel || isLetOut ? 0 : 1)
                 .animation(nil, value: showsPanel)

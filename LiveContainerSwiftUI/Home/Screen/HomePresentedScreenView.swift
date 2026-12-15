@@ -16,6 +16,7 @@ struct HomePresentedScreenView: View {
     let screen: HomePresentedScreen
 
     @Environment(HomeScreenModel.self) private var model
+    @Environment(SystemAppearance.self) private var systemAppearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.homeButtonEdge) private var homeButtonEdge
     /// This screen's whole size, measured on iPad only and handed down as
@@ -44,10 +45,14 @@ struct HomePresentedScreenView: View {
                     .onGeometryChange(for: CGSize.self, of: { $0.size }, action: sizeChanged)
             }
         }
-        // Opaque, in the appearance the system is in: a screen sliding back
-        // over the Home Screen is translucent otherwise, and the dark Home
-        // Screen underneath makes it look like it turned dark on the way.
+        // Opaque, in the appearance the chosen theme resolves to: a screen
+        // sliding back over the Home Screen is translucent otherwise, and
+        // the dark Home Screen underneath makes it look like it turned dark
+        // on the way. The Home window itself keeps its dark override across
+        // the zoom transition, so this presented controller carries the
+        // theme explicitly instead of relying on the window flipping.
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
+        .preferredColorScheme(systemAppearance.isDark ? .dark : .light)
         .environment(\.presentedScreenSize, size)
         // A screen presented over the Home Screen doesn't keep the tint given
         // the window's root, so it's given again: Zeus's pink, switches too.

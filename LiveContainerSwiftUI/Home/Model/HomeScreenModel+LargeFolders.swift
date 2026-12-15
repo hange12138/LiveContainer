@@ -114,7 +114,11 @@ extension HomeScreenModel {
         }
         var frames: [HomeFolderShape: CGRect] = [:]
         let side = pageMetrics.iconSize
-        let center = pageMetrics.cellCenter(at: origin)
+        // The icon image's center, NOT the cell's: cellCenter is pushed down
+        // by the label, and every widgetFrame below starts at the icon image's
+        // top. Using the cell center here made the resize origin too low, so
+        // the tile walked down as it grew and jumped back up on settle.
+        let center = pageMetrics.iconCenter(at: origin)
         frames[.icon] = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
         let columns = max(pageMetrics.columns, 1)
         let rows = max(pageMetrics.rows, 1)
@@ -192,8 +196,23 @@ extension HomeScreenModel {
         }
         let icon = resize.frames[.icon] ?? resize.frame
         let target = resize.frames[resize.shape] ?? resize.frame
-        let span = target.width - icon.width
-        let progress = span <= 0 ? 1 : min(max((resize.frame.width - icon.width) / span, 0), 1)
+        // Progress follows the axis the shape actually grows on. A tall
+        // (1x2) folder never changes width, so a width-only measure saw zero
+        // span and snapped to 1 immediately: its icons jumped into the
+        // stretched layout while the tile was still one row high, looking
+        // like a tiny folder. Wide measures across, tall down, and a large
+        // tile takes whichever axis has come further.
+        let horizontal: Double? = {
+            let span = target.width - icon.width
+            guard span > 0 else { return nil }
+            return min(max((resize.frame.width - icon.width) / span, 0), 1)
+        }()
+        let vertical: Double? = {
+            let span = target.height - icon.height
+            guard span > 0 else { return nil }
+            return min(max((resize.frame.height - icon.height) / span, 0), 1)
+        }()
+        let progress = max(horizontal ?? 0, vertical ?? 0, (horizontal == nil && vertical == nil) ? 1 : 0)
         return (resize.shape, progress)
     }
 

@@ -111,11 +111,14 @@ struct HomeScreenView: View {
         // Edit mode's buttons take the status bar's place, and an open folder
         // blurs it away with the rest of the Home Screen, as on iOS.
         .homeStatusBarHidden(model.isEditing || model.isFolderShown)
-        // A screen over the Home Screen, onboarding, or a sheet from edit
-        // mode's Edit menu, keeps the setting, as iOS's widget gallery is
-        // light or dark as iOS is.
+        // The window stays dark while a Settings/App Settings zoom is open
+        // too: flipping the override mid-transition re-rendered the source
+        // icon in the other style and flashed the window black as the screen
+        // slid back. Those presented screens carry their own
+        // preferredColorScheme (HomePresentedScreenView). Only the modal
+        // sheets that are not zoom transitions hand the window back.
         .background {
-            HomeWindowAppearance(isDark: !(model.isCoveredByScreen || model.isAddingWidget || model.isCustomizing || onboarding.coversHomeScreen))
+            HomeWindowAppearance(isDark: !(model.isAddingWidget || model.isCustomizing || onboarding.coversHomeScreen))
         }
         .homePresentations(zoomNamespace: zoomNamespace)
         .homeRouting(router, onRoute: model.handle)
