@@ -6,11 +6,12 @@
 import SwiftUI
 import UIKit
 
-/// zContainer's accent color: Zeus's pink, the color Zeus starts in, for
+/// NContainer's accent color: NContainer blue, for
 /// buttons, links, switches, checks, selections and progress everywhere, in
 /// place of iOS's blue. The asset catalog's AccentColor is the same pink.
 enum AppAccent {
-    static let uiColor = UIColor(red: 0xDB / 255, green: 0x2C / 255, blue: 0x99 / 255, alpha: 1)
+    // NContainer blue, the same family as the N mark on the Settings card.
+    static let uiColor = UIColor(red: 0x4D / 255, green: 0x71 / 255, blue: 0xF2 / 255, alpha: 1)
     static let color = Color(uiColor: uiColor)
 
     /// Tints every window zContainer opens, before the first one is made, so

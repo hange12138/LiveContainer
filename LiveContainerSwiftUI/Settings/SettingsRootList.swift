@@ -103,16 +103,6 @@ private struct SettingsBottomSearchField: ViewModifier {
         if #available(iOS 26.0, *), Self.isUsed {
             content.toolbar {
                 DefaultToolbarItem(kind: .search, placement: .bottomBar)
-                ToolbarSpacer(.fixed, placement: .bottomBar)
-                ToolbarItem(placement: .bottomBar) {
-                    Button(action: goHome) {
-                        HomeButtonGlyph(color: .primary)
-                            .scaleEffect(SettingsDesign.toolbarHomeGlyphScale)
-                            .frame(width: SettingsDesign.toolbarHomeGlyphSize, height: SettingsDesign.toolbarHomeGlyphSize)
-                    }
-                    .accessibilityLabel("zc.home.homeButton".loc)
-                    .accessibilityHint("zc.home.homeButtonHint".loc)
-                }
             }
         } else {
             content

@@ -45,9 +45,10 @@ struct HomeSourcesArtwork: View {
     var body: some View {
         ZStack {
             LinearGradient(
-                colors: isDark
-                    ? [Color(red: 0.42, green: 0.30, blue: 0.80), Color(red: 0.20, green: 0.19, blue: 0.56)]
-                    : [Color(red: 0.58, green: 0.44, blue: 0.98), Color(red: 0.28, green: 0.34, blue: 0.92)],
+                colors: [
+                    Color(red: 0.36, green: 0.55, blue: 0.98).opacity(isDark ? 0.88 : 1),
+                    Color(red: 0.24, green: 0.34, blue: 0.92).opacity(isDark ? 0.88 : 1)
+                ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
             )

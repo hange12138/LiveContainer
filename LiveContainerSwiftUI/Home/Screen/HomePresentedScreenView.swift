@@ -61,13 +61,16 @@ struct HomePresentedScreenView: View {
         .tint(AppAccent.color)
     }
 
-    /// Whether the Home button shows in a bar across the bottom, which it
-    /// does except where Settings puts it in its sidebar.
+    /// Whether the Home button shows in a bar across the bottom. Settings and
+    /// Sources fill the window themselves and keep no Home button, as asked;
+    /// an app's settings page still has one to get back.
     private var showsHomeButtonBar: Bool {
-        guard case .settings = screen else {
+        switch screen {
+        case .settings, .sources:
+            return false
+        case .appSettings:
             return true
         }
-        return !SettingsSplitView.placesHomeButtonInSidebar(horizontalSizeClass, edge: homeButtonEdge)
     }
 
     private func sizeChanged(_ newSize: CGSize) {

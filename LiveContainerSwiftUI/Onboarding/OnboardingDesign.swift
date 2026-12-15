@@ -16,8 +16,8 @@ enum OnboardingDesign {
     static let accent = AppAccent.color
     /// The pink gradient behind the apps on zContainer's icon, from its top
     /// left corner to its bottom right, as `Scripts/zc/art/AppIcon.svg` has it.
-    static let markGradientStart = Color(red: 0xE6 / 255, green: 0x4B / 255, blue: 0xAE / 255)
-    static let markGradientEnd = Color(red: 0xA3 / 255, green: 0x15 / 255, blue: 0x6F / 255)
+    static let markGradientStart = Color(red: 0x5C / 255, green: 0x8C / 255, blue: 0xFA / 255)
+    static let markGradientEnd = Color(red: 0x3D / 255, green: 0x57 / 255, blue: 0xEB / 255)
     /// The page behind onboarding: the grouped background of its forms, so
     /// the welcome screen and the steps share one color. SwiftUI has no
     /// grouped background color of its own.
