@@ -6,10 +6,12 @@
 
 #import "LCUtils.h"
 
-// PKZipArchiver is provided at runtime by the app's embedded zip library;
-// declare the one selector we use so ARC does not reject the dynamic call.
-@interface NSObject (NCPKZipArchiver)
+// PKZipArchiver and ZSigner are provided at runtime (zip library and
+// ZSign.dylib respectively). Declare the selectors we use so ARC does not
+// reject these dynamic calls and we do not link their classes statically.
+@interface NSObject (NCRuntimeHelpers)
 - (NSData *)zippedDataForURL:(NSURL *)url;
+- (BOOL)adhocSignMachOAtPath:(NSString *)path bundleId:(NSString *)bundleId entitlementData:(NSData *)entitlementData;
 @end
 
 #import "../../LiveContainer/LCSharedUtils.h"
@@ -376,7 +378,14 @@
     NSData* newEntitlementData = [NSPropertyListSerialization dataWithPropertyList:dict format:NSPropertyListXMLFormat_v1_0 options:0 error:error];
     if (!newEntitlementData) return nil;
 
-    BOOL adhocSignSuccess = [ZSigner adhocSignMachOAtPath:execFromPath.path bundleId:infoDict[@"CFBundleIdentifier"] entitlementData:newEntitlementData];
+    NSError* zsignLoadError = nil;
+    [self loadStoreFrameworksWithError2:&zsignLoadError];
+    id zsignerClass = NSClassFromString(@"ZSigner");
+    BOOL adhocSignSuccess = NO;
+    if (!zsignLoadError && zsignerClass &&
+        [zsignerClass respondsToSelector:@selector(adhocSignMachOAtPath:bundleId:entitlementData:)]) {
+        adhocSignSuccess = [zsignerClass adhocSignMachOAtPath:execFromPath.path bundleId:infoDict[@"CFBundleIdentifier"] entitlementData:newEntitlementData];
+    }
     if (!adhocSignSuccess) {
         *error = [NSError errorWithDomain:@"archiveIPAWithBundleName" code:-1 userInfo:@{NSLocalizedDescriptionKey:@"Failed to adhoc sign main executable!"}];
         return nil;
