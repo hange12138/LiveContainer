@@ -131,41 +131,41 @@ extension HomeLayout {
             entries.append((existing, origin))
         }
         var taken = Set(entries.map { $0.place })
-        var wanted = wanted
-        if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
+        var wantedPlace = wanted
+        if let occupant = entries.firstIndex(where: { $0.place == wantedPlace }) {
             if entries[occupant].item.isBlank {
                 // The place is a gap already: the icon fills it, and no gap
                 // needs to open anywhere else.
                 entries.remove(at: occupant)
-                taken.remove(wanted)
+                taken.remove(wantedPlace)
             }
         }
-        if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
+        if let occupant = entries.firstIndex(where: { $0.place == wantedPlace }) {
             let occupantItem = entries[occupant].item
             // An icon is only asked to step aside when the one being dropped is
             // over it. Carried past an icon with a gap between them, the drop
             // takes the free place nearest the finger instead, so nothing
             // moves that wasn't gone over.
-            let isOver = center.map { isOver(occupantItem, place: wanted, at: $0, of: cleared, onPage: targetPage, on: metrics) } ?? true
-            if isOver {
+            let overIt = center.map { isOver(occupantItem, place: wantedPlace, at: $0, of: cleared, onPage: targetPage, on: metrics) } ?? true
+            if overIt {
                 // The icon in the way takes the place the dragged one left, or
                 // the nearest free one when it came from another page or the
                 // dock.
                 var aside = cameFrom
-                if aside == wanted || aside.map({ taken.contains($0) }) == true {
+                if aside == wantedPlace || aside.map({ taken.contains($0) }) == true {
                     aside = nil
                 }
-                aside = aside ?? nearestFreePlace(to: wanted, within: capacity, taken: taken)
+                aside = aside ?? nearestFreePlace(to: wantedPlace, within: capacity, taken: taken)
                 if let aside {
                     entries[occupant].place = aside
                     taken.insert(aside)
                 }
-            } else if let free = nearestFreePlace(to: wanted, within: capacity, taken: taken) {
-                wanted = free
+            } else if let free = nearestFreePlace(to: wantedPlace, within: capacity, taken: taken) {
+                wantedPlace = free
                 taken.insert(free)
             }
         }
-        entries.append((item, wanted))
+        entries.append((item, wantedPlace))
         entries.sort { $0.place < $1.place }
 
         var built: [HomeItem] = []
