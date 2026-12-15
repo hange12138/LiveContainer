@@ -170,7 +170,8 @@ extension HomeScreenModel {
         guard case .page(let page, _) = target, let place = drag.place, let metrics else {
             return nil
         }
-        return layout.placing(drag.item, with: drag.extras, onPage: page, at: place, on: metrics)
+        return layout.placing(drag.item, with: drag.extras, onPage: page, at: place,
+                              near: liftedIconCenter, on: metrics)
     }
 
     /// Follows a dragged icon over the open folder: the folder's icons make
@@ -385,7 +386,8 @@ extension HomeScreenModel {
             return
         }
         if case .page(let page, _) = drag.target, let place = drag.place, let metrics,
-           let placed = layout.placing(drag.item, with: drag.extras, onPage: page, at: place, on: metrics) {
+           let placed = layout.placing(drag.item, with: drag.extras, onPage: page, at: place,
+                                       near: liftedIconCenter, on: metrics) {
             finishDrop(with: placed)
             return
         }

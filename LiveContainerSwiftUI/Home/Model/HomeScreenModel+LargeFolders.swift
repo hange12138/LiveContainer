@@ -48,11 +48,15 @@ extension HomeScreenModel {
             folderResize = resize
         }
         if resize.shape != wasShape {
+            // The icons make room on the same short spring the corner moves
+            // on, rather than a long one of their own that they'd still be
+            // riding when the next shape came: that was what made a fast drag
+            // stutter. The longer spring is left to the settle at the end.
             var preview = layout
             preview.folders[id]?.shape = resize.shape
             preview.folders[id]?.isLarge = resize.shape.isLarge
             preview.respill(keeping: item)
-            withAnimation(HomeWidgetDesign.resizeReflow) {
+            withAnimation(HomeWidgetDesign.folderResizeTracking) {
                 folderResizePreview = preview
             }
         }

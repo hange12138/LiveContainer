@@ -11,6 +11,11 @@ import SwiftUI
 /// copy that fades in as search comes in on iPhone. The sharp photo is left to
 /// the window, so the zoom that opens a screen never scales it.
 struct HomeWallpaperOverlay: View {
+    /// Whether the wallpaper is up in the window under this, which it may not
+    /// be yet, or at all on a screen it can't fill: until then the photo is
+    /// drawn here, in full.
+    var isBackdropUp = false
+
     @Environment(WallpaperStore.self) private var wallpaper
     @Environment(SystemAppearance.self) private var system
     @Environment(HomeScreenModel.self) private var model
@@ -20,6 +25,12 @@ struct HomeWallpaperOverlay: View {
 
         Color.clear
             .overlay {
+                if !isBackdropUp, let image = wallpaper.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                }
+
                 if let blurred = wallpaper.blurredImage {
                     Image(uiImage: blurred)
                         .resizable()

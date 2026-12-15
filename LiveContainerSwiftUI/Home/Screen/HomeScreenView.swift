@@ -16,6 +16,10 @@ struct HomeScreenView: View {
     @Environment(HomeRouter.self) private var router
     @Environment(AppLaunchCoordinator.self) private var coordinator
     @Environment(OnboardingModel.self) private var onboarding
+    @Environment(WallpaperStore.self) private var wallpaper
+    /// Whether the photo is up in the window under the Home Screen, which it
+    /// is drawn here in full until.
+    @State private var isBackdropUp = false
     @Namespace private var zoomNamespace
 
     var body: some View {
@@ -26,8 +30,12 @@ struct HomeScreenView: View {
         // so it stays where it is, as it does on iOS.
         homeScreen
             .background {
-                HomeWallpaperOverlay()
-                HomeWallpaperLayerHost()
+                HomeWallpaperOverlay(isBackdropUp: isBackdropUp)
+                HomeWallpaperLayerHost(image: wallpaper.image) { isUp in
+                    if isBackdropUp != isUp {
+                        isBackdropUp = isUp
+                    }
+                }
             }
     }
 

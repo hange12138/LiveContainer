@@ -95,10 +95,12 @@ extension HomeLayout {
     /// The layout with `item`, and the icons that joined it, put down at the
     /// place on `page` the finger was over, the places between the icons left
     /// empty rather than closed up, so a page keeps the gaps its icons are put
-    /// around by hand. An icon already in that place steps aside, to the place
-    /// the dragged one came from or to the nearest free one. Nil when the drop
+    /// around by hand. An icon already in that place steps aside only when the
+    /// icon being dropped is over it, which `near` says: a page keeps its
+    /// icons where they are while one is carried past them. Nil when the drop
     /// can't be made out.
-    func placing(_ item: HomeItem, with extras: [HomeItem], onPage page: Int, at place: Int, on metrics: HomeMetrics) -> HomeLayout? {
+    func placing(_ item: HomeItem, with extras: [HomeItem], onPage page: Int, at place: Int,
+                 near center: CGPoint? = nil, on metrics: HomeMetrics) -> HomeLayout? {
         let targetPage = max(page, 0)
         // Where the icon came from, while it's still in the layout.
         var cameFrom: Int?
@@ -129,6 +131,7 @@ extension HomeLayout {
             entries.append((existing, origin))
         }
         var taken = Set(entries.map { $0.place })
+        var wanted = wanted
         if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
             if entries[occupant].item.isBlank {
                 // The place is a gap already: the icon fills it, and no gap
@@ -138,16 +141,28 @@ extension HomeLayout {
             }
         }
         if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
-            // The icon in the way takes the place the dragged one left, or the
-            // nearest free one when it came from another page or the dock.
-            var aside = cameFrom
-            if aside == wanted || aside.map({ taken.contains($0) }) == true {
-                aside = nil
-            }
-            aside = aside ?? nearestFreePlace(to: wanted, within: capacity, taken: taken)
-            if let aside {
-                entries[occupant].place = aside
-                taken.insert(aside)
+            let occupantItem = entries[occupant].item
+            // An icon is only asked to step aside when the one being dropped is
+            // over it. Carried past an icon with a gap between them, the drop
+            // takes the free place nearest the finger instead, so nothing
+            // moves that wasn't gone over.
+            let isOver = center.map { isOver(occupantItem, place: wanted, at: $0, of: cleared, onPage: targetPage, on: metrics) } ?? true
+            if isOver {
+                // The icon in the way takes the place the dragged one left, or
+                // the nearest free one when it came from another page or the
+                // dock.
+                var aside = cameFrom
+                if aside == wanted || aside.map({ taken.contains($0) }) == true {
+                    aside = nil
+                }
+                aside = aside ?? nearestFreePlace(to: wanted, within: capacity, taken: taken)
+                if let aside {
+                    entries[occupant].place = aside
+                    taken.insert(aside)
+                }
+            } else if let free = nearestFreePlace(to: wanted, within: capacity, taken: taken) {
+                wanted = free
+                taken.insert(free)
             }
         }
         entries.append((item, wanted))
@@ -165,6 +180,22 @@ extension HomeLayout {
         placed.pages[targetPage] = built
         placed.spill(from: targetPage)
         return placed
+    }
+
+    /// Whether the icon being dropped, at `center`, is over the icon at
+    /// `place`: over its frame, which is four icons' for a large folder or a
+    /// widget, and a little looser at the edges than the icon itself.
+    private func isOver(_ item: HomeItem, place: Int, at center: CGPoint, of layout: HomeLayout,
+                        onPage page: Int, on metrics: HomeMetrics) -> Bool {
+        let pageMetrics = layout.metrics(forPage: page, on: metrics)
+        let frame: CGRect
+        if let index = layout.grid(forPage: page, on: metrics).item(covering: place),
+           let itemFrame = layout.itemFrame(ofPage: page, index: index, on: metrics) {
+            frame = itemFrame
+        } else {
+            frame = pageMetrics.iconFrame(around: pageMetrics.iconCenter(at: place))
+        }
+        return frame.insetBy(dx: -HomeDesign.grabSlop, dy: -HomeDesign.grabSlop).contains(center)
     }
 
     /// The free place nearest `place` on a page of `capacity` places, out of
