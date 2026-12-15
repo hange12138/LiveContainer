@@ -30,8 +30,9 @@ struct HomeIconMenu: View {
                     HomeAppMenu(app: app, showsEditHomeScreen: true, isRecent: isRecent)
                 }
             case .folder(let id):
-                if model.isLargeFolder(item) {
-                    // A large folder's two layouts, offered above the rest.
+                if model.isFourPlaceFolder(item) {
+                    // A four-place folder's two layouts, offered above the
+                    // rest: the wide and tall ones keep the cluster they show.
                     Button("zc.home.styleFour".loc, systemImage: "square.grid.2x2") {
                         model.setFolderStyle(.four, for: item)
                     }

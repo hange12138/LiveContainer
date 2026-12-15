@@ -10,11 +10,11 @@ extension HomeScreenModel {
     // MARK: Resizing
 
     /// Follows a large folder's handle as it's dragged: the corner goes with
-    /// the finger, and the folder takes the larger tile, or goes back to an
-    /// icon, once the finger has passed halfway between them. The icons after
-    /// it make room at the size it's heading for, as they do for a widget.
-    /// Nothing is saved until it's let go, and one folder is resized at a
-    /// time.
+    /// the finger, and the places the folder takes go with how far the finger
+    /// has been pulled — across for wide, down for tall, both for the large
+    /// tile. The icons after it make room at the shape it's heading for, as
+    /// they do for a widget. Nothing is saved until it's let go, and one
+    /// folder is resized at a time.
     func folderResizeChanged(_ item: HomeItem, finger: CGPoint, start: CGPoint) {
         guard isEditing, drag == nil, let metrics, case .folder(let id) = item,
               let folder = layout.folders[id], case .page(let page, let index)? = layout.slot(of: item) else {
@@ -31,16 +31,9 @@ extension HomeScreenModel {
             }
         }
         if folderResize == nil {
-            let pageMetrics = layout.metrics(forPage: page, on: metrics)
-            let grid = layout.grid(forPage: page, on: metrics)
-            guard index < grid.origins.count, let origin = grid.origins[index] else {
-                return
-            }
-            let center = pageMetrics.cellCenter(at: origin)
-            let side = pageMetrics.iconSize
-            let small = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
-            let large = pageMetrics.widgetFrame(origin: origin, span: folder.span)
-            guard let resize = HomeFolderResize(item: item, id: id, folder: folder, small: small, large: large, start: start) else {
+            let frames = folderFrames(ofPage: page, index: index, folder: folder, on: metrics)
+            guard let resize = HomeFolderResize(item: item, id: id, folder: folder, frames: frames,
+                                               iconSize: metrics.iconSize, start: start) else {
                 return
             }
             folderResize = resize
@@ -49,14 +42,15 @@ extension HomeScreenModel {
         guard var resize = folderResize else {
             return
         }
-        let wasLarge = resize.isLarge
+        let wasShape = resize.shape
         resize.follow(finger)
         withAnimation(HomeWidgetDesign.folderResizeTracking) {
             folderResize = resize
         }
-        if resize.isLarge != wasLarge {
+        if resize.shape != wasShape {
             var preview = layout
-            preview.folders[id]?.isLarge = resize.isLarge
+            preview.folders[id]?.shape = resize.shape
+            preview.folders[id]?.isLarge = resize.shape.isLarge
             preview.respill(keeping: item)
             withAnimation(HomeWidgetDesign.resizeReflow) {
                 folderResizePreview = preview
@@ -64,9 +58,9 @@ extension HomeScreenModel {
         }
     }
 
-    /// Lets go of a folder's handle: it takes the size the icons made room
-    /// for, growing into its large tile or shrinking back into its icon, and
-    /// the layout is saved if the size changed.
+    /// Lets go of a folder's handle: it takes the shape the icons made room
+    /// for, growing into its own places or shrinking back into its icon, and
+    /// the layout is saved if the shape changed.
     func folderResizeEnded(_ item: HomeItem) {
         guard let resize = folderResize, resize.item == item, !resize.isSettling,
               case .folder(let id) = item else {
@@ -76,25 +70,26 @@ extension HomeScreenModel {
         // the folder keeps the place it was picked up at rather than wherever
         // the preview had pushed it.
         var settled = layout
-        settled.folders[id]?.isLarge = resize.isLarge
+        settled.folders[id]?.shape = resize.shape
+        settled.folders[id]?.isLarge = resize.shape.isLarge
         settled.respill(keeping: item)
         // The tile finishes the move it was making, in the same breath the
-        // icons take its new place, and only then is the resize let go of, so
-        // nothing jumps back to an old size on the way.
+        // icons take its new places, and only then is the resize let go of, so
+        // nothing jumps back to an old shape on the way.
         var settling = resize
         settling.isSettling = true
-        settling.frame = resize.isLarge ? resize.large : resize.small
+        settling.settle(into: resize.frames[resize.shape] ?? resize.frame)
         withAnimation(HomeWidgetDesign.folderResizeSettle) {
             folderResize = settling
             layout = settled
         }
-        if resize.isLarge != resize.originalIsLarge {
+        if resize.shape != resize.originalShape {
             HomeLayoutStorage.save(settled)
         }
         Task { @MainActor in
             // As long as the spring takes to come to rest.
             try? await Task.sleep(for: .seconds(0.45))
-            // A folder never stays between its two sizes: once the spring has
+            // A folder never stays between its shapes: once the spring has
             // come to rest its handle is let go of, whatever else went on.
             guard folderResize?.isSettling == true else {
                 return
@@ -104,7 +99,34 @@ extension HomeScreenModel {
         }
     }
 
-    /// Whether the folder `item` is drawn large now: the layout's own size
+    /// The frame a folder takes at each shape its page has room for, its top
+    /// left place kept where it is: its icon, two places across, two down, and
+    /// the four of a large folder.
+    func folderFrames(ofPage page: Int, index: Int, folder: HomeFolder, on metrics: HomeMetrics) -> [HomeFolderShape: CGRect] {
+        let pageMetrics = layout.metrics(forPage: page, on: metrics)
+        let grid = layout.grid(forPage: page, on: metrics)
+        guard index < grid.origins.count, let origin = grid.origins[index] else {
+            return [:]
+        }
+        var frames: [HomeFolderShape: CGRect] = [:]
+        let side = pageMetrics.iconSize
+        let center = pageMetrics.cellCenter(at: origin)
+        frames[.icon] = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+        let columns = max(pageMetrics.columns, 1)
+        let rows = max(pageMetrics.rows, 1)
+        let column = origin % columns
+        let row = origin / columns
+        for shape in HomeFolderShape.allCases where shape != .icon {
+            let span = shape == .large ? folder.layoutStyle.span : shape.span
+            guard column + span.columns <= columns, row + span.rows <= rows else {
+                continue
+            }
+            frames[shape] = pageMetrics.widgetFrame(origin: origin, span: span)
+        }
+        return frames
+    }
+
+    /// Whether the folder `item` is drawn large now: the layout's own shape
     /// for it, whatever its handle is doing.
     func isLargeFolder(_ item: HomeItem) -> Bool {
         guard case .folder(let id) = item else {
@@ -113,9 +135,18 @@ extension HomeScreenModel {
         return layout.folders[id]?.takesLargeTile ?? false
     }
 
+    /// Whether the folder takes the four places of a large folder, whose two
+    /// layouts its menu offers. A wide or tall one keeps the layout it has.
+    func isFourPlaceFolder(_ item: HomeItem) -> Bool {
+        guard case .folder(let id) = item else {
+            return false
+        }
+        return layout.folders[id]?.resolvedShape == .large
+    }
+
     /// How a folder being resized is drawn: the face it was picked up at, the
     /// one it's going to, how far its corner has come between them, and the
-    /// size it shows at now.
+    /// shape it shows at now.
     struct HomeFolderMorphState: Equatable {
         let from: CGSize
         let to: CGSize
@@ -130,16 +161,36 @@ extension HomeScreenModel {
         guard let resize = folderResize, resize.item == item else {
             return nil
         }
-        let from = resize.originalIsLarge ? resize.large : resize.small
-        let to = resize.originalIsLarge ? resize.small : resize.large
+        let from = resize.frames[resize.originalShape] ?? resize.frame
+        let to = resize.frames[resize.shape] ?? resize.frame
         let span = to.width - from.width
-        let progress = span == 0 ? (resize.isLarge ? 1 : 0)
-            : min(max((resize.frame.width - from.width) / span, 0), 1)
+        let progress = span == 0 ? 1 : min(max((resize.frame.width - from.width) / span, 0), 1)
         return HomeFolderMorphState(
             from: from.size, to: to.size,
-            fromIsLarge: resize.originalIsLarge,
+            fromIsLarge: resize.originalShape.isLarge,
             progress: progress, shown: resize.frame.size
         )
+    }
+
+    /// The shape a folder's tile is drawn at now, and how far it has come
+    /// from an icon to that shape, for its icons to rearrange as it grows and
+    /// shrinks.
+    func folderShapeProgress(_ item: HomeItem) -> (shape: HomeFolderShape, progress: Double) {
+        guard case .folder(let id) = item else {
+            return (.icon, 0)
+        }
+        let resting = layout.folders[id]?.resolvedShape ?? .icon
+        guard let resize = folderResize, resize.item == item else {
+            return (resting, resting == .icon ? 0 : 1)
+        }
+        guard resize.shape != .icon else {
+            return (.icon, 0)
+        }
+        let icon = resize.frames[.icon] ?? resize.frame
+        let target = resize.frames[resize.shape] ?? resize.frame
+        let span = target.width - icon.width
+        let progress = span <= 0 ? 1 : min(max((resize.frame.width - icon.width) / span, 0), 1)
+        return (resize.shape, progress)
     }
 
     /// Where a folder being resized stays put on its page: the frame it was
@@ -149,7 +200,7 @@ extension HomeScreenModel {
         guard let resize = folderResize, resize.item == item else {
             return nil
         }
-        return resize.originalIsLarge ? resize.large : resize.small
+        return resize.frames[resize.originalShape]
     }
 
     /// Whether the folder `item`'s corner handle is being dragged.
@@ -157,12 +208,12 @@ extension HomeScreenModel {
         folderResize?.item == item
     }
 
-    /// Switches a large folder to another layout, as its menu's three style
+    /// Switches a large folder to another layout, as its menu's two style
     /// buttons do, and saves it at once: the icons after it make room for
-    /// the place the new style takes.
+    /// the places the new style takes.
     func setFolderStyle(_ style: HomeFolderStyle, for item: HomeItem) {
         guard case .folder(let id) = item, var folder = layout.folders[id],
-              folder.takesLargeTile, folder.layoutStyle != style else {
+              folder.resolvedShape == .large, folder.layoutStyle != style else {
             return
         }
         var updated = layout
@@ -175,7 +226,7 @@ extension HomeScreenModel {
         HomeLayoutStorage.save(updated)
     }
 
-    /// How far the folder gives past its largest size while its handle is
+    /// How far the folder gives past its largest shape while its handle is
     /// pulled further, across and down, as a share of itself.
     func folderStretch(_ item: HomeItem) -> CGSize {
         guard let resize = folderResize, resize.item == item else {
@@ -184,36 +235,31 @@ extension HomeScreenModel {
         return CGSize(width: resize.stretchX, height: resize.stretchY)
     }
 
-    /// The side the large tile of `item` takes while its corner is dragged, or
-    /// nil when it isn't being resized.
+    /// The width the large tile of `item` takes while its corner is dragged,
+    /// or nil when it isn't being resized.
     func folderLargeSide(_ item: HomeItem) -> Double? {
         guard let resize = folderResize, resize.item == item else {
             return nil
         }
-        return resize.large.width
+        return (resize.frames[.large] ?? resize.frame).width
     }
 
     /// How far a small folder has grown while its handle is dragged, as a
     /// share of an icon: the icon that stands in for it grows towards the
     /// large tile with the finger, as the folder's corner does.
     func folderGrowScale(_ item: HomeItem) -> Double {
-        guard let resize = folderResize, resize.item == item, !resize.originalIsLarge else {
+        guard let resize = folderResize, resize.item == item, resize.originalShape == .icon else {
             return 1
         }
         let side = metrics?.iconSize ?? 60
         return max(resize.frame.width / max(side, 1), 1)
     }
 
-    /// Whether the folder `item` is drawn large at this moment: it's large,
-    /// or it was picked up large and is being dragged smaller, which follows
-    /// the finger. A folder picked up small stays an icon while its corner is
-    /// dragged, so its handle keeps its finger, and takes its large tile when
-    /// it's let go.
+    /// Whether the folder `item` is drawn as a tile, rather than as an icon:
+    /// it takes more than an icon's place, or its handle is being dragged,
+    /// which follows the finger from an icon's look all the way there.
     func folderDrawsLarge(_ item: HomeItem) -> Bool {
         if let resize = folderResize, resize.item == item {
-            // While the finger is on the handle the tile is drawn at the size
-            // the corner has it, from an icon's all the way to the large
-            // tile, so its icons rearrange as it grows and shrinks.
             return true
         }
         if case .folder(let id) = item {
@@ -227,9 +273,6 @@ extension HomeScreenModel {
     func largeFolder(_ item: HomeItem) -> HomeFolder? {
         guard isLargeFolder(item), case .folder(let id) = item else {
             return nil
-        }
-        if let resize = folderResize, resize.item == item, let folder = displayedLayout.folders[id] {
-            return folder
         }
         return displayedLayout.folders[id]
     }

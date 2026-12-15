@@ -181,8 +181,10 @@ struct HomeFolderCell: View {
 
     private var tileSize: CGSize {
         if let liveFrame {
-            let side = max(liveFrame.width, metrics.iconSize)
-            return CGSize(width: side, height: side)
+            return CGSize(
+                width: max(liveFrame.width, metrics.iconSize),
+                height: max(liveFrame.height, metrics.iconSize)
+            )
         }
         return size
     }
@@ -216,16 +218,12 @@ struct HomeFolderCell: View {
         return side * (small + (0.17 - small) * largeProgress)
     }
 
-    /// How far the tile is from an icon to its large size: 0 at the icon, 1
-    /// large, and the share between while its corner is dragged.
+    /// How far the tile is from an icon to the shape it takes: 0 at the icon,
+    /// 1 once it has grown into that shape, and the share between while its
+    /// corner is dragged.
     private var largeProgress: Double {
-        let small = metrics.iconSize
-        let shownSide = tileSize.width
-        let large = model.folderLargeSide(item) ?? (isLarge ? max(size.width, shownSide) : small)
-        guard large > small + 1 else {
-            return isLarge ? 1 : 0
-        }
-        return min(max((shownSide - small) / (large - small), 0), 1)
+        let shown = model.folderShapeProgress(item)
+        return shown.shape == .icon ? 0 : shown.progress
     }
 
     /// The tile at `shown`: at rest the one tile, and while its corner is
@@ -277,51 +275,147 @@ struct HomeFolderCell: View {
         .accessibilityHidden(true)
     }
 
-    /// The icons the tile draws, with the places they take at the size it's
+    /// The icons the tile draws, with the places they take at the shape it's
     /// at: an icon's three by three grid while it's small, as its icon shows
-    /// them, and a large folder's quadrants, or three and the cluster, once
-    /// it's large. In between each icon moves between the two as its corner
-    /// is dragged, so the folder's icons rearrange as it grows and shrinks.
+    /// them, and the places of a wide, tall or large tile once it has grown.
+    /// In between each icon moves from its place in the icon to its place on
+    /// the tile as the corner is dragged, so the folder's icons rearrange as
+    /// it grows and shrinks.
     private var drawnItems: [DrawnIcon] {
         let items = Array((folder?.items ?? []).prefix(HomeFolder.iconsPerPage))
         guard !items.isEmpty else {
             return []
         }
-        let geometry = HomeFolderTileGeometry(size: tileSize)
-        let progress = largeProgress
-        let style = folder?.layoutStyle ?? .four
+        let shown = model.folderShapeProgress(item)
+        let progress = shown.shape == .icon ? 0 : shown.progress
         let side = min(tileSize.width, tileSize.height)
         let small = smallRects(in: side)
+        let spots = places(of: shown.shape, count: items.count)
         var drawn: [DrawnIcon] = []
 
         for (index, item) in items.enumerated() {
-            let from = small.indices.contains(index) ? small[index] : geometry.quadrant(min(index, 3))
-            let to = largeRect(index, count: items.count, geometry: geometry, style: style, side: side)
-            var rect = CGRect(
-                x: from.minX + (to.minX - from.minX) * progress,
-                y: from.minY + (to.minY - from.minY) * progress,
-                width: from.width + (to.width - from.width) * progress,
-                height: from.height + (to.height - from.height) * progress
-            )
-            // A nine-icon folder's ninth place holds a cluster of the icons
-            // past the first eight, four to the place, as the fourth place of
-            // four does.
-            if style == .nine, index >= 8, items.count > 9 {
-                let side = min(tileSize.width, tileSize.height)
-                let cells = gridRects(in: side)
-                let cell = cells.indices.contains(8) ? cells[8] : rect
-                rect = clusterRect(in: cell, index: index - 8)
+            let from = small.indices.contains(index) ? small[index] : (spots.last?.rect ?? .zero)
+            if spots.indices.contains(index) {
+                let place = spots[index]
+                drawn.append(DrawnIcon(
+                    item: item,
+                    rect: mix(from, place.rect, progress),
+                    opensFolder: place.opensFolder,
+                    opacity: 1
+                ))
+            } else {
+                // A place the tile has no room for fades away as it grows,
+                // and comes back as it shrinks.
+                drawn.append(DrawnIcon(
+                    item: item,
+                    rect: from,
+                    opensFolder: true,
+                    opacity: max(1 - progress * 1.6, 0)
+                ))
             }
-            // A large folder shows seven icons in four quadrants, or nine in
-            // the nine: the ones past that fade away as it grows, and back as
-            // it shrinks.
-            let places = style == .nine ? 12 : 7
-            let fades = index >= places && progress > 0
-            drawn.append(DrawnIcon(item: item, rect: rect,
-                                   opensFolder: opensFolder(style: style, index: index, count: items.count),
-                                   opacity: fades ? max(1 - progress * 1.6, 0) : 1))
         }
         return drawn
+    }
+
+    /// Where an icon sits on its way from `from` to `to`, `progress` of the
+    /// way along.
+    private func mix(_ from: CGRect, _ to: CGRect, _ progress: Double) -> CGRect {
+        CGRect(
+            x: from.minX + (to.minX - from.minX) * progress,
+            y: from.minY + (to.minY - from.minY) * progress,
+            width: from.width + (to.width - from.width) * progress,
+            height: from.height + (to.height - from.height) * progress
+        )
+    }
+
+    /// A place one of the folder's icons takes on the tile.
+    private struct Place {
+        let rect: CGRect
+        /// Whether tapping it opens the folder rather than its app: the small
+        /// ones in a cluster show what the tile has no room for.
+        let opensFolder: Bool
+    }
+
+    /// The places the folder's icons take on a tile of `shape`, in order, as
+    /// many as it shows: an icon draws its own grid and has none here, a wide
+    /// or tall tile shows two, and the large one four or nine.
+    private func places(of shape: HomeFolderShape, count: Int) -> [Place] {
+        let style = folder?.layoutStyle ?? .four
+        switch shape {
+        case .icon:
+            return []
+        case .wide, .tall:
+            let cells = twoPlaceCells(of: shape)
+            guard cells.count == 2 else {
+                return []
+            }
+            if count <= 2 {
+                return cells.prefix(max(count, 1)).map { Place(rect: $0, opensFolder: false) }
+            }
+            // The first icon keeps the first place and the rest share the
+            // second as a cluster, as a large folder's fourth place does.
+            var drawn = [Place(rect: cells[0], opensFolder: false)]
+            for index in 0..<min(count - 1, 4) {
+                drawn.append(Place(rect: clusterRect(in: cells[1], index: index), opensFolder: true))
+            }
+            return drawn
+        case .large:
+            if style == .nine {
+                let cells = gridRects(in: min(tileSize.width, tileSize.height))
+                guard cells.count == 9 else {
+                    return []
+                }
+                if count <= 9 {
+                    return cells.prefix(max(count, 1)).map { Place(rect: $0, opensFolder: false) }
+                }
+                // The ninth place holds the icons past the first eight.
+                var drawn = Array(cells.prefix(8)).map { Place(rect: $0, opensFolder: false) }
+                for index in 0..<min(count - 8, 4) {
+                    drawn.append(Place(rect: clusterRect(in: cells[8], index: index), opensFolder: true))
+                }
+                return drawn
+            }
+            let geometry = HomeFolderTileGeometry(size: tileSize)
+            if count <= 4 {
+                return (0..<max(count, 1)).map { Place(rect: geometry.quadrant(min($0, 3)), opensFolder: false) }
+            }
+            var drawn = (0..<3).map { Place(rect: geometry.quadrant($0), opensFolder: false) }
+            for index in 0..<min(count - 3, 4) {
+                drawn.append(Place(rect: clusterRect(in: geometry.quadrant(3), index: index), opensFolder: true))
+            }
+            return drawn
+        }
+    }
+
+    /// The two places across or down of a wide or tall tile, each an icon's
+    /// own size as far as the tile has room for one.
+    private func twoPlaceCells(of shape: HomeFolderShape) -> [CGRect] {
+        let span = shape.span
+        let width = tileSize.width
+        let height = tileSize.height
+        let inset = min(width, height) * 0.115
+        let gap = min(width, height) * 0.1
+        let cellWidth = (width - inset * 2 - gap * Double(span.columns - 1)) / Double(max(span.columns, 1))
+        let cellHeight = (height - inset * 2 - gap * Double(span.rows - 1)) / Double(max(span.rows, 1))
+        let side = min(cellWidth, cellHeight)
+        var cells: [CGRect] = []
+        for index in 0..<(span.columns * span.rows) {
+            let column = Double(index % span.columns)
+            let row = Double(index / span.columns)
+            let cell = CGRect(
+                x: inset + column * (cellWidth + gap),
+                y: inset + row * (cellHeight + gap),
+                width: cellWidth,
+                height: cellHeight
+            )
+            cells.append(CGRect(
+                x: cell.midX - side / 2,
+                y: cell.midY - side / 2,
+                width: side,
+                height: side
+            ))
+        }
+        return cells
     }
 
     /// The places a folder's icons take in the glass of its icon, three by
@@ -347,32 +441,6 @@ struct HomeFolderCell: View {
         return rects
     }
 
-    /// The place icon `index` takes on a large tile, in its style: the four
-    /// quadrants the fourth of which holds a cluster of the icons past the
-    /// first three, or the nine of a three by three, the ninth of which holds
-    /// a cluster of the ones past the first eight.
-    private func largeRect(_ index: Int, count: Int, geometry: HomeFolderTileGeometry,
-                           style: HomeFolderStyle, side: Double) -> CGRect {
-        switch style {
-        case .nine:
-            let rects = gridRects(in: side)
-            let slot = min(index, 8)
-            let cell = rects.indices.contains(slot) ? rects[slot] : (rects.last ?? .zero)
-            guard slot == 8, count > 9 else {
-                return cell
-            }
-            return clusterRect(in: cell, index: index - 8)
-        case .four:
-            if count <= 4 {
-                return geometry.quadrant(min(index, 3))
-            }
-            if index < 3 {
-                return geometry.quadrant(index)
-            }
-            return clusterRect(in: geometry.quadrant(3), index: index - 3)
-        }
-    }
-
     /// Where the icon `index` of a cluster goes inside `cell`: two by two from
     /// its top left, as the old app's clusters do.
     private func clusterRect(in cell: CGRect, index: Int) -> CGRect {
@@ -385,17 +453,6 @@ struct HomeFolderCell: View {
             width: mini,
             height: mini
         )
-    }
-
-    /// Whether tapping icon `index` opens the folder rather than its app: the
-    /// ones in a cluster do, as they show what a large tile has no room for.
-    private func opensFolder(style: HomeFolderStyle, index: Int, count: Int) -> Bool {
-        switch style {
-        case .four:
-            count > 4 && index >= 3
-        case .nine:
-            count > 9 && index >= 8
-        }
     }
 
     /// The places nine icons take on a large tile, three by three from the

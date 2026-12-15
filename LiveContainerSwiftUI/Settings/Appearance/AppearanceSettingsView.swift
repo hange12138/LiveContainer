@@ -14,8 +14,6 @@ import SwiftUI
 /// own icon on the iPhone's Home Screen, which a second zContainer doesn't
 /// offer, so it keeps the icon that tells it apart.
 struct AppearanceSettingsView: View {
-    @AppStorage(AppAppearance.storageKey, store: LCUtils.appGroupUserDefault) private var appearance = AppAppearance.automatic
-
     /// Whether apps show the Home button, which TweakLoader reads as
     /// "LCShowHomeButtonInApps" before it draws the button over an app. Off
     /// until it's turned on.
@@ -27,12 +25,6 @@ struct AppearanceSettingsView: View {
 
     var body: some View {
         List {
-            Section {
-            } header: {
-                Text("zc.settings.appearance.theme".loc)
-                    .settingsSectionHeader()
-            }
-
             Section {
                 Toggle("zc.settings.appearance.homeButtonInApps".loc, isOn: $showsHomeButtonInApps)
             } footer: {

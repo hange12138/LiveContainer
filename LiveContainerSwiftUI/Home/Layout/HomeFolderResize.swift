@@ -7,75 +7,101 @@ import CoreGraphics
 
 /// A folder being resized by its corner handle in edit mode, as the old app
 /// resized one and as iOS resizes a widget: its top left corner stays put
-/// while the other corner follows the finger, and it takes the larger 2x2
-/// tile once the finger has passed halfway between the two sizes. Nothing is
-/// saved until it's let go.
+/// while the other follows the finger, and the places the tile takes follow
+/// the finger's reach. Pulled across it becomes wide, pulled down it becomes
+/// tall, pulled both ways it takes the large tile, and let go it settles at
+/// the shape the icons made room for. Nothing is saved until it's let go.
 struct HomeFolderResize: Equatable {
     let item: HomeItem
     let id: String
-    /// Whether it was large when its handle was picked up.
-    let originalIsLarge: Bool
+    /// The shape it had when its handle was picked up.
+    let originalShape: HomeFolderShape
     /// Its top left corner on the page, which stays where it is.
     let origin: CGPoint
-    /// Its frame at its two sizes.
-    let small: CGRect
-    let large: CGRect
-    /// Its corner radius, the same at both sizes.
+    /// The frame it takes on its page at each shape it can take there.
+    let frames: [HomeFolderShape: CGRect]
+    /// One icon's side: the finger passes most of one to take the place
+    /// beside it.
+    let iconSize: Double
+    /// Its corner radius, the same at every shape.
     let cornerRadius: Double
     /// Where the finger first touched, on the page.
     let start: CGPoint
-    /// Whether it's large as the finger has it.
-    var isLarge: Bool
+    /// The shape it takes as the finger has it.
+    var shape: HomeFolderShape
     /// Its frame on the page, following the finger.
     var frame: CGRect
     /// Whether it's been let go and is settling into its place.
     var isSettling = false
-    /// How far the tile gives past its largest size, across and down, as a
+    /// How far the tile gives past its largest shape, across and down, as a
     /// share of itself: pulled on further, it stretches that way under the
     /// finger, as a widget's does, rather than moving.
     var stretchX: Double = 0
     var stretchY: Double = 0
 
-    init?(item: HomeItem, id: String, folder: HomeFolder, small: CGRect, large: CGRect, start: CGPoint) {
-        guard small.width > 0, large.width > 0 else {
+    /// Whether it takes more than an icon's place as the finger has it.
+    var isLarge: Bool {
+        shape.isLarge
+    }
+
+    /// How much of the place beside it the finger passes before the tile
+    /// takes that place, so it doesn't flicker between shapes under one
+    /// finger.
+    static let reachFraction = 1.35
+
+    init?(item: HomeItem, id: String, folder: HomeFolder, frames: [HomeFolderShape: CGRect],
+          iconSize: Double, start: CGPoint) {
+        let shape = folder.resolvedShape
+        guard let frame = frames[shape] ?? frames[.icon], frame.width > 0, frame.height > 0 else {
             return nil
         }
         self.item = item
         self.id = id
-        self.originalIsLarge = folder.takesLargeTile
-        self.origin = small.origin
-        self.small = small
-        self.large = large
-        self.cornerRadius = min(small.width, small.height) * HomeDesign.iconCornerFraction
+        originalShape = shape
+        origin = frames[.icon]?.origin ?? frame.origin
+        self.frames = frames
+        self.iconSize = iconSize
+        cornerRadius = min(frame.width, frame.height) * HomeDesign.iconCornerFraction
         self.start = start
-        self.isLarge = folder.takesLargeTile
-        self.frame = folder.takesLargeTile ? large : small
+        self.shape = shape
+        self.frame = frame
     }
 
-    /// Follows the finger: the corner goes with it, kept between the two
-    /// sizes' corners, and the tile turns large past halfway.
+    /// Follows the finger: the places the tile takes go with how far the
+    /// finger has come across and down from its top left corner, and past the
+    /// largest of them the tile stretches the way the finger goes.
     mutating func follow(_ finger: CGPoint) {
-        let half = (small.width + large.width) / 2
-        // The corner goes with the finger either way it moves, so a folder
-        // dragged downwards grows as one dragged sideways does.
+        let reach = max(iconSize * Self.reachFraction, 1)
+        let columns = finger.x - origin.x > reach ? 2 : 1
+        let rows = finger.y - origin.y > reach ? 2 : 1
+        let wanted: HomeFolderShape
+        switch (columns, rows) {
+        case (1, 1):
+            wanted = .icon
+        case (2, 1):
+            wanted = .wide
+        case (1, 2):
+            wanted = .tall
+        default:
+            wanted = .large
+        }
+        // A page with no room for a shape keeps the one it has.
+        if let frame = frames[wanted] {
+            shape = wanted
+            self.frame = frame
+        }
+        let large = frames[.large] ?? frame
         let overX = max(finger.x - origin.x - large.width, 0) / max(large.width, 1)
         let overY = max(finger.y - origin.y - large.height, 0) / max(large.height, 1)
         stretchX = min(overX, 0.35) * 0.5
         stretchY = min(overY, 0.35) * 0.5
-        let reach = max(finger.x - origin.x, finger.y - origin.y)
-        let width = min(max(reach, small.width), large.width)
-        isLarge = width > half
-        frame = CGRect(x: origin.x, y: origin.y,
-                       width: max(width, small.width),
-                       height: max(width, small.width))
     }
 
-    /// Settles into the frame the folder takes at the size it went to.
+    /// Settles into the frame the folder takes at the shape it went to.
     mutating func settle(into place: CGRect) {
         stretchX = 0
         stretchY = 0
         frame = place
-        isLarge = place.width > small.width + 1
         isSettling = true
     }
 }

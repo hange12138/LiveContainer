@@ -53,7 +53,7 @@ struct HomePageIcons: View {
                     let live = model.folderLiveFrame(placement.item)
                     let large = model.isLargeFolder(placement.item)
                     let frame = large ? folderFrame(of: placement.slot, in: shown) : nil
-                    let tile = live.map { CGSize(width: $0.width, height: $0.width) }
+                    let tile = live.map(\.size)
                         ?? frame.map(\.size)
                         ?? CGSize(width: metrics.iconSize, height: metrics.iconSize)
                     let showing = live ?? frame
