@@ -187,7 +187,7 @@ extension HomeLayout {
         // A whole page of gaps at most: past that the page is full, and the
         // icons after it go on to the next one.
         for _ in 0..<HomePageGrid.maximumPlaces {
-            guard let landed = landing(of: item: nil, after: padded, onPage: page, of: layout, on: metrics) else {
+            guard let landed = landing(of: nil, after: padded, onPage: page, of: layout, on: metrics) else {
                 return padded
             }
             if landed >= place {
