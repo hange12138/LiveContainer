@@ -45,6 +45,13 @@ struct HomeWidgetCell: View {
         .contextMenu {
             HomeIconMenu(item: item, app: nil)
         }
+        // Carry a widget straight out of its long-press menu too; the drop
+        // delegate drives the lifted widget copy.
+        .onDrag {
+            model.menuDragProvider(for: item)
+        } preview: {
+            Color.clear.frame(width: 1, height: 1)
+        }
         .highPriorityGesture(editDrag, including: model.isEditing ? .all : .subviews)
         .onChange(of: isHeld) { wasHeld, isHeld in
             if wasHeld && !isHeld {

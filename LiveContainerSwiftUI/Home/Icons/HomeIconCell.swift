@@ -238,13 +238,7 @@ struct HomeIconCell: View {
     }
 
     private func menuDragItem() -> NSItemProvider {
-        model.offerMenuDrag(of: item)
-        let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: HomeIconDropDelegate.iconType.identifier, visibility: .ownProcess) { completion in
-            completion(Data(), nil)
-            return nil
-        }
-        return provider
+        model.menuDragProvider(for: item)
     }
 
     private func open() {

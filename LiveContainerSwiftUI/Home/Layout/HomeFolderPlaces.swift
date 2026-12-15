@@ -5,6 +5,27 @@
 
 import CoreGraphics
 
+/// The continuous corner radius a folder tile uses at a size and growth
+/// progress. The resting tile, the resize follow and the lifted drag copy all
+/// take it from here, so a wide or tall folder isn't rounder in one place and
+/// squarer in another.
+enum HomeFolderCorner {
+    static func radius(size: CGSize, progress: Double) -> Double {
+        let side = min(size.width, size.height)
+        let small = HomeDesign.iconCornerFraction
+        // A wide/tall tile is one icon deep and two long: its corner follows
+        // the long side's share, as the old app's widget corners do, rather
+        // than looking squarer than the large tile it grows into.
+        let longest = max(size.width, size.height)
+        let share = longest > side * 1.2
+            ? 0.17 * (longest / max(side, 1))
+            : 0.17
+        let large = min(share, 0.45)
+        let p = min(max(progress, 0), 1)
+        return side * (small + (large - small) * p)
+    }
+}
+
 /// Where a folder's icons sit on its tile, at each shape it takes: the three
 /// by three of its icon, three along a wide or tall tile with the icons past
 /// them gathered in the last place, and the four quadrants or the nine places

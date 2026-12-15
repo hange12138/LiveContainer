@@ -118,6 +118,12 @@ struct HomeFolderCell: View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
 
         content(shown: shown, radius: radius)
+            // The over-shape stretch deforms only the glass and its icons,
+            // pinned to the top leading corner. It is applied BEFORE the
+            // badge, handle and name overlays, so those don't stretch and
+            // wobble with the spring (the minus badge used to shake while a
+            // shrunk folder settled).
+            .scaleEffect(x: 1 + stretch.width, y: 1 + stretch.height, anchor: .topLeading)
             // An open folder's tile steps aside for its panel, while the name
             // stays where it is under it.
             .opacity(isOpenFolder ? 0 : 1)
@@ -125,6 +131,14 @@ struct HomeFolderCell: View {
             .contentShape(.contextMenuPreview, shape)
             .contextMenu {
                 HomeIconMenu(item: item, app: nil)
+            }
+            // A folder can be carried straight out of its long-press menu, as
+            // an app icon can; the Home Screen's drop delegate drives the
+            // lifted folder copy.
+            .onDrag {
+                model.menuDragProvider(for: item)
+            } preview: {
+                Color.clear.frame(width: 1, height: 1)
             }
             .highPriorityGesture(editDrag, including: model.isEditing ? .all : .subviews)
             .onChange(of: isHeld) { wasHeld, isHeld in
@@ -161,9 +175,6 @@ struct HomeFolderCell: View {
                 isActive: model.isEditing && isOnScreen && !reduceMotion && !isLifted && !isResizing,
                 seed: jiggleSeed
             )
-            // Pulled past its largest size the tile stretches the way the
-            // finger goes, as a widget's does, instead of moving.
-            .scaleEffect(x: 1 + stretch.width, y: 1 + stretch.height, anchor: .topLeading)
             .opacity(isLifted ? 0 : 1)
             .animation(nil, value: isLifted)
             // A folder being opened zooms out of its tile and back into it, so
@@ -213,17 +224,9 @@ struct HomeFolderCell: View {
     /// The corner radius of a tile `size`: an icon's for an icon-sized one, and
     /// the old app's 0.17 of the side once it's large.
     private func cornerRadius(of size: CGSize) -> Double {
-        // The radius follows the size the corner has the tile at, from an
-        // icon's own share of its side to the large tile's 0.17, so the
-        // corners keep their look all the way rather than jumping halfway.
-        let side = min(size.width, size.height)
-        let small = HomeDesign.iconCornerFraction
-        // A wide or tall tile is one icon deep and two long, so its corner is
-        // rounded by the large tile's share of the two icons it spans rather
-        // than of the one it is deep: the same look, not a squarer one.
-        let longest = max(size.width, size.height)
-        let share = longest > side * 1.2 ? 0.17 * (longest / max(side, 1)) : 0.17
-        return side * (small + (min(share, 0.45) - small) * largeProgress)
+        // Shared with the lifted drag copy, so a moving wide/tall folder
+        // keeps the same corners it has at rest.
+        HomeFolderCorner.radius(size: size, progress: largeProgress)
     }
 
     /// How far the tile is from an icon to the shape it takes: 0 at the icon,

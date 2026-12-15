@@ -27,7 +27,9 @@ struct HomeLiftedFolderCopy: View {
         let items = Array((folder?.items ?? []).prefix(HomeFolder.tileIcons))
         let table = HomeFolderPlaces(shape: shape, style: folder?.layoutStyle ?? .four, tileSize: size)
         let places = table.places(count: items.count)
-        let radius = min(size.width, size.height) * 0.17
+        // Same continuous corner the resting/resizing tile uses, including
+        // the wider radius of a 2x1/1x2 tile.
+        let radius = HomeFolderCorner.radius(size: size, progress: shape == .icon ? 0 : 1)
 
         ZStack(alignment: .topLeading) {
             Color.clear

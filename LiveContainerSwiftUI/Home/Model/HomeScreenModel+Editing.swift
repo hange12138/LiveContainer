@@ -327,6 +327,20 @@ extension HomeScreenModel {
         menuDragItem = item
     }
 
+    /// The empty in-process item provider every Home Screen drag carries. The
+    /// drag session itself only moves the finger; the Home Screen's drop
+    /// delegate drives the in-app lifted copy. Shared by app icons, folders
+    /// and widgets so all of them can be picked up straight from a long press.
+    func menuDragProvider(for item: HomeItem) -> NSItemProvider {
+        offerMenuDrag(of: item)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(forTypeIdentifier: HomeIconDropDelegate.iconType.identifier, visibility: .ownProcess) { completion in
+            completion(Data(), nil)
+            return nil
+        }
+        return provider
+    }
+
     /// Follows the finger dragging an icon out of its menu, as on iOS: the
     /// first move starts edit mode and picks the icon up, and from then on it
     /// moves like any icon dragged in edit mode.
