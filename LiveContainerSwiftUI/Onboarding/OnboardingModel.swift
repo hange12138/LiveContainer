@@ -48,12 +48,12 @@ final class OnboardingModel {
     /// passed. A second zContainer signs with the first one's certificate
     /// and installs nothing itself, so it never shows there.
     private static func isNeededAtLaunch(sharedModel: SharedModel) -> Bool {
-        guard sharedModel.multiLCStatus != 2,
-              !UserDefaults.standard.bool(forKey: completedKey) else {
-            return false
-        }
-        let hasCertificate = LCSharedUtils.certificatePassword() != nil
-        return !(hasCertificate && ZeusCertificate.lastCheckPassed == true)
+        // First-run setup is intentionally disabled in the NContainer/LiveContainer
+        // integration: signing and sources are configured from Settings, as in
+        // LiveContainer, and the full-screen Zeus onboarding must not cover the
+        // Home Screen on a fresh launch. The model and its install queue stay so
+        // incoming install links keep flowing through the normal coordinator.
+        false
     }
 
     /// Opens onboarding again on Connect to Zeus, as Settings' "Finish

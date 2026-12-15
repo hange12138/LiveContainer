@@ -5,36 +5,15 @@
 
 import SwiftUI
 
-/// The rows Settings opens on, in the Settings app's order: Zeus on top where
-/// the Apple Account is, with a row asking for attention under it when
-/// zContainer can't sign apps; then General, Appearance and Wallpaper; then
-/// Apps, which holds each app's settings, and Add App; and last Advanced,
-/// where the Settings app puts Developer. Each row opens a page of its own,
-/// except "Finish Setting Up zContainer", which opens onboarding again over
-/// the Home Screen, and Add App, a menu of the ways to add an app.
+/// The rows Settings opens on. The old Zeus account card and its first-run
+/// setup nags are gone: the top is now the plain NContainer brand card, and
+/// the functional pages (general, appearance, wallpaper, apps, sources,
+/// tweaks, signing and advanced) are filled in from the LiveContainer side.
+/// Each row opens a page of its own; Add App is a menu of ways to add an app.
 struct SettingsRootSections: View {
-    @Environment(ZeusConnection.self) private var connection
-    @Environment(OnboardingModel.self) private var onboarding
-
     var body: some View {
         Section {
-            SettingsPageLink(page: .zeus) {
-                ZeusCard()
-            }
-        }
-
-        if let attention = connection.attention {
-            Section {
-                if attention == .notSetUp {
-                    Button(action: onboarding.present) {
-                        ZeusAttentionRow(attention: attention, showsChevron: true)
-                    }
-                } else {
-                    SettingsPageLink(page: .attention) {
-                        ZeusAttentionRow(attention: attention)
-                    }
-                }
-            }
+            NContainerCard()
         }
 
         Section {
