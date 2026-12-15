@@ -5,6 +5,13 @@
 #import <IOKit/IOKitLib.h>
 
 #import "LCUtils.h"
+
+// PKZipArchiver is provided at runtime by the app's embedded zip library;
+// declare the one selector we use so ARC does not reject the dynamic call.
+@interface NSObject (NCPKZipArchiver)
+- (NSData *)zippedDataForURL:(NSURL *)url;
+@end
+
 #import "../../LiveContainer/LCSharedUtils.h"
 #import "LCAppInfo.h"
 #import "../../MultitaskSupport/DecoratedAppSceneViewController.h"
