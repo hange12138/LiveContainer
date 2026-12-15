@@ -98,11 +98,11 @@ final class AppLaunchCoordinator {
 
     /// Installs from a link the person typed: an `itms-services://` link
     /// through its manifest, anything else as the IPA's own address.
-    func install(fromAddress address: String) async {
+    func install(fromAddress address: String, showsDownloadCard: Bool = true) async {
         if let url = URL(string: address), url.scheme?.lowercased() == "itms-services" {
-            await installFromPlist(urlStr: address)
+            await installFromPlist(urlStr: address, showsDownloadCard: showsDownloadCard)
         } else {
-            await installFromUrl(urlStr: address)
+            await installFromUrl(urlStr: address, showsDownloadCard: showsDownloadCard)
         }
     }
 
@@ -124,7 +124,7 @@ final class AppLaunchCoordinator {
     /// Installs the app an `itms-services://` link or a manifest URL points at:
     /// reads the manifest, then installs its software package. Both have to be
     /// web addresses.
-    func installFromPlist(urlStr: String) async {
+    func installFromPlist(urlStr: String, showsDownloadCard: Bool = true) async {
         if isInstalling {
             errorMessage = "zc.install.busy".loc
             return
@@ -166,7 +166,7 @@ final class AppLaunchCoordinator {
                 errorMessage = "lc.appList.plistNoIpaError".loc
                 return
             }
-            await installFromUrl(urlStr: ipaUrlStr)
+            await installFromUrl(urlStr: ipaUrlStr, showsDownloadCard: showsDownloadCard)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -175,11 +175,11 @@ final class AppLaunchCoordinator {
     /// Installs the IPA at a web address, downloading it first, or at a file
     /// URL, such as an IPA opened with zContainer or shared to it. Any other
     /// scheme is turned away.
-    func installFromUrl(urlStr: String) async {
+    func installFromUrl(urlStr: String, showsDownloadCard: Bool = true) async {
         guard let installUrl = claimInstall(urlStr: urlStr) else {
             return
         }
-        await install(claimed: installUrl)
+        await install(claimed: installUrl, showsDownloadCard: showsDownloadCard)
     }
 
     /// Marks an install from `urlStr` as running and returns its URL, or says
@@ -206,7 +206,7 @@ final class AppLaunchCoordinator {
 
     /// Installs from a URL `claimInstall(urlStr:)` claimed, and ends the
     /// claim however the install ends.
-    private func install(claimed installUrl: URL) async {
+    private func install(claimed installUrl: URL, showsDownloadCard: Bool = true) async {
         defer { isInstalling = false }
 
         if installUrl.isFileURL {
@@ -223,7 +223,7 @@ final class AppLaunchCoordinator {
         do {
             try fileManager.createDirectory(at: downloadFolder, withIntermediateDirectories: true)
             let destinationURL = downloadFolder.appending(path: "App.ipa", directoryHint: .notDirectory)
-            try await downloadHelper.download(url: installUrl, to: destinationURL)
+            try await downloadHelper.download(url: installUrl, to: destinationURL, showsCard: showsDownloadCard)
             if downloadHelper.cancelled {
                 return
             }

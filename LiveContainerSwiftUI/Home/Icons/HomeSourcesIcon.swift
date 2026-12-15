@@ -42,15 +42,28 @@ struct HomeSourcesArtwork: View {
 
     @Environment(\.prefersDarkAppIcons) private var isDark
 
+    /// The silver the Settings tile draws its gear with, so the two built-in
+    /// icons share one material in light and dark alike.
+    private var glyphGradient: LinearGradient {
+        LinearGradient(
+            colors: isDark
+                ? [Color(white: 0.92), Color(white: 0.76)]
+                : [Color(white: 0.97), Color(white: 0.85)],
+            startPoint: .top,
+            endPoint: .bottom
+        )
+    }
+
     var body: some View {
         ZStack {
+            // The exact tile gradient HomeSettingsArtwork uses on the current
+            // system: a mid-grey tile in light mode, a near-black one in dark.
             LinearGradient(
-                colors: [
-                    Color(red: 0.36, green: 0.55, blue: 0.98).opacity(isDark ? 0.88 : 1),
-                    Color(red: 0.24, green: 0.34, blue: 0.92).opacity(isDark ? 0.88 : 1)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
+                colors: isDark
+                    ? [Color(white: 0.20), Color(white: 0.12)]
+                    : [Color(white: 0.50), Color(white: 0.42)],
+                startPoint: .top,
+                endPoint: .bottom
             )
 
             // Two shelves and an arrow into them: a source is a place apps
@@ -60,17 +73,18 @@ struct HomeSourcesArtwork: View {
                     HStack(spacing: size * 0.07) {
                         ForEach(0..<3, id: \.self) { _ in
                             RoundedRectangle(cornerRadius: size * 0.028, style: .continuous)
-                                .fill(Color.white.opacity(row == 0 ? 0.95 : 0.78))
                                 .frame(width: size * 0.115, height: size * 0.115)
                         }
                     }
+                    .opacity(row == 0 ? 0.92 : 0.66)
                 }
             }
+            .foregroundStyle(glyphGradient)
             .offset(y: size * 0.10)
 
             Image(systemName: "arrow.down")
                 .font(.system(size: size * 0.26, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(glyphGradient)
                 .offset(y: -size * 0.20)
         }
         .frame(width: size, height: size)

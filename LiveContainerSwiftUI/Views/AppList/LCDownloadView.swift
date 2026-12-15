@@ -13,17 +13,23 @@ public final class DownloadHelper : ObservableObject {
     @Published var totalSize : Int64 = 0
     @Published var isDownloading = false
     @Published var cancelled = false
+    /// Whether the modal download card may show for the current download.
+    /// The Home Screen draws its own progress pie, so installs that return
+    /// there turn this off; flows covered by another screen (the in-app
+    /// browser, Settings) keep the card.
+    var allowsCard = true
     private var downloadTask: URLSessionDownloadTask?
     private var continuation: UnsafeContinuation<(), Never>?
     /// The session of the download under way. A session keeps its delegate,
     /// and with it this helper, until it is invalidated.
     private var session: URLSession?
 
-    func download(url: URL, to: URL) async throws {
+    func download(url: URL, to: URL, showsCard: Bool = true) async throws {
         var ansError: Error? = nil
 
         await MainActor.run {
             cancelled = false
+            allowsCard = showsCard
             
             downloadProgress = 0.0
             downloadedSize = 0
@@ -146,15 +152,22 @@ public struct DownloadAlertModifier: ViewModifier {
 
         ZStack {
             content
-            if show {
+            if show && helper.allowsCard {
                 DownloadAlert(helper: helper)
-                
+
             }
-            
+
         }
         .onChange(of: helper.isDownloading) { newVal in
             withAnimation(.easeInOut(duration: 0.1)) {
-                show = newVal
+                show = newVal && helper.allowsCard
+            }
+        }
+        .onChange(of: helper.allowsCard) { allowsCard in
+            if !allowsCard {
+                withAnimation(.easeInOut(duration: 0.1)) {
+                    show = false
+                }
             }
         }
     }

@@ -11,6 +11,7 @@ import SwiftUI
 /// the install queue and NContainer's own limits all apply.
 struct NCSourcesView: View {
     @Environment(AppLaunchCoordinator.self) private var coordinator
+    @Environment(HomeScreenModel.self) private var homeModel
     @State private var store = NCSourceStore()
     @State private var isAdding = false
     @State private var isRefreshing = false
@@ -209,9 +210,14 @@ struct NCSourcesView: View {
 
     private func install(_ app: AltStoreSourceApp) {
         guard let version = app.latestVersion ?? app.versions.first else { return }
+        let address = version.downloadURL.absoluteString
         installingAppID = app.id
+        // Collapse the source page back to the Home Screen first: the Home
+        // install pie then carries the whole download + install, the same
+        // way an IPA install does, instead of a second download card here.
+        homeModel.goHome()
         Task {
-            await coordinator.install(fromAddress: version.downloadURL.absoluteString)
+            await coordinator.install(fromAddress: address, showsDownloadCard: false)
             installingAppID = nil
         }
     }
