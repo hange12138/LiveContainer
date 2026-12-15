@@ -49,6 +49,17 @@ struct AdvancedSettingsView: View {
 
             Section {
                 NavigationLink {
+                    LCKeepAliveSettingsView()
+                        .settingsPageMargins()
+                } label: {
+                    Text("lc.keepAlive.entry".loc)
+                }
+            } footer: {
+                Text("lc.keepAlive.desc".loc)
+            }
+
+            Section {
+                NavigationLink {
                     JITSettingsView()
                         .settingsPageMargins()
                 } label: {
