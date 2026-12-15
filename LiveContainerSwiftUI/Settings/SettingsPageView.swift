@@ -16,7 +16,7 @@ struct SettingsPageView: View {
     var body: some View {
         switch page {
         case .zeus, .attention:
-            ZeusSettingsView()
+            NContainerPage()
         case .general:
             GeneralSettingsView()
                 .settingsPageMargins()

@@ -13,7 +13,9 @@ import SwiftUI
 struct SettingsRootSections: View {
     var body: some View {
         Section {
-            NContainerCard()
+            SettingsPageLink(page: .zeus) {
+                NContainerCard()
+            }
         }
 
         Section {

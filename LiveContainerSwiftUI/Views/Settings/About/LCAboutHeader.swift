@@ -24,7 +24,7 @@ struct LCAboutHeader: View {
                     }
                     .accessibilityHidden(true)
             }
-            Text("zContainer")
+            Text("NContainer")
                 .font(.title2)
                 .bold()
             Text("lc.about.tagline".loc)

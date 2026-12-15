@@ -81,7 +81,7 @@ struct LCEntitlementView : View {
                         .font(.system(.subheadline, design: .monospaced))
                 }
             }
-            .navigationTitle(isLiveProcess ? "LiveProcess Entitlements" : "zContainer Entitlements")
+            .navigationTitle(isLiveProcess ? "LiveProcess Entitlements" : "NContainer Entitlements")
             .navigationBarTitleDisplayMode(.inline)
         } else {
             Text("lc.common.loading".loc)
@@ -208,7 +208,7 @@ struct LCJITLessDiagnoseView : View {
                     NavigationLink {
                         LCEntitlementView(isLiveProcess: false)
                     } label: {
-                        Text("zContainer Entitlements".loc)
+                        Text("NContainer Entitlements")
                     }
                     if sharedModel.multiLCStatus == 0 {
                         NavigationLink {

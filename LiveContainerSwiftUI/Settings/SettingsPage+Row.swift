@@ -10,7 +10,7 @@ extension SettingsPage {
     var title: String {
         switch self {
         case .zeus, .attention:
-            "zc.settings.zeus".loc
+            "nc.settings.title".loc
         case .general:
             "zc.settings.general".loc
         case .appearance:

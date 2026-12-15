@@ -73,7 +73,7 @@ extension LCLicense {
     /// zContainer's own license, which it keeps from LiveContainer: the LICENSE
     /// file at the root of the source.
     static let zContainer = LCLicense(
-        name: "zContainer",
+        name: "NContainer",
         licenseName: "GNU Affero General Public License v3.0",
         fileName: "zContainer.txt",
         url: LCAboutLinks.license
