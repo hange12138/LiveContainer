@@ -30,6 +30,8 @@ struct HomePresentedScreenView: View {
             switch screen {
             case .settings:
                 SettingsView()
+            case .sources:
+                NCSourcesView()
             case .appSettings(let app):
                 HomeAppSettingsScreen(app: app)
             }

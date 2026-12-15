@@ -47,7 +47,7 @@ struct HomeIconMenu: View {
                     model.requestRemoval(of: item)
                 }
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
-            case .settings:
+            case .settings, .sources:
                 Button("zc.home.editHomeScreen".loc, systemImage: .homeScreenSymbol, action: model.beginEditingAfterMenu)
             case .blank:
                 EmptyView()

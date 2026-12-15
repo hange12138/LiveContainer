@@ -31,6 +31,8 @@ struct HomeFolderMiniIcon: View {
                 }
             case .settings?:
                 HomeSettingsArtwork(size: size, cornerRadius: cornerRadius)
+            case .sources?:
+                HomeSourcesArtwork(size: size, cornerRadius: cornerRadius)
             case .folder?, .widget?, .blank?, nil:
                 Color.clear
             }

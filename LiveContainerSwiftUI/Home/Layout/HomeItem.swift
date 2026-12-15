@@ -18,6 +18,10 @@ enum HomeItem: Hashable, Identifiable, Sendable {
     /// zContainer's Settings. It can be moved but not removed.
     case settings
 
+    /// NContainer's Sources: the catalogues apps are installed from. Like
+    /// Settings it can be moved but not removed.
+    case sources
+
     /// A folder, by the id of its entry in the layout's `folders`.
     case folder(String)
 
@@ -36,6 +40,8 @@ enum HomeItem: Hashable, Identifiable, Sendable {
             "app:\(key)"
         case .settings:
             "settings"
+        case .sources:
+            "sources"
         case .folder(let id):
             "folder:\(id)"
         case .widget(let id):
@@ -77,6 +83,8 @@ enum HomeItem: Hashable, Identifiable, Sendable {
     init?(id: String) {
         if id == "settings" {
             self = .settings
+        } else if id == "sources" {
+            self = .sources
         } else if id.hasPrefix("app:"), id.count > 4 {
             self = .app(String(id.dropFirst(4)))
         } else if id.hasPrefix("folder:"), id.count > 7 {

@@ -394,7 +394,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
             switch item {
             case .app(let key):
                 shown.contains(key) && placed.insert(item).inserted
-            case .settings:
+            case .settings, .sources:
                 placed.insert(item).inserted
             case .folder, .widget, .blank:
                 false
@@ -404,7 +404,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
             switch item {
             case .app(let key):
                 return shown.contains(key) && placed.insert(item).inserted
-            case .settings:
+            case .settings, .sources:
                 return placed.insert(item).inserted
             case .folder(let id):
                 guard keptFolders[id] == nil, var folder = savedFolders[id] else {
@@ -444,11 +444,11 @@ struct HomeLayout: Codable, Equatable, Sendable {
         // A folder left holding one icon, as after an app inside it is gone,
         // isn't a folder any more.
         dissolveSingleIconFolders()
-        if !placed.contains(.settings) {
+        for systemItem in [HomeItem.settings, .sources] where !placed.contains(systemItem) {
             if dock.count < Self.dockCapacity {
-                dock.append(.settings)
+                dock.append(systemItem)
             } else {
-                append(.settings)
+                append(systemItem)
             }
         }
         for key in keys where placed.insert(.app(key)).inserted {

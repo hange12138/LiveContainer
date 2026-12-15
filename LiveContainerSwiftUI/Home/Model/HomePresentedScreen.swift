@@ -10,6 +10,8 @@ import Foundation
 enum HomePresentedScreen: Identifiable {
     /// zContainer's Settings.
     case settings
+    /// NContainer's Sources.
+    case sources
     /// One app's settings.
     case appSettings(LCAppModel)
 
@@ -22,6 +24,8 @@ enum HomePresentedScreen: Identifiable {
         switch self {
         case .settings:
             .settings
+        case .sources:
+            .sources
         case .appSettings(let app):
             app.homeKey.map(HomeItem.app)
         }

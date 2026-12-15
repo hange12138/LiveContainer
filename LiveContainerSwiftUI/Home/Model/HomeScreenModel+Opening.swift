@@ -27,6 +27,9 @@ extension HomeScreenModel {
         case .settings:
             present(.settings)
             noteOpenedBehindScreen(item)
+        case .sources:
+            present(.sources)
+            noteOpenedBehindScreen(item)
         case .app(let key):
             guard let app = apps[key] else {
                 return
