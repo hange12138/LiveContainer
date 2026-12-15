@@ -12,6 +12,14 @@ import SwiftUI
 struct NContainerCard: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private static var versionText: String {
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? ""
+        let build = info?["CFBundleVersion"] as? String ?? ""
+        if build.isEmpty || build == version { return version }
+        return "\(version) (\(build))"
+    }
+
     var body: some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: SettingsDesign.headerSpacing))
@@ -27,7 +35,7 @@ struct NContainerCard: View {
                     .bold()
                     .foregroundStyle(.primary)
 
-                Text(LCUtils.getVersionInfo())
+                Text(Self.versionText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
