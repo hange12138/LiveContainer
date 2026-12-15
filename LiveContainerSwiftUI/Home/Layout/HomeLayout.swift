@@ -352,7 +352,9 @@ struct HomeLayout: Codable, Equatable, Sendable {
 
     /// Removes the pages that have no icons left, keeping at least one page.
     mutating func removeEmptyPages() {
-        pages.removeAll { $0.isEmpty }
+        // A page of nothing but empty places holds no icon, whatever gaps it
+        // was left with.
+        pages.removeAll { $0.allSatisfy(\.isBlank) }
         if pages.isEmpty {
             pages = [[]]
         }
@@ -435,7 +437,7 @@ struct HomeLayout: Codable, Equatable, Sendable {
     /// Moves a page's overflow onto the following pages: as many of its last
     /// items as it takes for it to fit, a widget's growth pushing out several,
     /// and on from there while the next page overflows in turn.
-    private mutating func spill(from page: Int) {
+    mutating func spill(from page: Int) {
         var page = page
         while page < pages.count, !fits(pages[page]) {
             // A page keeps its first item, which always fits on its own.

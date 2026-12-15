@@ -89,4 +89,137 @@ extension HomeLayout {
         }
         return self.metrics(forPage: page, on: metrics).widgetFrame(origin: origin, span: widget.size.span)
     }
+
+    // MARK: Free placement
+
+    /// The layout with `item`, and the icons that joined it, put down at the
+    /// place on `page` the finger was over, the places between the icons left
+    /// empty rather than closed up, so a page keeps the gaps its icons are put
+    /// around by hand. An icon already in that place steps aside, to the place
+    /// the dragged one came from or to the nearest free one. Nil when the drop
+    /// can't be made out.
+    func placing(_ item: HomeItem, with extras: [HomeItem], onPage page: Int, at place: Int, on metrics: HomeMetrics) -> HomeLayout? {
+        let targetPage = max(page, 0)
+        // Where the icon came from, while it's still in the layout.
+        var cameFrom: Int?
+        if case .page(let fromPage, let fromIndex)? = slot(of: item), fromPage == targetPage {
+            let grid = self.grid(forPage: fromPage, on: metrics)
+            if grid.origins.indices.contains(fromIndex) {
+                cameFrom = grid.origins[fromIndex] ?? nil
+            }
+        }
+        var cleared = self
+        cleared.remove(item)
+        for extra in extras {
+            cleared.remove(extra)
+        }
+        while cleared.pages.count <= targetPage {
+            cleared.pages.append([])
+        }
+        let pageMetrics = cleared.metrics(forPage: targetPage, on: metrics)
+        let capacity = max(pageMetrics.iconsPerPage, 1)
+        let wanted = min(max(place, 0), capacity - 1)
+        let items = cleared.pages[targetPage]
+        let grid = cleared.grid(forPage: targetPage, on: metrics)
+        var entries: [(item: HomeItem, place: Int)] = []
+        for (index, existing) in items.enumerated() where grid.origins.indices.contains(index) {
+            guard let origin = grid.origins[index] else {
+                continue
+            }
+            entries.append((existing, origin))
+        }
+        var taken = Set(entries.map { $0.place })
+        if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
+            if entries[occupant].item.isBlank {
+                // The place is a gap already: the icon fills it, and no gap
+                // needs to open anywhere else.
+                entries.remove(at: occupant)
+                taken.remove(wanted)
+            }
+        }
+        if let occupant = entries.firstIndex(where: { $0.place == wanted }) {
+            // The icon in the way takes the place the dragged one left, or the
+            // nearest free one when it came from another page or the dock.
+            var aside = cameFrom
+            if aside == wanted || aside.map({ taken.contains($0) }) == true {
+                aside = nil
+            }
+            aside = aside ?? nearestFreePlace(to: wanted, within: capacity, taken: taken)
+            if let aside {
+                entries[occupant].place = aside
+                taken.insert(aside)
+            }
+        }
+        entries.append((item, wanted))
+        entries.sort { $0.place < $1.place }
+
+        var built: [HomeItem] = []
+        for entry in entries {
+            built = padded(built, to: entry.place, onPage: targetPage, of: cleared, on: metrics)
+            built.append(entry.item)
+        }
+        for extra in extras {
+            built.append(extra)
+        }
+        var placed = cleared
+        placed.pages[targetPage] = built
+        placed.spill(from: targetPage)
+        return placed
+    }
+
+    /// The free place nearest `place` on a page of `capacity` places, out of
+    /// the places `taken` has, or nil when the page is full.
+    private func nearestFreePlace(to place: Int, within capacity: Int, taken: Set<Int>) -> Int? {
+        for distance in 1...max(capacity, 1) {
+            for candidate in [place - distance, place + distance]
+            where candidate >= 0 && candidate < capacity && !taken.contains(candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    /// `items` with empty places after them until the icon that comes next
+    /// would land at `place` or past it, on the page `layout` lays out.
+    private func padded(_ items: [HomeItem], to place: Int, onPage page: Int,
+                        of layout: HomeLayout, on metrics: HomeMetrics) -> [HomeItem] {
+        var padded = items
+        // A whole page of gaps at most: past that the page is full, and the
+        // icons after it go on to the next one.
+        for _ in 0..<HomePageGrid.maximumPlaces {
+            guard let landed = landing(of: item: nil, after: padded, onPage: page, of: layout, on: metrics) else {
+                return padded
+            }
+            if landed >= place {
+                return padded
+            }
+            padded.append(.blank(UUID().uuidString))
+        }
+        return padded
+    }
+
+    /// The place the icon after `items` lands at, which is where the next one
+    /// put down would go.
+    private func landing(of item: HomeItem?, after items: [HomeItem], onPage page: Int,
+                         of layout: HomeLayout, on metrics: HomeMetrics) -> Int? {
+        var probe = layout
+        let next = item ?? .blank(UUID().uuidString)
+        probe.pages[page] = items + [next]
+        let grid = probe.grid(forPage: page, on: metrics)
+        let index = items.count
+        guard grid.origins.indices.contains(index) else {
+            return nil
+        }
+        return grid.origins[index] ?? nil
+    }
+
+    /// Drops the empty places a page ends with, which hold nothing on screen,
+    /// so a page doesn't carry them on to the next launch.
+    mutating func trimTrailingBlanks() {
+        for page in pages.indices {
+            while let last = pages[page].last, last.isBlank {
+                pages[page].removeLast()
+            }
+        }
+    }
 }

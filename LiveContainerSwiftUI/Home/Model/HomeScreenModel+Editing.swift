@@ -76,7 +76,8 @@ extension HomeScreenModel {
     /// icon in the same spot under the finger. Over an open folder, its icons
     /// make room for it; elsewhere, see `followOnHomeScreen`.
     func dragChanged(_ item: HomeItem, finger: CGPoint, start: CGPoint) {
-        guard isEditing, let metrics else {
+        // An empty place holds a page's gap and is never picked up.
+        guard isEditing, !item.isBlank, let metrics else {
             return
         }
         if drag == nil {
@@ -112,6 +113,7 @@ extension HomeScreenModel {
     /// it out only makes room, until the icon has moved off it.
     private func followOnHomeScreen(center: CGPoint, finger: CGPoint, metrics: HomeMetrics) {
         bounceDockIfRefusing(at: center, metrics: metrics)
+        rememberPlace(of: center, metrics: metrics)
         let candidate = mergeCandidate(at: center, metrics: metrics)
         if candidate != blockedMerge {
             blockedMerge = nil
@@ -126,6 +128,22 @@ extension HomeScreenModel {
             scheduleReflow(to: dropSlot(at: center, metrics: metrics))
         }
         updatePageTurn(at: finger, metrics: metrics)
+    }
+
+    /// Keeps the place on the page the finger is over, which the icon goes
+    /// down in when it's let go. It's worked out here, once a move, and used
+    /// once, at the drop, so the page isn't re-laid out on every frame.
+    private func rememberPlace(of center: CGPoint, metrics: HomeMetrics) {
+        guard var drag, case .page(let page, _) = drag.target else {
+            return
+        }
+        let pageMetrics = layout.metrics(forPage: page, on: metrics)
+        let place = pageMetrics.gridIndex(nearest: gridPoint(for: center, metrics: pageMetrics))
+        guard drag.place != place else {
+            return
+        }
+        drag.place = place
+        self.drag = drag
     }
 
     /// Follows a dragged icon over the open folder: the folder's icons make
@@ -256,7 +274,7 @@ extension HomeScreenModel {
     /// is in a folder.
     func joinDrag(_ item: HomeItem) {
         guard var drag, !isDropping, let metrics, item != drag.item, !drag.extras.contains(item),
-              !item.isWidget, !drag.item.isWidget, let slot = drag.preview.slot(of: item) else {
+              !item.isWidget, !drag.item.isWidget, !item.isBlank, let slot = drag.preview.slot(of: item) else {
             return
         }
         if item.isFolder, drag.target.folder != nil {
@@ -331,9 +349,17 @@ extension HomeScreenModel {
         }
     }
 
-    /// Saves the dragged icon's new place.
+    /// Saves the dragged icon's new place: the place on the page the finger
+    /// was over, with the places between the icons left empty, so an icon put
+    /// down by hand stays where it was put rather than packing in among the
+    /// others.
     func commitDrop() {
         guard let drag else {
+            return
+        }
+        if case .page(let page, _) = drag.target, let place = drag.place, let metrics,
+           let placed = layout.placing(drag.item, with: drag.extras, onPage: page, at: place, on: metrics) {
+            finishDrop(with: placed)
             return
         }
         finishDrop(with: drag.preview)
@@ -377,6 +403,7 @@ extension HomeScreenModel {
     private func finishDrop(with dropped: HomeLayout) {
         var final = dropped
         final.removeEmptyFolders()
+        final.trimTrailingBlanks()
         let currentPage = page ?? 0
         let emptyPagesBefore = final.pages.prefix(currentPage).count(where: \.isEmpty)
         final.removeEmptyPages()

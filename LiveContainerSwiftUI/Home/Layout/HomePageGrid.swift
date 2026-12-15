@@ -11,6 +11,10 @@ import Foundation
 /// page without widgets fills its places in order, its nth icon in the nth
 /// place, so only pages with widgets lay out differently.
 struct HomePageGrid: Equatable, Sendable {
+    /// The most places a page can have, on any screen: a bound for the loops
+    /// that fill a page's gaps.
+    static let maximumPlaces = 42
+
     /// The grid's columns and rows.
     let columns: Int
     let rows: Int
